@@ -3,10 +3,10 @@
     "repositories": [],
     "layer": {
       "inputs": ["Cargo.lock", "rust-toolchain.toml"],
-      "mounts": ["/opt/env", "/usr/lib/llvm-18", "/usr/share/nsis"]
+      "mounts": ["/opt/env", "/usr/share/nsis"]
     },
     "env": {
-      "PATH": "/opt/env/bin:/opt/env/rust/bin:/usr/lib/llvm-18/bin:/usr/local/bin:/usr/bin:/bin",
+      "PATH": "/opt/env/bin:/opt/env/rust/bin:/opt/env/llvm/bin:/usr/local/bin:/usr/bin:/bin",
       "LD_LIBRARY_PATH": "/opt/env/lib",
       "CARGO_NET_OFFLINE": "true",
       "CARGO_INCREMENTAL": "0",

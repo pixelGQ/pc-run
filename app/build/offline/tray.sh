@@ -1,6 +1,6 @@
 #!/bin/bash
 # Recipe of the environment "tray": everything that builds the Windows installer without a network. It only downloads and
-# unpacks; nothing is compiled here. Needs /opt/env, /usr/lib/llvm-18 and /usr/share/nsis as mounts, see environment.json.
+# unpacks; nothing is compiled here. Needs /opt/env and /usr/share/nsis as mounts, see environment.json.
 . "$(dirname "$0")/common.sh"
 recipe=$(dirname "$(readlink -f "$0")") kept=/in/kept
 bash "$recipe/tray-fetch.sh" /in/project/Cargo.lock "$kept"
@@ -25,21 +25,25 @@ list=$(cd "$xwin" && ls pkg_manifest_*.vsman) list=${list#pkg_manifest_}
 printf '{"channelItems":[{"id":"pinned","type":"Manifest","payloads":[{"fileName":"VisualStudio.vsman","sha256":"%s","url":"https://pinned.invalid/"}]}]}\n' \
     "${list%.vsman}" >"$xwin/manifest_17.json"
 
-# clang, lld and NSIS lie at Ubuntu's own paths, where they look for their parts; their libraries come from LD_LIBRARY_PATH.
-mkdir -p /out/root/usr/lib/llvm-18/{bin,lib} /out/root/usr/share
-for tool in clang clang-cl clang-cpp lld lld-link ld.lld llvm-ar llvm-lib llvm-ranlib llvm-dlltool llvm-rc llvm-nm llvm-objcopy; do
-    cp -a "$system/usr/lib/llvm-18/bin/$tool" /out/root/usr/lib/llvm-18/bin/ || echo "llvm-18 has no $tool"
+# clang finds its headers beside itself; NSIS only at Ubuntu's own path. Their libraries come from LD_LIBRARY_PATH.
+llvm=$system/usr/lib/llvm-18
+mkdir -p /opt/env/llvm/{bin,lib} /out/root/usr/share
+for tool in clang clang-cpp lld lld-link ld.lld llvm-ar llvm-lib llvm-ranlib llvm-dlltool llvm-rc llvm-nm llvm-objcopy; do
+    cp -a "$llvm/bin/$tool" /opt/env/llvm/bin/
 done
-cp -a "$system/usr/lib/llvm-18/lib/clang" /out/root/usr/lib/llvm-18/lib/
+ln -s clang /opt/env/llvm/bin/clang-cl
+cp -a "$llvm/lib/clang" /opt/env/llvm/lib/
 cp -a "$system/usr/share/nsis" /out/root/usr/share/
 cp -L "$system/usr/bin/makensis" /opt/env/bin/
 cp -a "$system"/usr/lib/x86_64-linux-gnu/*.so* /opt/env/lib/
+rm /opt/env/lib/lib{clang-cpp,LLVM}*  # links to the two libraries that Ubuntu keeps beside clang
+cp -L "$llvm"/lib/lib{clang-cpp,LLVM}.so.18.1 /opt/env/lib/
 
 # Build scripts and macros of the crates are programs for this Linux: clang links them against the libraries of the sysroot.
 [ -e "$sysroot/lib" ] || ln -s usr/lib "$sysroot/lib"
 [ -e "$sysroot/lib64" ] || ln -s usr/lib64 "$sysroot/lib64"
 rm -rf "$sysroot/usr/share" "$sysroot"/usr/lib/gcc/x86_64-linux-gnu/13/lib*san.a
-printf '#!/bin/sh\nexec /usr/lib/llvm-18/bin/clang --sysroot=%s -fuse-ld=lld "$@"\n' "$sysroot" >/opt/env/bin/cc
+printf '#!/bin/sh\nexec /opt/env/llvm/bin/clang --sysroot=%s -fuse-ld=lld "$@"\n' "$sysroot" >/opt/env/bin/cc
 chmod 755 /opt/env/bin/cc
 
 # The crates of Cargo.lock as a vendor folder. cargo compares the sum of each with the lock file.
@@ -64,7 +68,7 @@ offline = true
 TOML
 
 # A missing part shows here and not on the PC.
-export PATH=/opt/env/bin:/opt/env/rust/bin:/out/root/usr/lib/llvm-18/bin:$PATH LD_LIBRARY_PATH=/opt/env/lib
+export PATH=/opt/env/bin:/opt/env/rust/bin:/opt/env/llvm/bin:$PATH LD_LIBRARY_PATH=/opt/env/lib NSISDIR=/out/root/usr/share/nsis
 for tool in "rustc -V" "cargo -V" "cargo-tauri -V" "cargo-xwin -V" "clang --version" "lld-link --version" "llvm-rc -h" "llvm-ar --version" "makensis -VERSION"; do
     if ! said=$($tool 2>&1 </dev/null); then echo "$tool: $said" >&2; exit 1; fi
     echo "$tool: ${said%%$'\n'*}"
