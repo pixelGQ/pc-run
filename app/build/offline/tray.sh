@@ -73,5 +73,10 @@ for tool in "rustc -V" "cargo -V" "cargo-tauri -V" "cargo-xwin -V" "clang --vers
     if ! said=$($tool 2>&1 </dev/null); then echo "$tool: $said" >&2; exit 1; fi
     echo "$tool: ${said%%$'\n'*}"
 done
+# Microsoft's packages are unpacked here once, which takes minutes, and not in every job. The versions are those of environment.json.
+SECONDS=0
+XWIN_ARCH=x86_64 XWIN_VERSION=17 XWIN_SDK_VERSION=10.0.26100 XWIN_CRT_VERSION=14.44.17.14 XWIN_HTTP_RETRIES=0 cargo xwin cache xwin
+[ -f "$HOME/.cache/cargo-xwin/xwin/DONE" ] && [ ! -e "$xwin" ]
+echo "xwin unpacked in $SECONDS s: $(du -sm "$HOME/.cache/cargo-xwin" | cut -f1) MB"
 rm -r "$system" "$kept"
 hand_over /opt/env
