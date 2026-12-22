@@ -1,0 +1,104 @@
+/* The whole look. Colours first; nothing below names a colour of its own. */
+:root {
+  color-scheme: light dark;
+  --bg: #f8f9fb; --fg: #1b1c1f; --mut: #5c6169; --line: #dfe2e7; --hover: #eceef2; --btn: #fff;
+  --own: #9aa0a9; --free: #e0e3e8; --acc: #0b63c4; --accfg: #fff; --bad: #b3261e;
+  --ink: #23262b; --inkmark: #fff; --other: #7d828b;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #2a2b2e; --fg: #fff; --mut: #b5b8be; --line: #3b3d42; --hover: #44464c; --btn: #3a3c42;
+    --own: #7d828b; --free: #3d4046; --acc: #5aa7ff; --accfg: #06223f; --bad: #ff8f8f;
+    --ink: #e9e9ea; --inkmark: #17181a; --other: #8d929b;
+  }
+}
+
+* { box-sizing: border-box; margin: 0; }
+[hidden], p:empty { display: none !important; }
+html, body { height: 100%; overflow: hidden; }
+body { background: var(--bg); color: var(--fg); font: 14px/20px "Segoe UI Variable Text", "Segoe UI", "Noto Sans", sans-serif;
+  user-select: none; cursor: default; }
+button, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+h1:focus { outline: none; }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* The window is as high as its content; on a low screen the middle scrolls. */
+.view { height: 100%; display: flex; flex-direction: column; }
+header { flex: none; display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 18px 18px 0; }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 18px; scrollbar-width: thin; }
+.inner { display: flow-root; }
+footer { flex: none; padding: 14px 18px 16px; }
+footer:not(:has(> :not([hidden], :empty))) { padding-top: 0; }
+
+h1 { font-size: 20px; line-height: 28px; font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+h2, legend { font-size: 14px; line-height: 20px; font-weight: 600; color: var(--mut); margin: 16px 0 4px; padding: 0; }
+.round { flex: none; width: 32px; height: 32px; padding: 8px; border: 0; border-radius: 6px; background: none; color: var(--mut); }
+.round:hover { background: var(--hover); }
+.round svg { display: block; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; }
+#gear circle:last-child { stroke-width: 2; }
+
+.strip { display: flex; gap: 2px; height: 14px; border-radius: 7px; overflow: hidden; margin: 12px 0 8px; forced-color-adjust: none; }
+.strip div { flex: 1 1 0; min-width: 0; background: var(--other); }
+.strip .own { background: var(--own); }
+.strip .free { background: var(--free); }
+#memory p { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; line-height: 16px; color: var(--mut); }
+.note, .lead { color: var(--mut); margin-top: 12px; overflow-wrap: anywhere; }
+.lead { margin-top: 6px; }
+.path { font-size: 12px; line-height: 16px; overflow-wrap: anywhere; user-select: text; cursor: text; }
+
+ul { list-style: none; padding: 0; }
+#running ul { margin-top: 8px; }
+li { display: flex; gap: 12px; align-items: center; padding: 8px 0; }
+.tile { flex: none; width: 28px; height: 28px; forced-color-adjust: none; }
+.tile text { font-size: 13px; font-weight: 600; text-anchor: middle; }
+#waiting .tile, #last .tile { opacity: .72; }
+.what { flex: 1; min-width: 0; }
+.what b, .what span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+b { font-weight: 600; }
+.what span, .when span, small { color: var(--mut); font-size: 12px; line-height: 16px; }
+.when { flex: none; text-align: right; font-variant-numeric: tabular-nums; }
+.when span { display: block; }
+.when .bad, .error { color: var(--bad); }
+
+.main:is(button) { display: block; width: 100%; height: 36px; border-radius: 6px; border: 1px solid var(--line); background: var(--btn);
+  font-weight: 600; }
+.main:hover { background: var(--hover); }
+.main.go { background: var(--acc); color: var(--accfg); border-color: transparent; }
+.main.go:hover { filter: brightness(1.08); }
+.main:disabled { opacity: .6; }
+.error { font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
+footer .error { margin-bottom: 8px; }
+.demo { color: var(--mut); font-size: 12px; line-height: 16px; margin-top: 8px; text-align: center; }
+
+fieldset { border: 0; padding: 0; min-width: 0; }
+.times { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
+.times label { position: relative; }
+.times input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; }
+.times span { display: grid; place-items: center; height: 36px; border-radius: 6px; border: 1px solid var(--line); background: var(--btn); }
+.times input:hover + span { background: var(--hover); }
+.times input:checked + span { border: 2px solid var(--acc); font-weight: 600; }
+.times input:focus-visible + span { outline: 2px solid var(--acc); outline-offset: 2px; }
+fieldset.ways { margin-top: 16px; }
+.ways legend { margin-top: 0; }
+.ways label { display: flex; gap: 12px; padding: 9px 0; }
+.ways input { flex: none; appearance: none; width: 18px; height: 18px; margin: 2px 0 0; border: 2px solid var(--mut); border-radius: 50%; }
+.ways input:checked { border: 5px solid var(--acc); }
+.ways b, .ways small { display: block; }
+
+.switch { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 12px; min-height: 36px; }
+.switch input { flex: none; appearance: none; width: 40px; height: 20px; margin: 0; border: 1px solid var(--mut); border-radius: 10px; position: relative; }
+.switch input::before { content: ""; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--mut); }
+.switch input:checked { background: var(--acc); border-color: var(--acc); }
+.switch input:checked::before { left: 23px; background: var(--accfg); }
+dl div { padding: 5px 0; display: grid; grid-template-columns: 1fr auto; gap: 0 12px; }
+dt { min-width: 0; overflow-wrap: anywhere; }
+dd { color: var(--mut); text-align: right; }
+dd.path { grid-column: 1 / -1; text-align: left; }
+#file-problems { margin-top: 8px; }
+
+/* Windows' contrast themes drop backgrounds, so what is chosen shows by its border there. */
+@media (forced-colors: active) {
+  .times input:checked + span, .ways input:checked { border-color: Highlight; }
+  .switch input:checked { background: Highlight; forced-color-adjust: none; }
+}

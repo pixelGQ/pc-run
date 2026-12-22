@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Test Queue</title>
+<link rel="stylesheet" href="style.css">
+<script src="texts.js" defer></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+<svg class="unseen" aria-hidden="true">
+  <symbol id="gear" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3.9"/><circle cx="8" cy="8" r="6" stroke-dasharray="2.356 2.356"/></symbol>
+  <symbol id="cross" viewBox="0 0 16 16"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></symbol>
+</svg>
+
+<main class="view" id="queue" aria-labelledby="queue-title">
+  <header>
+    <h1 id="queue-title" tabindex="-1" aria-live="polite"></h1>
+    <button class="round" id="open-settings"><svg aria-hidden="true"><use href="#gear"/></svg></button>
+  </header>
+  <div class="scroll"><div class="inner">
+    <div id="memory">
+      <div class="strip" aria-hidden="true"></div>
+      <p></p>
+    </div>
+    <p class="note" id="note"></p>
+    <section id="welcome">
+      <p class="note"></p>
+      <h2></h2>
+      <p class="path"></p>
+    </section>
+    <section id="running"><h2></h2><ul></ul></section>
+    <section id="waiting"><h2></h2><ul></ul></section>
+    <section id="last"><h2></h2><ul></ul></section>
+  </div></div>
+  <footer>
+    <p class="error" role="alert"></p>
+    <button class="main go" id="set-up"></button>
+    <button class="main" id="open-free"></button>
+    <button class="main go" id="give-back"></button>
+    <p class="demo"></p>
+  </footer>
+</main>
+
+<main class="view" id="free" aria-labelledby="free-title" hidden>
+  <header>
+    <h1 id="free-title"></h1>
+    <button class="round back"><svg aria-hidden="true"><use href="#cross"/></svg></button>
+  </header>
+  <div class="scroll"><div class="inner">
+    <p class="lead" id="free-lead"></p>
+    <fieldset class="times">
+      <legend class="unseen" id="free-time"></legend>
+      <label><input type="radio" name="minutes" value="30"><span></span></label>
+      <label><input type="radio" name="minutes" value="60" checked><span></span></label>
+      <label><input type="radio" name="minutes" value="120"><span></span></label>
+      <label><input type="radio" name="minutes" value=""><span></span></label>
+    </fieldset>
+    <fieldset class="ways" id="free-ways">
+      <legend></legend>
+      <label><input type="radio" name="stop" value="" checked><span><b></b><small></small></span></label>
+      <label><input type="radio" name="stop" value="stop"><span><b></b><small></small></span></label>
+    </fieldset>
+  </div></div>
+  <footer>
+    <p class="error" role="alert"></p>
+    <button class="main go" id="free-now"></button>
+  </footer>
+</main>
+
+<main class="view" id="settings" aria-labelledby="settings-title" hidden>
+  <header>
+    <h1 id="settings-title"></h1>
+    <button class="round back"><svg aria-hidden="true"><use href="#cross"/></svg></button>
+  </header>
+  <div class="scroll"><div class="inner">
+    <label class="switch"><span id="autostart-text"></span><input type="checkbox" role="switch" id="autostart"></label>
+    <p class="error" role="alert"></p>
+    <h2 id="sources-title"></h2>
+    <dl id="sources"></dl>
+    <h2 id="file-title"></h2>
+    <p class="path" id="file-path"></p>
+    <p class="error" id="file-problems"></p>
+    <p class="note" id="version"></p>
+  </div></div>
+  <footer></footer>
+</main>
+</body>
+</html>

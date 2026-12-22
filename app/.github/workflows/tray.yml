@@ -1,0 +1,56 @@
+# The same installer on GitHub's Windows runner. In a repository where the program lies in the folder app/, this file
+# moves to the .github of the repository; it finds the folder by itself.
+name: tray
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  TAURI_CLI: 2.13.1
+  TAURI_CLI_SHA256: b4ecddd30c3150e0c9ca829a2b65d8c56e03adfb94bb9bb2437cafb2c0b32f3c
+jobs:
+  installer:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Where the program lies
+        run: if [ -d app/src-tauri ]; then echo FOLDER=app; else echo FOLDER=.; fi >>"$GITHUB_ENV"
+      - name: Rust, as pinned in rust-toolchain.toml
+        working-directory: ${{ env.FOLDER }}
+        run: rustup toolchain install
+      - name: Tauri CLI
+        run: |
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/tauri.zip" "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v$TAURI_CLI/cargo-tauri-x86_64-pc-windows-msvc.zip"
+          echo "$TAURI_CLI_SHA256 *$(cygpath -u "$RUNNER_TEMP")/tauri.zip" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/tools"
+          unzip -q "$RUNNER_TEMP/tauri.zip" -d "$RUNNER_TEMP/tools"
+          cygpath -w "$(cygpath -u "$RUNNER_TEMP")/tools" >>"$GITHUB_PATH"
+      - name: Form and warnings
+        working-directory: ${{ env.FOLDER }}
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Tests
+        working-directory: ${{ env.FOLDER }}
+        run: cargo test --locked --no-fail-fast -p queue-core
+      - name: Installer
+        working-directory: ${{ env.FOLDER }}/src-tauri
+        run: cargo tauri build --ci --bundles nsis -- --locked
+      - name: Install, start, remove
+        shell: pwsh
+        working-directory: ${{ env.FOLDER }}
+        run: ./build/check-installer.ps1 (Get-Item target/release/bundle/nsis/*-setup.exe)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer
+          path: ${{ env.FOLDER }}/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
