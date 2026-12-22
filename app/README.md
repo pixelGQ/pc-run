@@ -65,7 +65,7 @@ say where the 3 GB of downloads go and how much of the computer it may take. The
 
 Without a network: `build/offline/` is a recipe and an environment for pc-run that puts all tools and crates
 into one read-only layer. `build/offline/tray-fetch.sh Cargo.lock <folder>` downloads them, each pinned by its SHA-256;
-the job is `build/steps.sh "$PC_RUN_RESULTS"`.
+the jobs are `build/steps.sh checks` and `build/steps.sh installer "$PC_RUN_RESULTS"`.
 
 On Windows: `cargo tauri build` in `src-tauri`; `.github/workflows/tray.yml` does it on GitHub's runner.
 
