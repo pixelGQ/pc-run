@@ -15,6 +15,18 @@ if [ "$part" != installer ]; then
   step cargo xwin clippy --locked --workspace --target $target -- -D warnings
 fi
 if [ "$part" != checks ]; then
+  # The crate "windows" takes 1.9 GB to compile. Alone it needs half a minute; beside others in 2.3 GB everything crawls.
+  step cargo xwin build --release --locked --target $target -p windows@0.62.2 -j 2
+  export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3}
+  # On Linux the Tauri CLI asks for the folder of a Linux tray library whatever it packs, and stops without an answer. The
+  # answer goes only into packages for Linux, so a computer without that library gets a made-up one.
+  if ! pkg-config --exists ayatana-appindicator3-0.1 2>/dev/null && ! pkg-config --exists appindicator3-0.1 2>/dev/null; then
+    answers=$(mktemp -d)
+    trap 'rm -rf "$answers"' EXIT
+    printf '#!/bin/sh\n[ "$*" = "--libs-only-L ayatana-appindicator3-0.1" ] && echo -L/usr/lib\n' >"$answers/pkg-config"
+    chmod 755 "$answers/pkg-config"
+    PATH=$answers:$PATH
+  fi
   (cd src-tauri && step cargo tauri build --ci --runner cargo-xwin --target $target --bundles nsis -- --locked)
   mkdir -p "$result"
   rm -f "$result"/*-setup.exe "$result/SHA256SUMS"
