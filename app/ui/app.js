@@ -200,9 +200,9 @@ function showQueue() {
 
   const notes = [];
   if (names("failed")) notes.push(t.noAnswer(names("failed")));
-  if (names("off") && !pause) notes.push(t.switchedOff(names("off")));
   const folder = sources.find(one => one.kind === "status" && one.answer === "on");
   if (quiet && !last.length && !silent.length && folder) notes.push(t.firstJob(folder.place));
+  else if (quiet && !pause && !silent.length && names("off")) notes.push(t.switchedOff(names("off")));
   put("#note", notes.join(". "));
 
   const welcome = !sources.length;

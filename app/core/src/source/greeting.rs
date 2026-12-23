@@ -36,7 +36,8 @@ impl Greeting {
     /// One line becomes a job; one that was there before keeps its number and its start.
     fn job(&mut self, line: &str, now: Seconds) -> Job {
         let (owner, title, age) = split(line);
-        let (title, detail) = (text::clean(title, TITLE), text::clean(owner, DETAIL));
+        // A command that begins with the shell's empty `:` carries its name behind it.
+        let (title, detail) = (text::clean(title.trim_start_matches([':', ' ']), TITLE), text::clean(owner, DETAIL));
         let since = age.map(|age| now - age);
         let same = |job: &Job| {
             job.title == title
@@ -176,9 +177,10 @@ mod tests {
 
     #[test]
     fn owners_tell_the_project() {
-        let lines = r#"{"running":["blog-comments: t, 1 s","tree: t, 1 s","my-blog-x: t, 1 s","blog-"]}"#;
+        let lines = r#"{"running":["blog-comments: t, 1 s","tree: t, 1 s","my-blog-x: : t, 1 s","blog-"]}"#;
         let jobs = relay(vec![frame(lines)]).read(1000).running;
         assert_eq!(jobs.iter().map(|job| &*job.project).collect::<Vec<_>>(), ["blog", "shop", "shop", "shop"]);
+        assert_eq!((&*jobs[2].title, &*jobs[2].detail), ("t", "my-blog-x"));
     }
 
     #[test]

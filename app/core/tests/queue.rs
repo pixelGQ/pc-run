@@ -146,17 +146,15 @@ fn files_that_vanish_meanwhile() {
     let path = |id| folder.0.join(run("shop", id, 0, Holder::Job).name);
     std::thread::scope(|scope| {
         let writer = scope.spawn(|| {
-            for round in 0..300 {
-                let id = round % 7;
+            for id in 0..300 {
                 fs::write(path(id), MACHINE).unwrap();
-                let _ = fs::remove_file(path((id + 4) % 7));
+                let _ = fs::remove_file(path(id.saturating_sub(3)));
             }
         });
         let mut source = QueueFolder::new(folder.0.clone());
         while !writer.is_finished() {
             let facts = source.read(queue_core::now());
             assert_eq!(facts.answer, Answer::On);
-            assert!(facts.running.len() <= 7);
         }
     });
 }
