@@ -3,7 +3,7 @@
   "sources": [
     { "kind": "status", "name": "My scripts", "folder": "C:\\Tests\\status" },
     { "kind": "queue", "name": "Shared queue", "folder": "C:\\Tests\\queue" },
-    { "kind": "greeting", "name": "Test machine", "port": 45000, "project": "shop", "memory_mb": 4096 }
+    { "kind": "greeting", "name": "Test machine", "port": 45000, "project": "shop", "owners": { "blog-": "blog" }, "memory_mb": 4096 }
   ],
   "pause_file": "C:\\Tests\\pause.json",
   "pause_readers_installed": false,

@@ -89,7 +89,8 @@ fn sort_in(facts: &mut Facts, id: &str, report: &Report, touched: Seconds, now: 
             {
                 facts.holds.push(Share { project: project.clone(), mb: mb.into() });
             }
-            let job = Job { id, project, title, detail, since: Some(since.min(now)), expected, limit: None };
+            let job =
+                Job { id, project, title, detail, turn: None, since: Some(since.min(now)), expected, limit: None };
             if state == State::Running { facts.running.push(job) } else { facts.waiting.push(job) }
         }
     }

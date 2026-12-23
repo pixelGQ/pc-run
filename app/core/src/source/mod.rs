@@ -27,10 +27,8 @@ pub trait Source: Send {
 pub fn connect(connector: &Connector) -> Box<dyn Source> {
     match &connector.kind {
         Kind::Status { folder } => Box::new(status::StatusFolder::new(folder.clone())),
-        Kind::Queue { .. } => Box::new(queue::QueueFolder::new()),
-        Kind::Greeting { port, project, memory_mb } => {
-            Box::new(greeting::Greeting::new(*port, project.clone(), *memory_mb))
-        }
+        Kind::Queue { folder } => Box::new(queue::QueueFolder::new(folder.clone())),
+        Kind::Greeting(machine) => Box::new(greeting::Greeting::new(machine.clone())),
     }
 }
 
@@ -43,8 +41,6 @@ pub enum Answer {
     /// It does not answer as agreed. What it said before is unknown now, not over.
     #[default]
     Failed,
-    /// The program cannot read this kind yet.
-    NotReadable,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -55,10 +51,8 @@ pub struct Facts {
     pub waiting: Vec<Job>,
     /// Ends with a result, from a source that knows them.
     pub ended: Vec<Ended>,
-    /// Memory of the running jobs.
+    /// Memory that is taken for the running jobs, or for the machine in which they run.
     pub holds: Vec<Share>,
-    /// Memory of the whole machine behind this source. Another source may count the same memory.
-    pub machine: Option<Share>,
     /// So many files or lines were not understood.
     pub unread: usize,
     pub memory: Option<Memory>,
@@ -77,6 +71,8 @@ pub struct Job {
     pub project: String,
     pub title: String,
     pub detail: String,
+    /// The place of a waiting job among those of its source, from 1; see `board`.
+    pub turn: Option<u32>,
     /// Start of a running job, arrival of a waiting one.
     pub since: Option<Seconds>,
     /// How long it usually runs, in seconds.

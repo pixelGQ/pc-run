@@ -2,19 +2,16 @@
 
 use crate::Seconds;
 use crate::pause::PauseStore;
-use crate::settings::{Connector, Kind, Mark, Project, Settings, Shape};
+use crate::settings::{Connector, Kind, Machine, Mark, Project, Settings, Shape};
+use crate::source::Source;
 use crate::source::made_up::{MadeUp, Part, Scene};
-use crate::source::{Source, queue::QueueFolder};
 
 /// As many as `settings` names, in the same order.
 pub fn sources(scene: Scene, now: Seconds) -> Vec<Box<dyn Source>> {
     if scene == Scene::Welcome {
         return Vec::new();
     }
-    vec![
-        Box::new(QueueFolder::made_up(MadeUp::new(scene, Part::Queue, now))),
-        Box::new(MadeUp::new(scene, Part::Machine, now)),
-    ]
+    vec![Box::new(MadeUp::new(scene, Part::Queue, now)), Box::new(MadeUp::new(scene, Part::Machine, now))]
 }
 
 pub fn memory(scene: Scene, now: Seconds) -> Box<dyn Source> {
@@ -31,7 +28,7 @@ pub fn settings(scene: Scene) -> Settings {
         Connector { name: "Shared queue".into(), kind: Kind::Status { folder: "C:\\Tests\\status".into() } },
         Connector {
             name: "Test machine".into(),
-            kind: Kind::Greeting { port: 45000, project: "maps".into(), memory_mb: None },
+            kind: Kind::Greeting(Machine { port: 45000, project: "maps".into(), ..Machine::default() }),
         },
     ];
     let project = |key: &str, name: &str, color: &str, shapes| {

@@ -142,25 +142,23 @@ impl Board {
     }
 }
 
-/// Numbers of jobs are only unique inside one source.
+/// Numbers of jobs are only unique inside one source, and its line has nothing to do with that of another one.
 fn mark(place: &str, facts: &mut Facts) {
+    for (job, turn) in facts.waiting.iter_mut().zip(1..) {
+        job.turn = Some(turn);
+    }
     let jobs = facts.running.iter_mut().chain(&mut facts.waiting).map(|job| &mut job.id);
     for id in jobs.chain(facts.ended.iter_mut().map(|job| &mut job.id)) {
         *id = format!("{place}#{id}");
     }
 }
 
-/// Whose the memory is. A machine may have a place in a queue as well, so of its claim and those of its project's jobs
-/// the larger counts. Tests never hold more than is in use: a job that has just started has not taken its share yet.
+/// Whose the memory is. Tests never hold more than is in use: a job that has just started has not taken its share yet.
 fn shares(memory: Memory, sources: &[(Connector, Facts)]) -> Shares {
     let mut claims: BTreeMap<&str, u64> = BTreeMap::new();
     for share in sources.iter().flat_map(|(_, facts)| &facts.holds) {
         let sum = claims.entry(&share.project).or_default();
         *sum = sum.saturating_add(share.mb);
-    }
-    for share in sources.iter().filter_map(|(_, facts)| facts.machine.as_ref()) {
-        let claim = claims.entry(&share.project).or_default();
-        *claim = share.mb.max(*claim);
     }
     let used = memory.total_mb.saturating_sub(memory.free_mb);
     let wanted: u128 = claims.values().map(|mb| u128::from(*mb)).sum();
@@ -190,7 +188,6 @@ mod tests {
     use crate::settings::Kind;
     use crate::source::Source;
     use crate::source::made_up::{MadeUp, Part, Scene};
-    use crate::source::queue::QueueFolder;
 
     fn job(id: &str, since: Seconds) -> Job {
         Job { id: id.into(), project: "shop".into(), title: format!("job {id}"), since: Some(since), ..Job::default() }
@@ -216,13 +213,14 @@ mod tests {
     #[test]
     fn many_sources_make_one_list() {
         let facts = vec![
-            on(vec![job("1", 50)], vec![job("2", 60)]),
+            on(vec![job("1", 50)], vec![job("2", 60), job("3", 70)]),
             on(vec![job("1", 40)], vec![job("2", 10)]),
             Facts::only(Answer::Off),
         ];
         let picture = merge(&mut Board::default(), 100, facts);
         assert_eq!(ids(&picture.running), ["b#1", "a#1"]);
-        assert_eq!(ids(&picture.waiting), ["a#2", "b#2"]);
+        assert_eq!(ids(&picture.waiting), ["a#2", "a#3", "b#2"]);
+        assert_eq!(picture.waiting.iter().map(|job| job.turn).collect::<Vec<_>>(), [Some(1), Some(2), Some(1)]);
         assert_eq!(
             picture.sources.iter().map(|one| one.answer).collect::<Vec<_>>(),
             [Answer::On, Answer::On, Answer::Off]
@@ -274,18 +272,16 @@ mod tests {
         let memory = Memory { total_mb: 32_000, free_mb: 6000 };
         let share = |project: &str, mb| Share { project: project.into(), mb };
         let holds = |holds: Vec<Share>| (connector("a"), Facts { holds, ..Facts::default() });
-        let machine = (connector("b"), Facts { machine: Some(share("a", 5000)), ..Facts::default() });
         let split = shares(
             memory,
             &[
-                holds(vec![share("a", 5000), share("a", 1000), share("b", 500)]),
-                machine.clone(),
+                holds(vec![share("a", 5000), share("b", 500)]),
+                holds(vec![share("a", 1000)]),
                 holds(vec![share("b", 500)]),
             ],
         );
         assert_eq!(split.tests, [share("a", 6000), share("b", 1000)]);
         assert_eq!((split.own_mb, split.free_mb), (19_000, 6000));
-        assert_eq!(shares(memory, &[machine]).tests, [share("a", 5000)]);
         // More is promised than in use.
         let split = shares(memory, &[holds(vec![share("a", 39_000), share("b", 13_000)])]);
         assert_eq!(split.tests, [share("a", 19_500), share("b", 6500)]);
@@ -301,13 +297,6 @@ mod tests {
         assert_eq!(picture.icon, Icon::Paused);
         picture.set_pause(None);
         assert_eq!(picture.icon, Icon::Running);
-    }
-
-    #[test]
-    fn the_stub_never_makes_up_jobs_for_a_real_folder() {
-        assert_eq!(QueueFolder::new().read(0), Facts::only(Answer::NotReadable));
-        let mut demo = QueueFolder::made_up(MadeUp::new(Scene::Running, Part::Queue, 0));
-        assert_eq!(demo.read(0).running.len(), 2);
     }
 
     #[test]

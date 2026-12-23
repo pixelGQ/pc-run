@@ -1,6 +1,7 @@
 #!/bin/bash
 # pictures.sh <folder>: pictures of the page in all states, light and dark, in both languages.
-# BROWSER: a headless Chromium that takes --screenshot; SCENES: the output of the example `scenes`, made anew without it.
+# BROWSER: a headless Chromium that takes --screenshot; SCENES: the output of the example `scenes`, made anew without it,
+# or of `recorded`, which shows recorded answers of real sources.
 set -eu
 here=$(dirname "$(readlink -f "$0")")
 out=${1:?folder for the pictures}; mkdir -p "$out"; out=$(readlink -f "$out")

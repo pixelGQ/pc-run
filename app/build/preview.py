@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Builds pages that show the flyout in every state, without the program behind it, from the JSON of `scenes`.
-Usage: preview.py <scenes.json> <folder>. Each sheet-<language>-<theme>.html shows all states side by side."""
+"""Builds pages that show the flyout in every state, without the program behind it, from the JSON of `scenes`
+or `recorded`. Usage: preview.py <scenes.json> <folder>. Each sheet-<language>-<theme>.html shows all states side by side."""
 import json
 import sys
+import tomllib
 from pathlib import Path
 
-UI = Path(__file__).resolve().parent.parent / "ui"
+TOP = Path(__file__).resolve().parent.parent
+UI = TOP / "ui"
+VERSION = tomllib.loads((TOP / "Cargo.toml").read_text())["workspace"]["package"]["version"]
 scenes, folder = json.loads(Path(sys.argv[1]).read_text()), Path(sys.argv[2])
 folder.mkdir(parents=True, exist_ok=True)
 
@@ -26,6 +29,10 @@ STATES = {
     "welcome-broken": ("welcome", [], {"settings_exist": True, "demo": False, "problems": ["settings.json"]}),
     "settings": ("crowded", ["#open-settings"], {"problems": ["sources[2].folder", "projects[1].color"]}),
 }
+
+# Recorded answers: every scene as it is, and behind it nothing made up.
+if "running" not in scenes:
+    STATES = {name: (name, [], {"demo": False}) for name in scenes}
 
 PROGRAM = """{
 const view = %s, clicks = %s;
@@ -65,7 +72,7 @@ for language in ("ru", "en"):
     for theme in ("light", "dark"):
         figures = ""
         for name, (scene, clicks, changes) in STATES.items():
-            view = merged({"picture": scenes[scene], "language": language, "version": "0.1.0", "demo": True, "autostart": True,
+            view = merged({"picture": scenes[scene], "language": language, "version": VERSION, "demo": True, "autostart": True,
                            "settings_file": "C:\\Users\\me\\AppData\\Roaming\\local.test-queue.tray\\settings.json",
                            "settings_exist": True, "problems": []}, changes)
             data = [json.dumps(item).replace("<", "\\u003c") for item in (view, clicks, name)]

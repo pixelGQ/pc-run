@@ -3,6 +3,7 @@
 //! `owner: title, waiting 12 s`. Nothing is sent to it. Nobody there or no whole frame within three seconds: it is off.
 
 use super::{Answer, DETAIL, Facts, Job, MAX_JOBS, Share, Source, TITLE};
+use crate::settings::Machine;
 use crate::{Seconds, text};
 use serde_json::Value;
 use std::io::{self, Read};
@@ -15,17 +16,15 @@ const MAX_FRAME: usize = 256 * 1024;
 const SAME_START: Seconds = 5;
 
 pub struct Greeting {
-    port: u16,
-    project: String,
-    memory_mb: Option<u32>,
+    machine: Machine,
     patience: Duration,
     known: Vec<Job>,
     number: u64,
 }
 
 impl Greeting {
-    pub fn new(port: u16, project: String, memory_mb: Option<u32>) -> Self {
-        Self { port, project, memory_mb, patience: PATIENCE, known: Vec::new(), number: 0 }
+    pub fn new(machine: Machine) -> Self {
+        Self { machine, patience: PATIENCE, known: Vec::new(), number: 0 }
     }
 
     fn jobs(&mut self, list: Option<&Value>, now: Seconds) -> Option<Vec<Job>> {
@@ -51,13 +50,20 @@ impl Greeting {
             return self.known.swap_remove(place);
         }
         self.number += 1;
-        Job { id: self.number.to_string(), project: self.project.clone(), title, detail, since, ..Job::default() }
+        Job { id: self.number.to_string(), project: self.project(&detail), title, detail, since, ..Job::default() }
+    }
+}
+
+impl Greeting {
+    fn project(&self, owner: &str) -> String {
+        let Machine { owners, project, .. } = &self.machine;
+        owners.iter().find(|(start, _)| owner.starts_with(&**start)).map_or(project, |(_, project)| project).clone()
     }
 }
 
 impl Source for Greeting {
     fn read(&mut self, now: Seconds) -> Facts {
-        let Ok(frame) = greeting(self.port, self.patience) else {
+        let Ok(frame) = greeting(self.machine.port, self.patience) else {
             self.known.clear();
             return Facts::only(Answer::Off);
         };
@@ -67,8 +73,9 @@ impl Source for Greeting {
         let lists = (self.jobs(hello.get("running"), now), self.jobs(hello.get("queued"), now));
         let (Some(running), Some(waiting)) = lists else { return Facts::only(Answer::Failed) };
         self.known = running.iter().chain(&waiting).cloned().collect();
-        let machine = self.memory_mb.map(|mb| Share { project: self.project.clone(), mb: mb.into() });
-        Facts { running, waiting, machine, ..Facts::only(Answer::On) }
+        let Machine { project, memory_mb, .. } = &self.machine;
+        let holds = memory_mb.iter().map(|mb| Share { project: project.clone(), mb: (*mb).into() }).collect();
+        Facts { running, waiting, holds, ..Facts::only(Answer::On) }
     }
 }
 
@@ -138,7 +145,9 @@ mod tests {
                 let _ = peer.read(&mut [0]); // the viewer closes first
             }
         });
-        Greeting { patience: Duration::from_millis(300), ..Greeting::new(port, "shop".into(), Some(5120)) }
+        let owners = vec![("blog-".into(), "blog".into())];
+        let machine = Machine { port, project: "shop".into(), owners, memory_mb: Some(5120) };
+        Greeting { patience: Duration::from_millis(300), ..Greeting::new(machine) }
     }
 
     fn frame(json: &str) -> Vec<u8> {
@@ -156,13 +165,20 @@ mod tests {
         )]);
         let facts = machine.read(1000);
         assert_eq!(facts.answer, Answer::On);
-        assert_eq!(facts.machine, Some(Share { project: "shop".into(), mb: 5120 }));
+        assert_eq!(facts.holds, [Share { project: "shop".into(), mb: 5120 }]);
         let (run, wait) = (&facts.running[0], &facts.waiting[0]);
         assert_eq!(
             (&*run.project, &*run.title, &*run.detail, run.since),
             ("shop", "npm run test, unit", "tree-a", Some(952))
         );
         assert_eq!((&*wait.title, &*wait.detail, wait.since), ("npx tsc", "tree-b", Some(875)));
+    }
+
+    #[test]
+    fn owners_tell_the_project() {
+        let lines = r#"{"running":["blog-comments: t, 1 s","tree: t, 1 s","my-blog-x: t, 1 s","blog-"]}"#;
+        let jobs = relay(vec![frame(lines)]).read(1000).running;
+        assert_eq!(jobs.iter().map(|job| &*job.project).collect::<Vec<_>>(), ["blog", "shop", "shop", "shop"]);
     }
 
     #[test]
@@ -208,6 +224,6 @@ mod tests {
         }
         // Nobody listens: a port that was free a moment ago.
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        assert_eq!(Greeting::new(port, String::new(), None).read(0).answer, Answer::Off);
+        assert_eq!(Greeting::new(Machine { port, ..Machine::default() }).read(0).answer, Answer::Off);
     }
 }

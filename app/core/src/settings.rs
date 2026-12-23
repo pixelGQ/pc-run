@@ -53,13 +53,18 @@ pub enum Kind {
     /// A shared queue that keeps its state in the names of files.
     Queue { folder: PathBuf },
     /// A test machine that greets every connection to a port of this PC with its jobs.
-    Greeting {
-        port: u16,
-        /// Whose jobs run there.
-        project: String,
-        /// What the machine takes of the PC's memory while it is on.
-        memory_mb: Option<u32>,
-    },
+    Greeting(Machine),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Machine {
+    pub port: u16,
+    /// Whose the machine is, and its jobs where `owners` does not say otherwise.
+    pub project: String,
+    /// The beginning of an owner's name and the project of those jobs, the longest first; the first that fits counts.
+    pub owners: Vec<(String, String)>,
+    /// What the machine takes of the PC's memory while it is on.
+    pub memory_mb: Option<u32>,
 }
 
 impl Kind {
@@ -67,7 +72,7 @@ impl Kind {
         match self {
             Self::Status { .. } => "status",
             Self::Queue { .. } => "queue",
-            Self::Greeting { .. } => "greeting",
+            Self::Greeting(_) => "greeting",
         }
     }
 
@@ -75,7 +80,7 @@ impl Kind {
     pub fn place(&self) -> String {
         match self {
             Self::Status { folder } | Self::Queue { folder } => folder.display().to_string(),
-            Self::Greeting { port, .. } => format!("127.0.0.1:{port}"),
+            Self::Greeting(machine) => format!("127.0.0.1:{}", machine.port),
         }
     }
 }
@@ -210,17 +215,18 @@ impl Reader {
         match item.get("kind").and_then(Value::as_str) {
             Some("status") => Some(Kind::Status { folder: self.needed(item, place, "folder", local_path)? }),
             Some("queue") => Some(Kind::Queue { folder: self.needed(item, place, "folder", local_path)? }),
-            Some("greeting") => Some(Kind::Greeting {
+            Some("greeting") => Some(Kind::Greeting(Machine {
                 port: self.needed(item, place, "port", |value| {
                     value.as_u64()?.try_into().ok().filter(|port| *port >= 1024)
                 })?,
                 project: self
                     .value(item, place, "project", |value| text::key(value.as_str()?))
                     .unwrap_or_else(|| "?".into()),
+                owners: self.value(item, place, "owners", owners).unwrap_or_default(),
                 memory_mb: self.value(item, place, "memory_mb", |value| {
                     value.as_u64()?.try_into().ok().filter(|mb| (1..=MAX_MB).contains(mb))
                 }),
-            }),
+            })),
             _ => {
                 self.problems.push(format!("{place}kind"));
                 None
@@ -266,6 +272,18 @@ impl Reader {
 
 fn name(value: &Value) -> Option<String> {
     Some(text::clean(value.as_str()?, 40)).filter(|name| !name.is_empty())
+}
+
+/// `{"shop-": "shop"}`, sorted so that the longest beginning stands first.
+fn owners(value: &Value) -> Option<Vec<(String, String)>> {
+    let list = value.as_object().filter(|list| list.len() <= MAX_PROJECTS)?;
+    let one = |(start, project): (&String, &Value)| {
+        let start = Some(text::clean(start, 40)).filter(|start| !start.is_empty())?;
+        Some((start, text::key(project.as_str()?)?))
+    };
+    let mut owners: Vec<_> = list.iter().map(one).collect::<Option<_>>()?;
+    owners.sort_by_key(|(start, _)| std::cmp::Reverse(start.len()));
+    Some(owners)
 }
 
 fn language(value: &Value) -> Option<Language> {
@@ -350,7 +368,12 @@ mod tests {
         assert_eq!(settings.sources[0].kind, Kind::Status { folder: "C:\\Tests\\status".into() });
         assert_eq!(
             settings.sources[2].kind,
-            Kind::Greeting { port: 45000, project: "shop".into(), memory_mb: Some(4096) }
+            Kind::Greeting(Machine {
+                port: 45000,
+                project: "shop".into(),
+                owners: vec![("blog-".into(), "blog".into())],
+                memory_mb: Some(4096)
+            })
         );
         assert_eq!(settings.projects.len(), 2);
         assert_eq!(settings.projects["shop"].color, "#2f7d5b");
@@ -402,6 +425,20 @@ mod tests {
         assert_eq!(settings.projects.keys().collect::<Vec<_>>(), ["a", "e"]);
         assert_eq!(settings.projects["a"].color, "ink");
         assert_eq!(settings.projects["e"].name, "E");
+    }
+
+    #[test]
+    fn owners_name_projects() {
+        let owners = |text: &str| super::owners(&serde_json::from_str(text).unwrap());
+        let pair = |start: &str, project: &str| (start.to_string(), project.to_string());
+        assert_eq!(
+            owners(r#"{"b":"Blog","blog-shop":"shop"}"#),
+            Some(vec![pair("blog-shop", "shop"), pair("b", "blog")])
+        );
+        assert_eq!(owners("{}"), Some(vec![]));
+        for bad in ["[]", r#"{"":"shop"}"#, r#"{"a":""}"#, r#"{"a":1}"#] {
+            assert_eq!(owners(bad), None, "{bad}");
+        }
     }
 
     #[test]

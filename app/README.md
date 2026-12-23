@@ -23,8 +23,12 @@ every look; [settings.example.json](settings.example.json) shows all of it.
 | Kind of source | Needs | What it is |
 | --- | --- | --- |
 | `status` | `folder` | one file per job, for any script |
-| `queue` | `folder` | a shared queue that keeps its state in file names; **not readable yet**, the reader is a stub |
-| `greeting` | `port`, `project`, `memory_mb` | a test machine on 127.0.0.1 that greets a connection with its jobs, see [greeting.rs](core/src/source/greeting.rs) |
+| `queue` | `folder` | a queue shared by several projects that keeps its state in file names, see [docs/queue-folder.md](docs/queue-folder.md) |
+| `greeting` | `port`, `project` | a test machine on 127.0.0.1 that greets a connection with its jobs, see [greeting.rs](core/src/source/greeting.rs). When nobody answers it counts as switched off, which is nothing wrong |
+
+Two more keys of a `greeting`: `memory_mb`, what the machine takes while it is on (leave it out when the machine also has a
+place in a `queue`, or it counts twice), and `owners`, such as `{ "blog-": "blog" }`: jobs whose owner's name begins so
+belong to that project instead of `project`.
 
 A wrong value is left out and named in the settings view; the rest stays in use.
 
@@ -41,7 +45,7 @@ The program writes the file whole and moves it into place, and removes it when t
 ## Install and remove
 
 Run the installer; it is for the current user only and not signed, so SmartScreen asks once (More info, Run anyway).
-Silently: `"Test Queue_0.1.0_x64-setup.exe" /S`. To remove everything, the settings included:
+Silently: `"Test Queue_0.2.0_x64-setup.exe" /S`. To remove everything, the settings included:
 
 ```bat
 "%LOCALAPPDATA%\Test Queue\uninstall.exe" /S /DELETEAPPDATA
@@ -69,7 +73,8 @@ the jobs are `build/steps.sh checks` and `build/steps.sh installer "$PC_RUN_RESU
 
 On Windows: `cargo tauri build` in `src-tauri`; `.github/workflows/tray.yml` does it on GitHub's runner.
 
-`build/pictures.sh <folder>` renders the page in all states, `build/check-examples.sh` runs the scripts of the page about
+`build/pictures.sh <folder>` renders the page in all states, or with `SCENES` from recorded answers of real sources
+(`cargo run -p queue-core --example recorded -- core/examples/recorded.json`); `build/check-examples.sh` runs the scripts of the page about
 status files, `build/check-installer.ps1` installs and removes the program on a throwaway Windows.
 
 ## How it is made

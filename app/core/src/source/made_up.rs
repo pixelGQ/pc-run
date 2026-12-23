@@ -73,6 +73,7 @@ impl MadeUp {
             project: project.into(),
             title: title.into(),
             detail: detail.into(),
+            turn: None,
             since: Some(self.start - seconds),
             expected: Some(usual_minutes * 60),
             limit: None,
@@ -159,7 +160,7 @@ impl MadeUp {
         }
         Facts {
             running: vec![self.job("maps", "Site build", "front page", 9, 1)],
-            machine: Some(Share { project: "maps".into(), mb: 1800 }),
+            holds: vec![Share { project: "maps".into(), mb: 1800 }],
             ..Facts::only(Answer::On)
         }
     }

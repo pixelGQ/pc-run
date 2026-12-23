@@ -12,6 +12,7 @@ if [ "$part" != installer ]; then
   step cargo fmt --all --check
   step cargo clippy --locked --all-targets -p queue-core -- -D warnings
   step cargo test --locked --no-fail-fast -p queue-core
+  step cargo run --locked -q -p queue-core --example recorded -- core/examples/recorded.json >/dev/null
   step cargo xwin clippy --locked --workspace --target $target -- -D warnings
 fi
 if [ "$part" != checks ]; then

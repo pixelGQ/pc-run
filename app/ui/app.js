@@ -104,7 +104,7 @@ function marked(mark) {
 function row(job, when) {
   const line = make("li");
   const what = make("div", "what");
-  for (const [tag, text] of [["b", job.title || "—"], ["span", job.detail]]) {
+  for (const [tag, text] of [["b", job.title || known(job.project).name], ["span", job.detail]]) {
     if (!text) continue;
     const element = make(tag, "", text);
     element.title = text;
@@ -130,10 +130,10 @@ function runningTime(job) {
   return when;
 }
 
-function waitingTime(job, number) {
+function waitingTime(job) {
   const waited = () => job.since === null ? "" : t.waits(Math.max(0, Math.floor((now() - job.since) / 60)));
   const when = make("div", "when");
-  when.append(make("span", "", view.picture.pause ? waited() : t.place(number + 1)));
+  when.append(make("span", "", view.picture.pause ? waited() : t.place(job.turn)));
   return when;
 }
 
@@ -150,7 +150,7 @@ function list(selector, heading, jobs, time) {
   const title = section.querySelector("h2");
   title.textContent = heading;
   title.hidden = heading === "";
-  section.querySelector("ul").replaceChildren(...jobs.map((job, number) => row(job, time(job, number))));
+  section.querySelector("ul").replaceChildren(...jobs.map(job => row(job, time(job))));
 }
 
 /* The three views */
@@ -194,15 +194,15 @@ function showQueue() {
   const { sources, running, waiting, last, pause, memory, can_pause } = view.picture;
   const quiet = !running.length && !waiting.length;
   const names = answer => sources.filter(one => one.answer === answer).map(one => one.name).join(", ");
-  const silent = sources.filter(one => one.answer === "failed" || one.answer === "not_readable");
+  const silent = sources.filter(one => one.answer === "failed");
   put("#queue-title", headline(silent));
   showMemory(memory);
 
   const notes = [];
   if (names("failed")) notes.push(t.noAnswer(names("failed")));
-  if (names("not_readable")) notes.push(t.notReadable(names("not_readable")));
+  if (names("off") && !pause) notes.push(t.switchedOff(names("off")));
   const folder = sources.find(one => one.kind === "status" && one.answer === "on");
-  if (quiet && !last.length && !notes.length && folder) notes.push(t.firstJob(folder.place));
+  if (quiet && !last.length && !silent.length && folder) notes.push(t.firstJob(folder.place));
   put("#note", notes.join(". "));
 
   const welcome = !sources.length;
