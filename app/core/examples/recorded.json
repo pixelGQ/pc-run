@@ -276,7 +276,8 @@
      "shop-cart: npm run test, unit, 48 s",
      "shop-search: npx tsc --noEmit, 12 s",
      "blog-comments: pytest -q tests/test_comments.py, 95 s",
-     "shop-cart: npm run lint, 4 s"
+     "shop-cart: urgent (nobody can pay): npm run lint, 4 s",
+     "blog-tags: bash tools/import.sh, 20 s"
     ],
     "waiting": 4,
     "queued": [
@@ -284,7 +285,8 @@
      "blog-tags: pytest -q, waiting 190 s",
      "shop-cart: npm run e2e -- cart, waiting 65 s",
      "blog-comments: ruff check ., waiting 8 s"
-    ]
+    ],
+    "memory_mb": 8920
    },
    "free_mb": 2100,
    "pause": null

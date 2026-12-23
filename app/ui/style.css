@@ -79,12 +79,7 @@ fieldset { border: 0; padding: 0; min-width: 0; }
 .times input:hover + span { background: var(--hover); }
 .times input:checked + span { border: 2px solid var(--acc); font-weight: 600; }
 .times input:focus-visible + span { outline: 2px solid var(--acc); outline-offset: 2px; }
-fieldset.ways { margin-top: 16px; }
-.ways legend { margin-top: 0; }
-.ways label { display: flex; gap: 12px; padding: 9px 0; }
-.ways input { flex: none; appearance: none; width: 18px; height: 18px; margin: 2px 0 0; border: 2px solid var(--mut); border-radius: 50%; }
-.ways input:checked { border: 5px solid var(--acc); }
-.ways b, .ways small { display: block; }
+#free-running { margin-top: 16px; }
 
 .switch { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 12px; min-height: 36px; }
 .switch input { flex: none; appearance: none; width: 40px; height: 20px; margin: 0; border: 1px solid var(--mut); border-radius: 10px; position: relative; }
@@ -99,6 +94,6 @@ dd.path { grid-column: 1 / -1; text-align: left; }
 
 /* Windows' contrast themes drop backgrounds, so what is chosen shows by its border there. */
 @media (forced-colors: active) {
-  .times input:checked + span, .ways input:checked { border-color: Highlight; }
+  .times input:checked + span { border-color: Highlight; }
   .switch input:checked { background: Highlight; forced-color-adjust: none; }
 }

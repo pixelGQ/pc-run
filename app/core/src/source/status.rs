@@ -77,7 +77,7 @@ fn sort_in(facts: &mut Facts, id: &str, report: &Report, touched: Seconds, now: 
     let id = id.to_string();
     let mut over = |id, project, title, detail, at: Seconds, result| {
         if now - at < REMEMBERED {
-            facts.ended.push(Ended { id, project, title, detail, at: at.min(now), result });
+            facts.ended.push(Ended { id, project, title, work: None, detail, at: at.min(now), result });
         }
     };
     match state {
@@ -89,8 +89,7 @@ fn sort_in(facts: &mut Facts, id: &str, report: &Report, touched: Seconds, now: 
             {
                 facts.holds.push(Share { project: project.clone(), mb: mb.into() });
             }
-            let job =
-                Job { id, project, title, detail, turn: None, since: Some(since.min(now)), expected, limit: None };
+            let job = Job { id, project, title, detail, since: Some(since.min(now)), expected, ..Job::default() };
             if state == State::Running { facts.running.push(job) } else { facts.waiting.push(job) }
         }
     }

@@ -6,14 +6,17 @@ pub mod made_up;
 pub mod memory;
 pub mod queue;
 pub mod status;
+pub mod work;
 
 use crate::Seconds;
 use crate::settings::{Connector, Kind};
 use serde::Serialize;
+use work::Work;
 
 /// Lengths of texts from outside, in characters.
 pub const TITLE: usize = 80;
 pub const DETAIL: usize = 80;
+pub const NAME: usize = 40;
 /// More jobs than this in one list are not shown.
 pub const MAX_JOBS: usize = 100;
 /// A job that has ended is forgotten after this time.
@@ -70,6 +73,8 @@ pub struct Job {
     pub id: String,
     pub project: String,
     pub title: String,
+    /// What it does, when the title is a raw command.
+    pub work: Option<Work>,
     pub detail: String,
     /// The place of a waiting job among those of its source, from 1; see `board`.
     pub turn: Option<u32>,
@@ -86,6 +91,7 @@ pub struct Ended {
     pub id: String,
     pub project: String,
     pub title: String,
+    pub work: Option<Work>,
     pub detail: String,
     pub at: Seconds,
     pub result: Outcome,

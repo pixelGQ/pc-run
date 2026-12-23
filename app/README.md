@@ -26,9 +26,9 @@ every look; [settings.example.json](settings.example.json) shows all of it.
 | `queue` | `folder` | a queue shared by several projects that keeps its state in file names, see [docs/queue-folder.md](docs/queue-folder.md) |
 | `greeting` | `port`, `project` | a test machine on 127.0.0.1 that greets a connection with its jobs, see [greeting.rs](core/src/source/greeting.rs). When nobody answers it counts as switched off, which is nothing wrong |
 
-Two more keys of a `greeting`: `memory_mb`, what the machine takes while it is on (leave it out when the machine also has a
-place in a `queue`, or it counts twice), and `owners`, such as `{ "blog-": "blog" }`: jobs whose owner's name begins so
-belong to that project instead of `project`.
+Two more keys of a `greeting`: `memory_mb`, what the machine takes while it is on, unless its greeting says so itself
+(leave it out when the machine also has a place in a `queue`, or it counts twice), and `owners`, such as
+`{ "blog-": "blog" }`: jobs whose owner's name begins so belong to that project instead of `project`.
 
 A wrong value is left out and named in the settings view; the rest stays in use.
 
@@ -38,14 +38,15 @@ A wrong value is left out and named in the settings view; the rest stays in use.
 {"protocol":1,"since":"2026-01-31T10:00:00Z","until":"2026-01-31T11:00:00Z","stop":false}
 ```
 
-While it is valid, start no test. `until` is `null` for "until the PC is given back"; a time that has passed or a file
-that cannot be read is no pause. With `stop` set to `true` running tests are to be stopped at once.
+While it is valid, start no test; running ones end normally. A time that has passed or a file that cannot be read is no
+pause. This program always writes an end, at most 12 hours away, and `stop` as `false`; a reader should also let a file
+with `until` as `null` or a later end count for no more than 12 hours after `since`.
 The program writes the file whole and moves it into place, and removes it when the PC is given back.
 
 ## Install and remove
 
 Run the installer; it is for the current user only and not signed, so SmartScreen asks once (More info, Run anyway).
-Silently: `"Test Queue_0.2.0_x64-setup.exe" /S`. To remove everything, the settings included:
+Silently: `"Test Queue_0.3.0_x64-setup.exe" /S`. To remove everything, the settings included:
 
 ```bat
 "%LOCALAPPDATA%\Test Queue\uninstall.exe" /S /DELETEAPPDATA

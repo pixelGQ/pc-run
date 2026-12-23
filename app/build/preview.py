@@ -16,7 +16,7 @@ folder.mkdir(parents=True, exist_ok=True)
 STATES = {
     "running": ("running", [], {}),
     "free": ("running", ["#open-free"], {}),
-    "free-failed": ("running", ["#open-free", "[value=stop]", "[name=minutes][value='']", "#free-now"], {}),
+    "free-failed": ("running", ["#open-free", "[name=minutes][value='720']", "#free-now"], {}),
     "no-button": ("running", [], {"picture": {"can_pause": False}}),
     "paused": ("paused", [], {}),
     "finishing": ("finishing", [], {}),

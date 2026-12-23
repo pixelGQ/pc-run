@@ -101,13 +101,18 @@ function marked(mark) {
 
 /* The lists */
 
+/* A raw command in a word or two; the command itself shows when the pointer rests on it. */
+function named({ work, title, project }) {
+  return work ? `${t.work[work.kind]} ${work.name}`.trim() : title || known(project).name;
+}
+
 function row(job, when) {
   const line = make("li");
   const what = make("div", "what");
-  for (const [tag, text] of [["b", job.title || known(job.project).name], ["span", job.detail]]) {
+  for (const [tag, text, whole] of [["b", named(job), job.title], ["span", job.detail, job.detail]]) {
     if (!text) continue;
     const element = make(tag, "", text);
-    element.title = text;
+    element.title = whole || text;
     what.append(element);
   }
   line.append(tile(job.project), what, when);
@@ -213,7 +218,7 @@ function showQueue() {
   put("#welcome .path", view.settings_file);
   $("#set-up").hidden = !welcome || view.settings_exist;
 
-  list("#running", pause ? (pause.stop ? t.stopping : t.finishing) : "", running, runningTime);
+  list("#running", pause ? t.finishing : "", running, runningTime);
   list("#waiting", (pause ? t.later : t.wait)(waiting.length), waiting, waitingTime);
   const lost = last.filter(job => job.result === "lost");
   list("#last", quiet ? t.last : t.lost, (quiet ? last : lost).slice(0, 3), lastTime);
@@ -223,11 +228,10 @@ function showQueue() {
 
 function showFree() {
   const { running } = view.picture;
-  $("#free-ways").hidden = running.length === 0;
-  put("#free-ways legend", t.runs(running.length));
   const foreseen = running.every(job => job.expected !== null && job.since !== null);
   const left = Math.max(0, ...running.map(job => job.expected - (now() - job.since)));
-  put("#free-ways label:nth-of-type(1) small", foreseen ? t.lastEnds(Math.ceil(left / 60)) : t.endsUnknown);
+  $("#free-running").hidden = running.length === 0;
+  put("#free-running", `${t.runs(running.length)}: ${foreseen ? t.lastEnds(Math.ceil(left / 60)) : t.endThemselves}.`);
   put("#free-now", t.freeFor[chosen("minutes")]);
 }
 
@@ -267,9 +271,6 @@ function showWords() {
   put("#free-lead", t.lead);
   put("#free-time", t.howLong);
   for (const input of $$("[name=minutes]")) input.nextElementSibling.textContent = t.times[input.value];
-  put("#free-ways label:nth-of-type(1) b", t.letEnd);
-  put("#free-ways label:nth-of-type(2) b", t.stop);
-  put("#free-ways label:nth-of-type(2) small", t.stopNote);
   put("#settings-title", t.settings);
   put("#autostart-text", t.autostart);
   put("#sources-title", t.sources);
@@ -339,9 +340,7 @@ $("#set-up").addEventListener("click", async event => {
   if (await ask(event.currentTarget, "set_up", {}, () => t.setUpFailed)) $("#queue-title").focus();
 });
 $("#free-now").addEventListener("click", async event => {
-  const minutes = chosen("minutes") === "" ? null : Number(chosen("minutes"));
-  const stop = view.picture.running.length > 0 && chosen("stop") === "stop";
-  if (await ask(event.currentTarget, "pause", { minutes, stop }, () => t.pauseFailed)) go("queue", "#queue-title");
+  if (await ask(event.currentTarget, "pause", { minutes: Number(chosen("minutes")) }, () => t.pauseFailed)) go("queue", "#queue-title");
 });
 $("#give-back").addEventListener("click", async event => {
   if (await ask(event.currentTarget, "resume", {}, () => t.resumeFailed)) $("#queue-title").focus();

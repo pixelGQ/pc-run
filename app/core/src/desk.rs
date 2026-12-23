@@ -14,8 +14,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::thread;
 
-/// The lengths of a pause that the page offers; None: until the PC is given back.
-const MINUTES: [Option<u32>; 4] = [Some(30), Some(60), Some(120), None];
+/// The lengths of a pause that the page offers. All have an end, so that a forgotten one does not hold the tests for days.
+const MINUTES: [u32; 4] = [30, 60, 120, 720];
 
 pub struct Watcher {
     /// None in the demo.
@@ -99,11 +99,11 @@ impl Desk {
         self.picture.set_pause(self.pause.read(now));
     }
 
-    pub fn pause(&mut self, minutes: Option<u32>, stop: bool, now: Seconds) -> io::Result<()> {
+    pub fn pause(&mut self, minutes: u32, now: Seconds) -> io::Result<()> {
         if !self.settings.can_pause() || !MINUTES.contains(&minutes) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        self.pause.write(&Pause::new(now, minutes, stop))?;
+        self.pause.write(&Pause::new(now, Some(minutes), false))?;
         self.picture.set_pause(self.pause.read(now));
         Ok(())
     }

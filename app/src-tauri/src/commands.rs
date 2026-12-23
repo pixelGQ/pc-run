@@ -56,8 +56,8 @@ pub fn view(program: State<'_, Program>) -> Answer {
 }
 
 #[tauri::command(async)]
-pub fn pause(app: AppHandle, program: State<'_, Program>, minutes: Option<u32>, stop: bool) -> Answer {
-    program.desk().pause(minutes, stop, now()).map_err(|_| Failed)?;
+pub fn pause(app: AppHandle, program: State<'_, Program>, minutes: u32) -> Answer {
+    program.desk().pause(minutes, now()).map_err(|_| Failed)?;
     tray::show(&app);
     answer(&program)
 }

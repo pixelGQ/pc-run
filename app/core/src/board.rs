@@ -121,8 +121,8 @@ impl Board {
         let told = |id: &str| facts.ended.iter().any(|job| job.id == id);
         let ran = self.ran.insert(place, facts.running.clone()).unwrap_or_default();
         let gone = ran.into_iter().filter(|job| !there(&job.id) && !told(&job.id)).map(|job| {
-            let Job { id, project, title, detail, .. } = job;
-            Ended { id, project, title, detail, at: now, result: Outcome::Unknown }
+            let Job { id, project, title, work, detail, .. } = job;
+            Ended { id, project, title, work, detail, at: now, result: Outcome::Unknown }
         });
         facts.ended.iter().cloned().chain(gone).collect()
     }
@@ -255,7 +255,7 @@ mod tests {
         merge(&mut board, 100, vec![on(vec![job("1", 50)], vec![])]);
         let ended = |id: &str, at, result| {
             let text = String::new;
-            Ended { id: id.into(), project: "shop".into(), title: text(), detail: text(), at, result }
+            Ended { id: id.into(), project: "shop".into(), title: text(), work: None, detail: text(), at, result }
         };
         let told = |result| Facts {
             ended: (1..=8).map(|n| ended(&n.to_string(), n, result)).collect(),

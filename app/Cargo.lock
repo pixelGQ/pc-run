@@ -2361,7 +2361,7 @@ dependencies = [
 
 [[package]]
 name = "queue-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3241,7 +3241,7 @@ dependencies = [
 
 [[package]]
 name = "test-queue"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "queue-core",
  "serde",

@@ -50,14 +50,14 @@ fn the_switch() {
     write(false);
     desk.take(watcher.look(NOW), NOW);
     assert!(!desk.picture.can_pause);
-    assert!(desk.pause(Some(60), false, NOW).is_err() && desk.resume(NOW).is_err());
+    assert!(desk.pause(60, NOW).is_err() && desk.resume(NOW).is_err());
     assert!(!pause.exists());
 
     write(true);
     desk.take(watcher.look(NOW), NOW);
-    assert!(desk.pause(Some(61), false, NOW).is_err());
+    assert!(desk.pause(61, NOW).is_err());
     assert!(!pause.exists());
-    desk.pause(Some(60), true, NOW).unwrap();
+    desk.pause(60, NOW).unwrap();
     assert_eq!(desk.picture.icon, Icon::Paused);
     assert!(pause.exists());
     // Whoever writes the file, the picture follows it.
@@ -72,7 +72,7 @@ fn the_switch() {
     desk.take(late, NOW + 3);
     assert_eq!((desk.picture.pause.clone(), pause.exists()), (None, false));
 
-    desk.pause(None, false, NOW).unwrap();
+    desk.pause(720, NOW).unwrap();
     clean_up(&file).unwrap();
     assert!(!pause.exists());
     clean_up(&file).unwrap();
@@ -116,7 +116,7 @@ fn every_scene_of_the_demo() {
         assert_eq!(desk.picture.icon, expected, "{name}");
         assert_eq!(Scene::named(name), Some(scene));
         if desk.picture.can_pause {
-            desk.pause(None, false, NOW).unwrap();
+            desk.pause(720, NOW).unwrap();
             assert_eq!(desk.picture.icon, Icon::Paused);
             desk.resume(NOW).unwrap();
             assert_ne!(desk.picture.icon, Icon::Paused);

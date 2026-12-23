@@ -1,9 +1,10 @@
 //! A test machine behind a port of this PC, 127.0.0.1. It greets every connection with one frame: the letter `H`, the length in
-//! 4 bytes, big-endian, and JSON with `running` and `queued`, lists of lines such as `owner: title, 12 s` and
-//! `owner: title, waiting 12 s`. Nothing is sent to it. Nobody there or no whole frame within three seconds: it is off.
+//! 4 bytes, big-endian, and JSON with `running` and `queued`, lists of lines such as `owner: command, 12 s` and
+//! `owner: urgent (why): command, waiting 12 s`, and perhaps `memory_mb`, what the machine has just now. Nothing is sent to it. Nobody there or no whole frame within three seconds: it is off.
 
+use super::work::Work;
 use super::{Answer, DETAIL, Facts, Job, MAX_JOBS, Share, Source, TITLE};
-use crate::settings::Machine;
+use crate::settings::{MAX_MB, Machine};
 use crate::{Seconds, text};
 use serde_json::Value;
 use std::io::{self, Read};
@@ -35,9 +36,10 @@ impl Greeting {
 
     /// One line becomes a job; one that was there before keeps its number and its start.
     fn job(&mut self, line: &str, now: Seconds) -> Job {
-        let (owner, title, age) = split(line);
-        // A command that begins with the shell's empty `:` carries its name behind it.
-        let (title, detail) = (text::clean(title.trim_start_matches([':', ' ']), TITLE), text::clean(owner, DETAIL));
+        let (owner, why, command, age) = split(line);
+        let project = self.project(&text::clean(owner, DETAIL));
+        let detail = if why.is_empty() { owner.into() } else { format!("{owner} ({why})") };
+        let (title, detail) = (text::clean(command, TITLE), text::clean(&detail, DETAIL));
         let since = age.map(|age| now - age);
         let same = |job: &Job| {
             job.title == title
@@ -51,7 +53,15 @@ impl Greeting {
             return self.known.swap_remove(place);
         }
         self.number += 1;
-        Job { id: self.number.to_string(), project: self.project(&detail), title, detail, since, ..Job::default() }
+        Job {
+            id: self.number.to_string(),
+            project,
+            work: Some(Work::of(&title)),
+            title,
+            detail,
+            since,
+            ..Job::default()
+        }
     }
 }
 
@@ -74,23 +84,28 @@ impl Source for Greeting {
         let lists = (self.jobs(hello.get("running"), now), self.jobs(hello.get("queued"), now));
         let (Some(running), Some(waiting)) = lists else { return Facts::only(Answer::Failed) };
         self.known = running.iter().chain(&waiting).cloned().collect();
+        // The settings say whether its memory counts; its own number is newer than theirs.
         let Machine { project, memory_mb, .. } = &self.machine;
-        let holds = memory_mb.iter().map(|mb| Share { project: project.clone(), mb: (*mb).into() }).collect();
+        let own = hello.get("memory_mb").and_then(Value::as_u64).filter(|mb| (1..=u64::from(MAX_MB)).contains(mb));
+        let mb = memory_mb.map(|fixed| own.unwrap_or(fixed.into()));
+        let holds = mb.into_iter().map(|mb| Share { project: project.clone(), mb }).collect();
         Facts { running, waiting, holds, ..Facts::only(Answer::On) }
     }
 }
 
-/// `owner: title, 12 s`: the owner holds no colon, the title may hold anything.
-fn split(line: &str) -> (&str, &str, Option<Seconds>) {
+/// Owner, why it is urgent, command, age. The owner holds no colon, the command may hold anything.
+fn split(line: &str) -> (&str, &str, &str, Option<Seconds>) {
     let (owner, rest) = line.split_once(": ").unwrap_or(("", line));
+    let urgent = rest.strip_prefix("urgent (").and_then(|rest| rest.split_once("): "));
+    let (why, rest) = urgent.unwrap_or(("", rest));
     let age = rest.rsplit_once(", ").and_then(|(title, end)| {
         let end = end.strip_prefix("waiting ").unwrap_or(end);
         let age: u32 = end.strip_suffix(" s")?.parse().ok()?;
         Some((title, Seconds::from(age)))
     });
     match age {
-        Some((title, age)) => (owner, title, Some(age)),
-        None => (owner, rest, None),
+        Some((title, age)) => (owner, why, title, Some(age)),
+        None => (owner, why, rest, None),
     }
 }
 
@@ -131,6 +146,7 @@ fn fill(stream: &mut TcpStream, mut buffer: &mut [u8], end: Instant) -> io::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source::work::Kind;
     use std::io::Write;
     use std::net::TcpListener;
     use std::thread;
@@ -177,10 +193,25 @@ mod tests {
 
     #[test]
     fn owners_tell_the_project() {
-        let lines = r#"{"running":["blog-comments: t, 1 s","tree: t, 1 s","my-blog-x: : t, 1 s","blog-"]}"#;
+        let lines = r#"{"running":["blog-comments: t, 1 s","tree: t, 1 s","my-blog-x: urgent (users: cannot (all) log in): : shots t, 1 s","blog-"]}"#;
         let jobs = relay(vec![frame(lines)]).read(1000).running;
         assert_eq!(jobs.iter().map(|job| &*job.project).collect::<Vec<_>>(), ["blog", "shop", "shop", "shop"]);
-        assert_eq!((&*jobs[2].title, &*jobs[2].detail), ("t", "my-blog-x"));
+        assert_eq!((&*jobs[2].title, &*jobs[2].detail), (": shots t", "my-blog-x (users: cannot (all) log in)"));
+        assert_eq!(jobs[2].work.as_ref().map(|work| work.kind), Some(Kind::Pictures));
+    }
+
+    #[test]
+    fn the_machine_knows_its_memory_best() {
+        for (said, counted) in
+            [("9000", 9000), ("0", 5120), ("-1", 5120), ("\"9\"", 5120), ("1e30", 5120), ("null", 5120)]
+        {
+            let facts = relay(vec![frame(&format!(r#"{{"memory_mb":{said}}}"#))]).read(1000);
+            assert_eq!(facts.holds, [Share { project: "shop".into(), mb: counted }], "{said}");
+        }
+        // Without a number in the settings it is left out: it may have a place in a queue, which counts it.
+        let mut machine = relay(vec![frame(r#"{"memory_mb":9000}"#)]);
+        machine.machine.memory_mb = None;
+        assert!(machine.read(1000).holds.is_empty());
     }
 
     #[test]
