@@ -76,6 +76,8 @@ pub struct Job {
     /// What it does, when the title is a raw command.
     pub work: Option<Work>,
     pub detail: String,
+    /// Why it goes before the others; empty for most.
+    pub reason: String,
     /// The place of a waiting job among those of its source, from 1; see `board`.
     pub turn: Option<u32>,
     /// Start of a running job, arrival of a waiting one.

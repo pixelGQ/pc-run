@@ -101,15 +101,37 @@ function marked(mark) {
 
 /* The lists */
 
-/* A raw command in a word or two; the command itself shows when the pointer rests on it. */
-function named({ work, title, project }) {
-  return work ? `${t.work[work.kind]} ${work.name}`.trim() : title || known(project).name;
+/* What most of the shown folders begin with, up to a "-" or "_", says nothing about one of them. */
+function sharedStart(jobs) {
+  const folders = [...new Set(jobs.filter(job => job.work).map(job => job.detail))];
+  let longest = "";
+  for (const folder of folders) {
+    for (const { index } of folder.matchAll(/[-_](?=.)/g)) {
+      const start = folder.slice(0, index + 1);
+      const count = folders.filter(other => other.startsWith(start) && other.length > start.length).length;
+      if (count > 1 && count * 2 > folders.length && start.length > longest.length) longest = start;
+    }
+  }
+  return longest;
 }
 
-function row(job, when) {
+/* The two lines of a job. A raw command is said in a word or two; when that tells little, its folder is the name. */
+function named({ work, title, detail, reason, project }, start) {
+  if (!work) return [title || known(project).name, detail];
+  const folder = start !== detail && detail.startsWith(start) ? detail.slice(start.length) : detail;
+  const does = `${t.work[work.kind]} ${work.name}`.trim();
+  const vague = folder && (work.kind === "script" || work.kind === "command");
+  const [first, second] = vague ? [folder, does[0].toLowerCase() + does.slice(1)] : [does, folder];
+  return [first, reason || second];
+}
+
+function row(job, when, start) {
   const line = make("li");
   const what = make("div", "what");
-  for (const [tag, text, whole] of [["b", named(job), job.title], ["span", job.detail, job.detail]]) {
+  const [first, second] = named(job, start);
+  // Nothing is lost by the short words: the pointer brings up all of it.
+  const whole = job.work && [job.reason, job.detail, job.title].filter(Boolean).join("\n");
+  for (const [tag, text] of [["b", first], ["span", second]]) {
     if (!text) continue;
     const element = make(tag, "", text);
     element.title = whole || text;
@@ -149,13 +171,13 @@ function lastTime(job) {
   return when;
 }
 
-function list(selector, heading, jobs, time) {
+function list(selector, heading, jobs, time, start) {
   const section = $(selector);
   section.hidden = jobs.length === 0;
   const title = section.querySelector("h2");
   title.textContent = heading;
   title.hidden = heading === "";
-  section.querySelector("ul").replaceChildren(...jobs.map(job => row(job, time(job))));
+  section.querySelector("ul").replaceChildren(...jobs.map(job => row(job, time(job), start)));
 }
 
 /* The three views */
@@ -218,10 +240,11 @@ function showQueue() {
   put("#welcome .path", view.settings_file);
   $("#set-up").hidden = !welcome || view.settings_exist;
 
-  list("#running", pause ? t.finishing : "", running, runningTime);
-  list("#waiting", (pause ? t.later : t.wait)(waiting.length), waiting, waitingTime);
+  const start = sharedStart([...running, ...waiting]);
+  list("#running", pause ? t.finishing : "", running, runningTime, start);
+  list("#waiting", (pause ? t.later : t.wait)(waiting.length), waiting, waitingTime, start);
   const lost = last.filter(job => job.result === "lost");
-  list("#last", quiet ? t.last : t.lost, (quiet ? last : lost).slice(0, 3), lastTime);
+  list("#last", quiet ? t.last : t.lost, (quiet ? last : lost).slice(0, 3), lastTime, start);
   $("#open-free").hidden = !can_pause || pause !== null;
   $("#give-back").hidden = !can_pause || pause === null;
 }
@@ -230,8 +253,9 @@ function showFree() {
   const { running } = view.picture;
   const foreseen = running.every(job => job.expected !== null && job.since !== null);
   const left = Math.max(0, ...running.map(job => job.expected - (now() - job.since)));
-  $("#free-running").hidden = running.length === 0;
-  put("#free-running", `${t.runs(running.length)}: ${foreseen ? t.lastEnds(Math.ceil(left / 60)) : t.endThemselves}.`);
+  const count = running.length;
+  $("#free-running").hidden = count === 0;
+  put("#free-running", `${t.runs(count)}, ${foreseen ? t.lastEnds(count, Math.ceil(left / 60)) : t.endUnknown(count)}.`);
   put("#free-now", t.freeFor[chosen("minutes")]);
 }
 

@@ -38,8 +38,7 @@ impl Greeting {
     fn job(&mut self, line: &str, now: Seconds) -> Job {
         let (owner, why, command, age) = split(line);
         let project = self.project(&text::clean(owner, DETAIL));
-        let detail = if why.is_empty() { owner.into() } else { format!("{owner} ({why})") };
-        let (title, detail) = (text::clean(command, TITLE), text::clean(&detail, DETAIL));
+        let (title, detail) = (text::clean(command, TITLE), text::clean(owner, DETAIL));
         let since = age.map(|age| now - age);
         let same = |job: &Job| {
             job.title == title
@@ -59,6 +58,7 @@ impl Greeting {
             work: Some(Work::of(&title)),
             title,
             detail,
+            reason: text::clean(why, DETAIL),
             since,
             ..Job::default()
         }
@@ -196,7 +196,8 @@ mod tests {
         let lines = r#"{"running":["blog-comments: t, 1 s","tree: t, 1 s","my-blog-x: urgent (users: cannot (all) log in): : shots t, 1 s","blog-"]}"#;
         let jobs = relay(vec![frame(lines)]).read(1000).running;
         assert_eq!(jobs.iter().map(|job| &*job.project).collect::<Vec<_>>(), ["blog", "shop", "shop", "shop"]);
-        assert_eq!((&*jobs[2].title, &*jobs[2].detail), (": shots t", "my-blog-x (users: cannot (all) log in)"));
+        assert_eq!((&*jobs[2].title, &*jobs[2].detail), (": shots t", "my-blog-x"));
+        assert_eq!((&*jobs[2].reason, &*jobs[0].reason), ("users: cannot (all) log in", ""));
         assert_eq!(jobs[2].work.as_ref().map(|work| work.kind), Some(Kind::Pictures));
     }
 

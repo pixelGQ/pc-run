@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Builds pages that show the flyout in every state, without the program behind it, from the JSON of `scenes`
-or `recorded`. Usage: preview.py <scenes.json> <folder>. Each sheet-<language>-<theme>.html shows all states side by side."""
+or `recorded`. Usage: preview.py <scenes.json> <folder> [state ...]. Without names all states. Each sheet-<language>-<theme>.html shows all states side by side."""
 import json
 import sys
 import tomllib
@@ -30,9 +30,15 @@ STATES = {
     "settings": ("crowded", ["#open-settings"], {"problems": ["sources[2].folder", "projects[1].color"]}),
 }
 
+if "running" in scenes:
+    now, one = scenes["running"]["now"], scenes["running"]["running"][0]
+    for name, expected in (("free-one", now - one["since"] + 290), ("free-soon", now - one["since"] + 40), ("free-unknown", None)):
+        STATES[name] = ("running", ["#open-free"], {"picture": {"running": [{**one, "expected": expected}]}})
 # Recorded answers: every scene as it is, and behind it nothing made up.
 if "running" not in scenes:
     STATES = {name: (name, [], {"demo": False}) for name in scenes}
+STATES = {name: STATES[name] for name in sys.argv[3:] or STATES}
+COLUMNS = min(4, len(STATES))
 
 PROGRAM = """{
 const view = %s, clicks = %s;
@@ -47,12 +53,13 @@ addEventListener("load", () => setTimeout(async () => {
 }, 300));
 }"""
 
-SHEET = """<!doctype html><meta charset="utf-8"><style>
-body { margin: 0; padding: 24px; background: %s; color: %s; font: 14px "Noto Sans", sans-serif; columns: 4 368px; column-gap: 24px; }
+SHEET = """<!doctype html><html data-width="%d" data-height="0"><meta charset="utf-8"><style>
+body { margin: 0; padding: 24px; background: %s; color: %s; font: 14px "Noto Sans", sans-serif; columns: %d 368px; column-gap: 24px; }
 figure { margin: 0 0 24px; break-inside: avoid; } figcaption { padding: 6px 2px; }
 iframe { display: block; width: 368px; height: 420px; border: 1px solid #8886; border-radius: 8px; box-sizing: content-box; }
 </style><script>
-addEventListener("message", ({ data }) => { document.getElementById(data.name).style.height = Math.min(640, data.height) + "px"; });
+addEventListener("message", ({ data }) => { document.getElementById(data.name).style.height = Math.min(640, data.height) + "px";
+  document.documentElement.dataset.height = Math.ceil(document.body.getBoundingClientRect().height); });
 </script>%s"""
 
 
@@ -82,4 +89,4 @@ for language in ("ru", "en"):
             (folder / file).write_text(one)
             figures += f'<figure><iframe id="{name}" src="{file}"></iframe><figcaption>{name}</figcaption></figure>'
         ground = ("#cfdded", "#222") if theme == "light" else ("#1b2b42", "#ddd")
-        (folder / f"sheet-{language}-{theme}.html").write_text(SHEET % (*ground, figures))
+        (folder / f"sheet-{language}-{theme}.html").write_text(SHEET % (394 * COLUMNS + 24, *ground, COLUMNS, figures))

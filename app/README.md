@@ -46,7 +46,7 @@ The program writes the file whole and moves it into place, and removes it when t
 ## Install and remove
 
 Run the installer; it is for the current user only and not signed, so SmartScreen asks once (More info, Run anyway).
-Silently: `"Test Queue_0.3.0_x64-setup.exe" /S`. To remove everything, the settings included:
+Silently: `"Test Queue_0.3.1_x64-setup.exe" /S`. To remove everything, the settings included:
 
 ```bat
 "%LOCALAPPDATA%\Test Queue\uninstall.exe" /S /DELETEAPPDATA

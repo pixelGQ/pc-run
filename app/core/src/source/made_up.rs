@@ -74,6 +74,7 @@ impl MadeUp {
             title: title.into(),
             work: None,
             detail: detail.into(),
+            reason: String::new(),
             turn: None,
             since: Some(self.start - seconds),
             expected: Some(usual_minutes * 60),

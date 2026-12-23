@@ -41,8 +41,9 @@ const TEXTS = {
     howLong: "На сколько",
     times: { 30: "30 минут", 60: "1 час", 120: "2 часа", 720: "12 часов" },
     freeFor: { 30: "Освободить на 30 минут", 60: "Освободить на 1 час", 120: "Освободить на 2 часа", 720: "Освободить на 12 часов" },
-    lastEnds: minutes => minutes > 1 ? `последний закончится минуты через ${minutes}` : "последний вот-вот закончится",
-    endThemselves: "закончатся сами, сколько осталось, неизвестно",
+    lastEnds: (n, minutes) => `${n === 1 ? "он" : "последний"} ${minutes > 1 ? `закончится примерно через ${minutes} ${plural("ru", minutes, "минуту", "минуты", "минут")}`
+      : minutes === 1 ? "закончится меньше чем через минуту" : "вот-вот закончится"}`,
+    endUnknown: n => `сколько ${n === 1 ? "ему" : "им"} осталось, неизвестно`,
     pauseFailed: "Не вышло записать файл паузы. ПК не освобождён.",
     resumeFailed: "Не вышло убрать файл паузы. Тесты ещё стоят.",
     autostart: "Запускать вместе с Windows",
@@ -96,8 +97,9 @@ const TEXTS = {
     howLong: "For how long",
     times: { 30: "30 minutes", 60: "1 hour", 120: "2 hours", 720: "12 hours" },
     freeFor: { 30: "Free it for 30 minutes", 60: "Free it for 1 hour", 120: "Free it for 2 hours", 720: "Free it for 12 hours" },
-    lastEnds: minutes => minutes > 1 ? `the last one ends in about ${minutes} minutes` : "the last one is about to end",
-    endThemselves: "they end by themselves, nobody knows when",
+    lastEnds: (n, minutes) => `${n === 1 ? "it" : "the last one"} ${minutes > 1 ? `ends in about ${minutes} minutes`
+      : minutes === 1 ? "ends in less than a minute" : "is about to end"}`,
+    endUnknown: () => "nobody knows for how long",
     pauseFailed: "The pause file could not be written. The PC is not free.",
     resumeFailed: "The pause file could not be removed. The tests still stand.",
     autostart: "Start together with Windows",
