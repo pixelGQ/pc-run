@@ -1,0 +1,85 @@
+# Security
+
+`pc-run` sends your worktree to another computer and runs commands there that an agent or a package may have written. The [README](README.md#threats-and-defences) lists the threats and what stops them. This page has the exact rules for what stays on your machine, and their gaps.
+
+**State:** early. It has run whole on one real PC, once; the client was changed in one place since ([Limits](README.md#limits-and-what-is-not-proven)). AI agents have reviewed its security, layers included, and what they found is repaired; no person has reviewed it.
+
+## Report a hole
+
+Use "Report a vulnerability" on the repository's Security tab. If it is not there, open an issue that only says that you found something, without details. Never put a real key or token in a report.
+
+## What goes
+
+Three states of the project go, each with all of its files except those named below:
+
+- your files as they are now,
+- your last commit,
+- the merge base of your branch with main.
+
+So **a file that your branch deleted still goes**, also when it is ignored since: the merge base has it. A file that was wrongly committed on main has to be named in `keep`, or leave main before you branch. Other commits are not sent.
+
+Beside the jobs, two commands send all files of one commit, except those that stay by the rules below. Both say how many files of which commit they are before they send them:
+
+- `pc-run --layer NAME`: the files of `origin/main`, or of the commit after `--from`, with the packages,
+- `pc-run --refresh`, only for an environment with `"base": true`: the files of `origin/main`, on the guest's boot CD.
+
+## What stays on your machine
+
+The first rule that fits counts. `pc-run` names the files it held back, with the reason, except ignored ones: the first eight, or all with `--verbose`. Its last line has their number.
+
+1. **`keep`** in your `environments.json`: these patterns never go, whatever else is set. That holds from the moment you write them. What is on the PC already is not changed: a layer keeps its files until `pc-run --layer NAME` and `--refresh` made another and the guest started with it, the boot CD of an environment with `base` until `--refresh` and that start. `--look` and every job say so when the rules of now would leave another tree.
+2. **A key or token in the name** of a file or folder. The name is cut wherever `pc-run` prints it.
+3. **A name that looks secret:** `.env*`, private keys, credential files, files in folders such as `secrets` or `.ssh`, whatever the case of the folder's name. Committed or not. `send` can free a committed one. Source code in such a folder (`secrets/client.ts`, `secrets/README.md`) goes once git knows it, for it is often a feature with that name; before that it stays.
+4. **A copy** of a file that stays by rule 1, 2 or 3, under any other name. It is known by its content. This holds for originals that are committed (on main, on your branch or once in one of its commits), staged, changed after that, untracked or ignored, for the target of a link with such a name, for the files below a link to a folder such as `.aws`, and for a copy that differs only in Windows line ends, in either direction. A file that a git filter of the repository changes (git-crypt) goes as git holds it; a copy of it as it lies in your folder stays. LFS files are no secret.
+5. **A key or token in the content**, as UTF-8 or UTF-16. With `"trust_main": true` only what differs from main is searched. A file over 100 MB is not searched, and stays.
+6. **New files:** what git ignores; what the `.gitignore` files of main or of the merge base ignore, or your own ignore list, although the branch does not; what is no source by its name and unknown to git; what is over 20 MB. New files that go are named before each job. A repository without a main (`origin/main`, `origin/master`, `origin/HEAD`, or a local `main` or `master`) has no such second opinion: there only your own list counts beside the rules of now. The first of these names that is there counts as main, also for `--layer`: whoever may push a branch called `main` to a repository whose main branch has another name decides it.
+7. **A file whose git filter** (git-crypt, LFS) is not set up in the repository, once it differs from the index.
+8. **The files of a submodule.** Only the id of its commit goes.
+
+A file from the guest (`--get`) never gets a name that rules 1 to 3 hold back, and never takes the place of a file that the job did not get: one that stayed by these rules, or one of another repository inside the project. The one exception are ignored files below a path that git ignores itself, such as `--get dist` for a build, and only when main and the merge base both ignore that path too, or your own ignore list does. Without a common commit main alone counts. What this knows of main is what your machine last fetched.
+
+An exact path in `send` passes rules 3, 4 and 5; a pattern there passes only rule 3. Only your installed `environments.json` counts, never a file of the repository.
+
+A command, variable or path with a key or token in it is refused.
+
+To find copies, `pc-run` computes a hash of the originals on your machine at each job. Neither these files nor their hashes are sent or kept.
+
+## Who approves
+
+Only an entry in your installed `environments.json` lets a repository go. `pc-run --connect` writes one, and only after the word `yes` at a terminal: a pipe is not asked, and what was typed before the question does not count. It never decides by itself
+
+- that the files may go, or which of them stay,
+- `send` and `trust_main`: it does not write them; an entry that has them shows the lists with them before you join it,
+- that a project joins an entry with others, or which of several lock files counts,
+- anything that the repository's own `.pc-run.json` asks for: `--connect` shows it and does not follow it.
+
+The jobs do follow that file: its `prepare` runs before each job and its `env` sets variables, both in the sandbox on the PC, and every branch can change them. It cannot approve a repository, free a file, or choose an environment that does not name the repository.
+
+`pc-run --forget NAME` takes the approval back, and the layer with the files of main on both machines. The work disk of the guest and its boot CD stay on the PC until the guest starts the next time. The file from before stays beside `environments.json` and still has the entry.
+
+Packages are put together on your Linux machine, in a throwaway container without a folder, a secret or the Docker socket of that machine. It has the network of that machine: it reaches the internet, your local network, what the Linux machine itself offers on the network, its VPN, and in a cloud the address 169.254.169.254, which can hand out keys of the machine's role. [Rules for the firewall](docs/connect-a-project.md#the-network-of-the-container), not tried by us, are meant to close all but the internet. Docker also puts the proxy settings of `~/.docker/config.json` into the container, with the password if one is in them. Install scripts are turned off, npm takes no package from git, and pnpm runs no pnpmfile that the entry does not name; still, count on code of packages running there.
+
+Building packages and sending them is a question of its own. A program that runs under your account can type `yes` into a terminal of its own, just as it can change the file: the approval protects against mistakes and against a repository, not against such a program.
+
+`--look`, `--connect` and `--check` print names from the repository and words from the PC with every control character and every sign that turns the direction of text as a `?`. A name that is more than letters, digits and `. _ - / @ +`, and all words of a `.pc-run.json`, stand in quotes, with single spaces, cut at 200 characters with a mark, and marked when they are not plain ASCII.
+
+## Known gaps
+
+- A branch that has a file of an ignored name committed makes git know it; what you write into that file then goes.
+- **A folder that came with a `.git` of its own**, as in an unpacked archive, is as dangerous for `pc-run` as for git: its `.git/config` can name commands (filters, and since git 2.54 hooks), and also the address of a repository that you approved. As long as a repository is not approved, `--look` and `--connect` start none of its commands; afterwards a job runs the filters, on your Linux machine, as `git status` would. Hooks never run. Clone a repository instead, or read that file first. Files of a project that only look like a git directory are refused.
+- The search for keys and tokens knows common patterns. A password in a sentence, or a token of an unknown service, is not found.
+- A changed copy of a held-back file is a new file: only rule 5 can still stop it. The same goes for a copy inside an archive, a picture or another encoding, and archives are not opened.
+- Very small and common contents (an empty file, `{}`) are not treated as copies. Nor does a held-back file count as an original while it has the content of a template on main that may go (a `.env` just made from `.env.example`), or of a file there that `send` frees.
+- **Older history is not searched for originals.** Looked at are main, the merge base, and every commit of your branch. A `.env` that an old commit of main renamed to `notes.txt` is an ordinary file, and only rule 5 can stop it.
+- A `.env` that an earlier commit of your branch held and a later one deleted is known by its exact content only: a copy with other line ends goes.
+- Source code in a folder for secrets is not held back once git knows it: a `secrets/passwords.md` that is committed goes. Name it in `keep`.
+- A link to a folder with a harmless name is not followed, so copies of what lies behind it are not recognised. Behind one for secrets at most 5000 files are looked at, and no further links to folders; then `pc-run` names the link.
+- An ignored file with a harmless name is no original: a copy of it that is not ignored goes.
+- Originals below `.git`, `node_modules`, `site-packages` and `__pycache__` are not looked at, nor those over 20 MB that only `keep` names. A held-back file that cannot be read is named, because its copies are not recognised.
+- A link travels as the path it holds, not as what it points to.
+- The names of the files that go are visible to the job. Everybody who uses the same guest key sees in `--status` the name of your worktree's folder, the first 60 letters of your command, and the reason you gave with `--urgent`.
+- Programs that run under your account on the PC, and its administrators, can read the guest's key and everything a job brings there.
+- Who may use Docker on the Linux machine can become root there, so an account that builds layers is as good as root. The ssh key has all rights of its account on the PC, and `pc-run` limits nothing of that for other programs that can read it.
+- The members of the group Hyper-V Administrators on the PC can stop and change every virtual machine there, this one too, and look into it.
+- Who may write into the `folder` of one of the `neighbours` can keep the guest off, by a new file every few minutes.
+- A job that becomes root in the guest can read and change the other jobs of that boot.

@@ -1,0 +1,3188 @@
+#!/usr/bin/python3 -IB
+"""pc-run: run one command of this worktree on the Windows PC instead of this machine.
+
+  pc-run -- npm test
+  pc-run "cd apps/web && npx vitest run test/menu.test.ts"
+  pc-run --pictures /tmp/shots -- node test/pictures.mjs
+  pc-run --get apps/web/dist -- npm run build
+
+The worktree goes as it is: commit, uncommitted changes and new source files. Any other new file (.txt, .json, a
+picture) goes only when git knows it (git add -N); the last line names those that stayed. Ignored files, .env and keys
+stay here. The command starts in the same folder as here, without a network, with the packages of the project ready.
+Output streams, the exit code is the command's own; bash runs it with pipefail, so a failed test stays red through
+"| tail". For "| head" on long output put "set +o pipefail;" in front.
+
+  --pictures DIR   save screenshots and other files the command wrote to $PC_RUN_RESULTS, in an empty folder
+  --get PATH       bring a file or folder back to the same place (repeat it for more); all of it arrives or nothing
+  --env NAME=TEXT, --minutes N   set a variable for the command; stop it after N minutes (15; at most 60)
+  --wait N         when the PC is off or full, try again for N minutes (off: 0, full: 10)
+  --urgent WHY     the next to start; only to repair a fault that people have right now, one per clone; all who
+                   wait read WHY (80 characters): pc-run --urgent "nobody can log in" -- <command>
+  --here           run on this machine: small commands only, no pictures
+  --old-deps       run although the worktree changes the files its packages are made from
+  --look           what of this repository would go to the PC and what stays (--verbose names every file)
+  --connect        let this repository go to the PC: shows what goes, and writes only after a yes at the terminal
+  --forget NAME    take such a project away again, here and on the PC; shows first what goes, and asks
+  --check          what is still missing for the first job, and the command that mends it
+  --status         what the PC is doing now
+  --pause N [--at HH:MM] REASON   no job starts for N minutes (at most 60), waiting ones keep their place; --resume ends it
+
+Exit codes: the command's; 75 no result from the PC (the reason is printed, nothing ran here); 76 the command
+passed but not all its files came back; 78 refused; 124 out of time; 137 out of memory.
+"""
+import argparse
+import codecs
+import contextlib
+import ctypes
+import errno
+import fcntl
+import fnmatch
+import functools
+import hashlib
+import hmac
+import itertools
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import select
+import shlex
+import shutil
+import signal
+import stat
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import termios
+import threading
+import time
+
+HERE = Path(__file__).resolve().parent
+CONFIG = Path.home() / ".config/pc-run"  # config.json and environments.json of this installation
+GUIDE = HERE / "docs/connect-a-project.md"  # installed beside this program
+SEED = HERE / "seed"  # made by --refresh: the boot image of the guest and its version
+LAYERS = HERE / "built"  # made by --layer: what is known of each project's packages on the PC
+UNAVAILABLE = 75
+INCOMPLETE = 76
+# The same for every installation; guest_settings adds what the configuration says.
+SETTINGS = {"slots": 8, "quick_slots": 2, "memory": "2300M", "idle_seconds": 240,
+            "max_output": 32 * 1024**2, "max_results": 128 * 1024**2, "max_files": 2000}
+PAUSE = CONFIG / "pause.json"
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+MAINS = ("refs/remotes/origin/main", "refs/remotes/origin/master", "refs/remotes/origin/HEAD")  # the first that is there
+STAGE = ".pc-run-"  # folders with results on their way into place
+PICTURES = ".pc-run-pictures"  # an empty file in a folder that --pictures filled: it may do so again
+MAX_UNTRACKED = 20 * 1024**2
+MAX_FILE = 100 * 1024**2  # of any one file: each is read whole, for keys and tokens
+MAX_LINKED = 5000  # files behind one link whose copies are looked for
+MAX_FRAME = 1024 * 1024
+# How PowerShell, the login shell there, starts a script: findstr reads it. PowerShell's own reading of its input waits for
+# ever now and then, with the script unread.
+START = ("$text = @(findstr.exe '^'); "
+         "if ($text[-1] -ceq '#END') { & ([scriptblock]::Create($text -join [char]10)) }")
+LONGEST_LINE = 8000  # findstr cuts lines over 8191
+SSH = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=5", "-o", "ForwardAgent=no",
+       "-o", "ClearAllForwardings=yes", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"]
+# Names that never travel, whether committed or not. Templates without values do.
+SECRET = re.compile(
+    r"\.env([._-].+|rc)?|.+\.env|.+\.(pem|key|p8|p12|pfx|jks|keystore|kdbx|ppk|ovpn|kubeconfig|session(-journal)?|"
+    r"tfstate(\..+)?|tfvars(\.json)?)|id_(rsa|dsa|ecdsa|ed25519)[^/]*|\.(npmrc|pypirc|netrc|pgpass|htpasswd|"
+    r"git-credentials|dockerconfigjson|dockercfg)|(credentials|secrets?)(\.(json|ya?ml|toml|ini|cfg|conf|env|txt|csv))?|"
+    r"kubeconfig(\..+)?|wg[0-9]+\.conf|(id|.*keypair.*)\.json|settings\.local\.json|service-account.*\.json", re.I | re.S)
+TEMPLATE = re.compile(r".+([._-](example|sample|template)|\.(dist|pub))", re.I)
+# More names that stay here unless the environment trusts its main: here a template is no exception.
+STRICT = re.compile(r"(\.env.*|\.npmrc|\.netrc|\.git-credentials|id_(rsa|dsa|ecdsa|ed25519).*|.*\.(pem|key|p12|pfx|jks|kdbx|ovpn))", re.I | re.S)
+# Folders for keys. The source code of a feature called "secrets" is not one.
+SECRET_FOLDERS = {"secrets", ".secrets", ".ssh", ".aws", ".gnupg", ".kube"}
+SOURCE = re.compile(r".+\.([cm]?[jt]sx?|py|rs|go|sh|sql|css|html|md)", re.I)
+# What a key or token looks like, whatever its file is called.
+CONTENT = [(kind, re.compile(pattern)) for kind, pattern in (
+    ("a private key", rb"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]{40}|PrivateKey\s*=\s*[A-Za-z0-9+/]{43}="),
+    ("a wallet key", rb"\A\s*\[(\s*\d{1,3}\s*,){63}\s*\d{1,3}\s*\]\s*\Z"),
+    # Not the made-up ones of tests: a filler word, the user's own name, or a name reserved for examples.
+    ("a password in an address", rb"://(?P<user>[^\s/:@'\"<>`${}]{0,80}):"
+                                 rb"(?!(?:pass(?:word|wd)?|secret|postgres|root|admin|test|example|changeme|x+|\*+|\.+|(?P=user))@|%[(])"
+                                 rb"[^\s/@'\"<>`${}]{3,200}@(?!(?:[\w-]+\.)*(?:example(?:\.(?:com|org|net))?|test|invalid)(?![\w.-]))[\w\[]"),
+    ("a login", rb'"auth"\s*:\s*"[A-Za-z0-9+/=]{20,}"|_authToken\s*=\s*[A-Za-z0-9_-]{20}'),
+    ("a token", rb"(?<![A-Za-z0-9])(gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60}|glpat-[A-Za-z0-9_-]{20}|(AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])|"
+                rb"sk-(ant|proj|or|svcacct)-[A-Za-z0-9_-]{24}|sk-[A-Za-z0-9]{40}|[rs]k_live_[A-Za-z0-9]{20}|whsec_[A-Za-z0-9+/]{32}|"
+                rb"xox[abeoprs]-[A-Za-z0-9-]{20}|xapp-[0-9]-[A-Za-z0-9-]{20}|AIza[A-Za-z0-9_-]{35}|npm_[A-Za-z0-9]{36}|"
+                rb"pypi-[A-Za-z0-9_-]{50}|hf_[A-Za-z0-9]{34}|tskey-[a-z]+-[A-Za-z0-9-]{16}|[0-9]{8,10}:AA[A-Za-z0-9_-]{33}|"
+                rb"eyJ[A-Za-z0-9_-]{15,}\.eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{40})"))]
+# Eight or more plain letters in UTF-16, little and big endian.
+WIDE = ((re.compile(rb"(?:[\t\r\n -~]\0){8,}"), "utf-16-le"), (re.compile(rb"(?:\0[\t\r\n -~]){8,}"), "utf-16-be"))
+# Git's ids of contents so small and common that a second file with one is no copy.
+COMMON = {hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+          for text in (b"", b"\n", b"{}", b"{}\n", b"[]", b"[]\n", b"*\n", b"*\n!.gitignore\n") for data in (text, text.replace(b"\n", b"\r\n"))}
+# Folders of downloaded packages and git's own: no file of the project lies there.
+FOREIGN = {".git", "node_modules", "site-packages", "__pycache__"}
+LOCAL_GIT = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_OPTIONAL_LOCKS": "0",
+             "GIT_LITERAL_PATHSPECS": "1", "LC_ALL": "C",
+             "GIT_NO_REPLACE_OBJECTS": "1"}  # or the search would read the replacement while the pack holds the original
+
+# Every call of git. The configuration of a repository can name programs; these two kinds are never needed here. And files of a project can look
+# like a git directory without a working tree, with such a configuration in it: that is no repository.
+GIT = ["git", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
+
+
+class NotUsed(Exception):
+    """The PC did not take the job. Full: it is there but has no room now, so waiting helps, for so many minutes. Off: it may
+    come back. Lasting: only the step that the text names mends it, so nothing waits, whatever --wait says."""
+
+    def __init__(self, text, full=False, minutes=10, off=False, lasting=False):
+        super().__init__(text)
+        self.full, self.minutes, self.off, self.lasting = full, minutes if full else 0, off, lasting
+
+
+class Refused(Exception):
+    def __init__(self, text, code=78):
+        super().__init__(text)
+        self.code = code
+
+
+class Lost(Exception):
+    """The connection to the guest ended."""
+
+
+def plain(text):
+    """Text from the PC, the guest or a repository, for the terminal: a line is a line, and nothing in it is a command."""
+    return "".join(char if char.isprintable() or char == "\n" else "?" for char in str(text)).replace("\n", "\n  ")
+
+
+def say(*parts):
+    print("pc-run:", plain(shown(" ".join(map(str, parts)))), file=sys.stderr, flush=True)
+
+
+def tell(text=""):
+    """One line for a person who decides by it. A name with a line end in it stays one line too, and cannot look like one of ours."""
+    print(one_line(text), flush=True)
+
+
+def one_line(text):
+    return "".join(char if char.isprintable() else "?" for char in shown(text))
+
+
+def quoted(text, most=200):
+    """Words of a repository inside a line of ours: in quotes, so that they cannot pass for a sentence of pc-run, with single spaces, so
+    that they fill no line up to the next, and not longer than so many characters. Letters of other alphabets can look like ours."""
+    text = re.sub(" {2,}", " ", one_line(text))
+    more = " ... and %d more characters, not shown here" % (len(text) - most) if len(text) > most else ""
+    return '"%s"%s%s' % (text[:most].replace("\\", "\\\\").replace('"', '\\"'), more, "" if text.isascii() else " [not only plain letters]")
+
+
+def name_of(path):
+    """The name of a file for a line of ours: as it is when it can be nothing but a name."""
+    path = str(path)
+    return shown(path) if re.fullmatch(r"[A-Za-z0-9._/@+-]{1,200}", path) else quoted(path)
+
+
+def shown(text):
+    """The text with every key or token cut to its first letters: the name of a file or folder can hold one."""
+    data = text.encode("utf8", "surrogateescape")
+    for _, pattern in CONTENT:
+        data = re.sub(b"(?:%s)[A-Za-z0-9+=_-]*" % pattern.pattern, lambda found: found[0][:4] + b"...", data)
+    return data.decode("utf8", "surrogateescape")
+
+
+# --- configuration: what differs between installations --------------------------------------------------
+
+COMPONENT = r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*"  # of a path: no "..", no space, nothing that a shell or PowerShell reads
+WINDOWS_PATH = r"[A-Za-z]:(?:[\\/]%s)+" % COMPONENT
+FORBIDDEN = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]")
+ENVIRONMENT = re.compile(r"[a-z][a-z0-9-]{0,30}")  # the same as in host.ps1
+SAFE_ENV = re.compile("[A-Za-z_][A-Za-z0-9_]{0,63}")
+HOST = r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"
+REPOSITORY = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|%s(?:/[A-Za-z0-9_.-]+){2,8}" % HOST  # on GitHub without the host
+# What an environment with a base compares when it does not say so: files that decide about its packages.
+DEPENDENCIES = {"paths": [], "folders": ["patches/"], "names": [
+    "package.json", "package-lock.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "yarn.lock", ".nvmrc", ".pnpmfile.cjs", ".npmrc"], "ignore": {}}
+MAX_PACKAGE = 256 * 1024
+MAX_OWN = 256 * 1024  # of a .pc-run.json
+
+
+def like(pattern, limit=100):
+    return lambda value: isinstance(value, str) and len(value) <= limit and bool(re.fullmatch(pattern, value))
+
+
+def whole(least, most):
+    return lambda value: type(value) is int and least <= value <= most
+
+
+def shares(value):
+    """[processors in use by everything together, at least for the jobs]"""
+    return isinstance(value, list) and len(value) == 2 and all(type(item) in (int, float) for item in value) and 0.5 <= value[1] <= value[0] <= 512
+
+
+def line(value):
+    return isinstance(value, str) and 0 < len(value) <= 400 and not FORBIDDEN.search(value) and "\n" not in value
+
+
+def lines(value):
+    return isinstance(value, list) and all(map(line, value))
+
+
+def script(value):
+    return isinstance(value, str) and len(value) <= 4000 and not FORBIDDEN.search(value)
+
+
+def yes_or_no(value):
+    return type(value) is bool
+
+
+def leads_out(path):
+    return bool({"", ".", "..", ".git"} & set(path.split("/")))
+
+
+def paths(value):
+    """Files or folders of a repository."""
+    return lines(value) and not any(path.startswith(("/", "-")) or leads_out(path) for path in value)
+
+
+def neighbours(value):
+    announces = {"folder": like(WINDOWS_PATH), "files": like(r"(?!.*\.\.)[A-Za-z0-9_.*-]*[A-Za-z0-9][A-Za-z0-9_.*-]*", 60), "memory_gb": whole(1, 1024)}
+    known = {"vm": like("[A-Za-z0-9][A-Za-z0-9_.-]*", 60), **announces}
+    return isinstance(value, list) and len(value) <= 8 and all(
+        isinstance(item, dict) and set(item) in ({"vm"}, set(known)) and all(known[key](item[key]) for key in item) for item in value)
+
+
+# Each setting: its default (None: it has to be there), its check, and what a wrong one is told. The defaults fit a PC
+# nobody knows; they take less of it than a tuned installation does.
+CONFIG_KEYS = {
+    "ssh": (None, like("[A-Za-z0-9][A-Za-z0-9_.-]*"), "the ssh alias of the PC"),
+    "vm": ("PC-Run", like("[A-Za-z][A-Za-z0-9-]*[A-Za-z0-9]", 60), "a name of letters, digits and dashes"),
+    "folder": ("C:/PC-Run/run", like(WINDOWS_PATH), "a full Windows path without spaces"),
+    "image": ("C:/PC-Run/Ubuntu.vhdx", like(WINDOWS_PATH + r"\.vhdx"), "a full Windows path of a .vhdx, without spaces"),
+    "account": ("runner", like("(?!(?:root|nobody)$)[a-z_][a-z0-9_-]*", 32), "the guest's account for jobs, not root or nobody"),
+    "home": ("/home/runner", like("/home/" + COMPONENT), "the home of that account, below /home"),
+    "instance_id": ("pc-run", like("[A-Za-z0-9][A-Za-z0-9-]*", 60), "letters, digits and dashes"),
+    "processors": (4, whole(1, 64), "a whole number from 1 to 64"),
+    "memory_gb": (5, whole(4, 256), "a whole number from 4 to 256"),
+    "memory_most_gb": (0, whole(4, 256), "a whole number from 4 to 256"),  # 0: not given, see config()
+    "memory_free_gb": (4, whole(1, 256), "a whole number from 1 to 256"),
+    "commit_free_gb": (4, whole(1, 256), "a whole number from 1 to 256"),
+    "disk_free_gb": (80, whole(20, 10000), "a whole number from 20 to 10000"),
+    "processors_alone": ([4, 2], shares, "[in use by everything, at least for the jobs], the second not above the first"),
+    "processors_beside": ([3, 1], shares, "[in use by everything, at least for the jobs], the second not above the first"),
+    "relay_port": (47501, whole(1024, 65535), "a port from 1024 to 65535"),
+    "guest_port": (5001, whole(1024, 65535), "a port from 1024 to 65535"),
+    "layer_folder": ("~/.cache/pc-run/layers", like("~?(?:/(?!\\.\\.?(?:/|$))[^/\\x00-\\x1f]+)+", 200), "a full path, or one that starts with ~/"),
+    "here": ([], lambda value: lines(value) and (not value or value[0].startswith(("/", "~/"))),
+             "a list of words, the first one a full path or one that starts with ~/"),
+    "heavy": ([], paths, "a list of program names or ends of script paths"),
+    "neighbours": ([], neighbours, "a list of at most 8 virtual machines, each with vm alone or with folder, files and memory_gb"),
+}
+# The recipes that come with pc-run, and the folders beside the project that they fill.
+RECIPES = {"npm": [], "pnpm": ["/opt/env"], "pip": ["/opt/env"], "uv": ["/opt/env"]}
+LAYER_KEYS = {
+    "recipe": ("", like(ENVIRONMENT.pattern, 31), "the name of a recipe: npm, pnpm, pip, uv, or of a file of your own"),
+    "inputs": (None, lambda value: paths(value) and bool(value), "a list of files of the repository"),
+    "reads": ([], paths, "a list of files or folders of the repository"),
+    "mounts": ([], lambda value: isinstance(value, list) and all(map(like("/(?:opt|usr)(?:/%s)+" % COMPONENT), value)),
+               "a list of full paths below /opt or /usr"),
+}
+DEPENDENCY_KEYS = {
+    "paths": (DEPENDENCIES["paths"], paths, "a list of files or folders of the repository; none means all of it"),
+    "names": (DEPENDENCIES["names"], lambda value: paths(value) and not any("/" in name for name in value), "a list of file names"),
+    "folders": (DEPENDENCIES["folders"], lambda value: lines(value) and all(name.endswith("/") and paths([name[:-1]]) for name in value),
+                "a list of folders of the repository, each with / at its end"),
+    "ignore": (DEPENDENCIES["ignore"], lambda value: isinstance(value, dict) and all(
+        name.endswith(".json") and "/" not in name and lines(keys) for name, keys in value.items()),
+        'keys that decide no package, by file name, such as {"package.json": ["exports"]}'),
+    "pin": ("", like("(?:/%s)*" % COMPONENT, 200), "the full path of a file here"),
+}
+ENVIRONMENT_KEYS = {
+    "repositories": ([], lambda value: isinstance(value, list) and all(map(like(REPOSITORY, 200), value)),
+                     "a list of owner/name on GitHub, or host/owner/name elsewhere"),
+    "trust_main": (False, yes_or_no, "true or false"),
+    "keep": ([], lines, "a list of patterns"),
+    "send": ([], lines, "a list of patterns"),
+    "base": (False, yes_or_no, "true or false"),
+    "dependencies": ({}, lambda value: isinstance(value, dict), "paths, names, folders and pin"),
+    "prepare": ("", lambda value: script(value) and len(value) <= 2000, "a command"),
+    "generators_ignore": ([], lines, "a list of patterns"),
+    "env": ({}, lambda value: isinstance(value, dict) and all(
+        SAFE_ENV.fullmatch(name) and isinstance(text, str) and len(text) < 8192 and not FORBIDDEN.search(text) and "\n" not in text
+        for name, text in value.items()), "variables with texts as values"),
+    "pictures": ("", script, "a command"),
+    "start": ("", script, "a command"),
+    "layer": ({}, lambda value: isinstance(value, dict), "recipe, inputs, reads and mounts"),
+}
+# What of it the guest needs. The others are read here, at each job.
+GUEST_KEYS = ("base", "dependencies", "prepare", "generators_ignore", "env", "pictures", "start", "layer")
+# What a repository may say itself, in .pc-run.json. "send" is known only to be ignored.
+PROJECT_KEYS = {
+    "environment": ("", lambda value: isinstance(value, str), "the name of an environment"),
+    "prepare": ("", lambda value: isinstance(value, str) and len(value) <= 2000 and "\0" not in value, "a command"),
+    "env": ({}, lambda value: isinstance(value, dict) and all(
+        SAFE_ENV.fullmatch(name) and isinstance(text, str) and len(text) < 8192 and "\0" not in text for name, text in value.items()),
+        "variables with texts as values"),
+    "send": ([], lambda value: True, ""),
+}
+
+
+def checked(data, keys, where):
+    """The data with its defaults. A value that is not exactly as expected names its key and stops everything."""
+    if not isinstance(data, dict):
+        raise Refused("%s has to be an object" % where)
+    if unknown := sorted(set(data) - set(keys)):
+        raise Refused("%s: unknown key %s; known: %s" % (where, ", ".join(ascii(key)[:60] for key in unknown[:4]), ", ".join(keys)))
+    for key, (default, check, expected) in keys.items():
+        if key not in data and default is None or key in data and not check(data[key]):
+            raise Refused('%s: "%s" %s: %s' % (where, key, "is wrong" if key in data else "is missing", expected))
+    return {**{key: default for key, (default, _, _) in keys.items()}, **data}
+
+
+def read_json(name):
+    try:
+        return json.loads((CONFIG / name).read_text(encoding="utf8"))
+    except FileNotFoundError:
+        raise Refused("not set up here yet: %s is missing; %s shows one" % (CONFIG / name, name.replace(".json", ".example.json"))) from None
+    except (ValueError, RecursionError) as error:
+        raise Refused("%s is not valid JSON: %s" % (name, error)) from None
+
+
+@functools.cache
+def config():
+    """The checked config.json. Everything in it reaches PowerShell, the relay, ssh or the guest only through here."""
+    found = checked(read_json("config.json"), CONFIG_KEYS, "config.json")
+    for key in ("folder", "image"):
+        found[key] = found[key].replace("/", "\\")
+    if (found["image"].lower() + "\\").startswith(found["folder"].lower() + "\\"):
+        raise Refused('config.json: "image" lies in "folder", which pc-run --remove deletes')
+    for key in ("processors_alone", "processors_beside"):
+        if found[key][1] > found["processors"]:
+            raise Refused('config.json: "%s" promises the jobs more than the "processors" of the guest' % key)
+    found["memory_most_gb"] = found["memory_most_gb"] or max(8, found["memory_gb"])
+    if found["memory_most_gb"] < found["memory_gb"]:
+        raise Refused('config.json: "memory_most_gb" is less than "memory_gb", the least the guest gets')
+    found["neighbours"] = [{"folder": "", "files": "", "memory_gb": 0, **item} for item in found["neighbours"]]
+    for item in found["neighbours"]:
+        item["folder"] = item["folder"].replace("/", "\\")
+        if item["vm"].lower() == found["vm"].lower():
+            raise Refused('config.json: "neighbours" names the guest of pc-run itself')
+    return found
+
+
+def environments(data=None):
+    """The checked environments.json, or data that is to become it. An environment keeps only the keys it was given; one with a
+    base always says what its dependencies are."""
+    data = read_json("environments.json") if data is None else data
+    if not isinstance(data, dict) or not all(map(ENVIRONMENT.fullmatch, data)):
+        raise Refused("environments.json: an environment's name is made of small letters and dashes")
+    for name, item in data.items():
+        full = checked(item, ENVIRONMENT_KEYS, "environments.json, %s" % name)
+        if full["base"] and "layer" in item:
+            raise Refused("environments.json, %s: either a base or a layer" % name)
+        if "layer" in item:
+            layer = item["layer"] = checked(item["layer"], LAYER_KEYS, "environments.json, %s, layer" % name)
+            if away := set(RECIPES.get(layer["recipe"], [])) - set(layer["mounts"]):
+                raise Refused('environments.json, %s, layer: the recipe %s needs "mounts": ["%s"]' % (name, layer["recipe"], '", "'.join(away)))
+        if full["base"]:
+            item["dependencies"] = checked(full["dependencies"], DEPENDENCY_KEYS, "environments.json, %s, dependencies" % name)
+        elif "dependencies" in item:
+            raise Refused("environments.json, %s: only an environment with a base has dependencies" % name)
+    if len([name for name, item in data.items() if item.get("base")]) > 1:
+        raise Refused("environments.json: the guest prepares one base, so only one environment can have it")
+    return data
+
+
+def base_environment(known):
+    return next((name for name, item in known.items() if item.get("base")), None)
+
+
+def neighbour_list():
+    """The neighbours as host.ps1 and the relay read them: name|folder|files|GB, one after the other with ; between."""
+    return ";".join("%(vm)s|%(folder)s|%(files)s|%(memory_gb)d" % item for item in config()["neighbours"])
+
+
+# --- the worktree as a git tree -------------------------------------------------------------------------
+
+@functools.lru_cache(maxsize=None)
+def is_secret(path, strict=True):
+    *folders, name = path.split("/")
+    if strict and STRICT.fullmatch(name):
+        return True
+    if TEMPLATE.fullmatch(name):
+        return False
+    return bool(SECRET.fullmatch(name)) or in_secret_folder(path) and not SOURCE.fullmatch(name)
+
+
+def in_secret_folder(path):
+    return any(folder.lower() in SECRET_FOLDERS for folder in path.split("/")[:-1])
+
+
+def secret_in(data):
+    """What kind of secret the bytes hold, or nothing. The value itself is never shown."""
+    return next((kind for text in readings(data) for kind, pattern in CONTENT if pattern.search(text)), "")
+
+
+def readings(data):
+    """The bytes as they are, and as UTF-8 what looks like UTF-16 in them: PowerShell and Notepad write that, with a
+    mark in front or without. A part of a file can begin at an odd place."""
+    yield data.removeprefix(codecs.BOM_UTF8)
+    if b"\0" in data:
+        for run, encoding in WIDE:
+            for start in {found.start() % 2 for found in run.finditer(data)}:
+                yield data[start:].decode(encoding, "replace").lstrip("\ufeff").encode("utf8", "replace")
+
+
+@functools.lru_cache(maxsize=None)
+def secret_in_name(path):
+    return secret_in(path.encode("utf8", "surrogateescape"))
+
+
+def ids_of(path):
+    """The ids git would give a file's content: as it is, and with the line ends that a copy may get in git. Made here and
+    not by git, which would hand the file to the filter commands of the repository."""
+    with open(path, "rb") as file:
+        size = os.fstat(file.fileno()).st_size
+        if size > MAX_UNTRACKED:
+            digest = hashlib.sha1(b"blob %d\0" % size)
+            while chunk := file.read(1024**2):
+                digest.update(chunk)
+            return {digest.hexdigest()}
+        data = file.read()
+    lines = data.replace(b"\r\n", b"\n")
+    return {hashlib.sha1(b"blob %d\0" % len(text) + text).hexdigest() for text in (data, lines, lines.replace(b"\n", b"\r\n"))}
+
+
+class Verdicts:
+    """Which objects were read before and what was found in them. An object's id is its content, so a verdict holds
+    until the patterns or the size limit change; they are part of the file's name. Ids and kinds only, never a name or a value."""
+
+    def __init__(self, write=True):
+        self.write = write
+        patterns = hashlib.sha256(repr([(kind, pattern.pattern, pattern.flags) for kind, pattern in CONTENT]
+                                       + [(encoding, run.pattern) for run, encoding in WIDE] + [MAX_FILE]).encode())
+        self.path = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "pc-run" / ("read-" + patterns.hexdigest()[:16])
+        self.known = {}
+        try:
+            for line in self.path.read_text().splitlines():
+                item, _, kind = line.partition(" ")
+                if re.fullmatch("[0-9a-f]{40}", item):
+                    # Two jobs may write at once. A found secret is never overruled by another line.
+                    self.known[item] = self.known.get(item) or kind
+        except OSError:
+            pass
+
+    def add(self, found):
+        self.known.update(found)
+        if not self.write:
+            return
+        try:
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with open(self.path, "a") as out:
+                out.write("".join("%s %s\n" % pair for pair in found.items()))
+        except OSError:  # the next job reads the files again
+            pass
+
+
+class Snapshot:
+    """The worktree as git trees in a private object folder; the repository itself is only read. Strict, unless the
+    environment trusts its main: main is read for secrets like the rest, and more names stay here. Without programs, as long as
+    nobody approved the repository, git starts none that its configuration names. Hooks it never starts."""
+
+    def __init__(self, top, temp, send=(), strict=True, keep=(), notes=True, programs=True):
+        self.top, self.temp, self.send, self.strict, self.keep = Path(top), Path(temp), tuple(send), strict, tuple(keep)
+        self.verdicts = Verdicts(notes) if strict else None
+        self.left_out = set()
+        self.names = set()  # the same files, only their names
+        self.listed = {}
+        self.held_back = {}  # objects with a key or token in them, and which kind
+        self.originals = {}  # objects of files that stay here for another reason, and their name
+        self.others = []  # such files whose name alone does not say that they stay
+        self.unknown = []  # new files that are no source by their name: only who made them knows what they are
+        self.new = []  # new files that go
+        self.fork = ""  # the merge base with main, a commit
+        self.programs, self.ignored, self.env = programs, [], {}
+        self.env = self.without_programs()
+        self.ignored = self.users_ignore_file()
+        (self.temp / "objects").mkdir()
+        objects, self.index = self.git("rev-parse", "--git-path", "objects", "--git-path", "index").decode().splitlines()
+        self.env = {**self.env, "GIT_OBJECT_DIRECTORY": str(self.temp / "objects"),
+                    "GIT_ALTERNATE_OBJECT_DIRECTORIES": str((self.top / objects).resolve())}
+
+    def without_programs(self):
+        """Settings that keep git from starting what the repository's configuration names: hooks (since git 2.54 also there, and core.hooksPath
+        does not count for those), and before the approval filters, which run when git reads a changed file, and the fetch of a missing object."""
+        names = self.git("config", "-z", "--name-only", "--get-regexp", r"^(filter|hook)\.", check=False).decode("utf8", "surrogateescape").split("\0")
+        sections = sorted({name.rsplit(".", 1)[0] for name in names if name.count(".") > 1})  # also one with an empty name: "filter."
+        rows = [(section + ".enabled", "false") for section in sections if section.startswith("hook.")]
+        settings = {}
+        if not self.programs:
+            rows += [(section + "." + key, value) for section in sections if section.startswith("filter.")
+                     for key, value in (("clean", ""), ("smudge", ""), ("process", ""), ("required", "false"))]
+            settings = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"}
+        settings["GIT_CONFIG_COUNT"] = str(len(rows))
+        for number, (key, value) in enumerate(rows):
+            settings.update({"GIT_CONFIG_KEY_%d" % number: key, "GIT_CONFIG_VALUE_%d" % number: value})
+        return settings
+
+    def users_ignore_file(self):
+        """The one setting taken from the user's own configuration, which LOCAL_GIT shuts out because it can name programs:
+        files that only his core.excludesFile ignores stay here too. Reading a setting starts none of those programs."""
+        done = subprocess.run([*GIT, "config", "--type=path", "--get", "core.excludesFile"], cwd=self.top, env=self.users_env(),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if done.returncode not in (0, 1):  # 1: not set, and git's default place counts by itself
+            raise NotUsed("git cannot read its configuration: %s" % done.stderr.decode("utf8", "replace").strip()[-400:], lasting=True)
+        path = os.fsdecode(done.stdout).removesuffix("\n")
+        return ["-c", "core.excludesFile=" + (path and os.path.join(self.top, path))] if done.returncode == 0 else []
+
+    @staticmethod
+    def users_env():
+        """What the user's own git sees. Only for commands that read a setting; core.fsmonitor has to be off for one that reads the index."""
+        return {key: value for key, value in os.environ.items() if not key.startswith("GIT_") or key.startswith("GIT_CONFIG")}
+
+    def own_ignores(self, names):
+        """Which of these new files the user's own lists ignore. For git a .gitignore of the repository counts more than
+        them, and a branch could lift them there; so they are asked in an empty repository."""
+        mine = self.top / self.git("rev-parse", "--git-path", "info/exclude").decode().rstrip("\n")
+        return self.ask_alone("alone", names, {".git/info/exclude": mine.read_bytes() if mine.is_file() else b""}, self.ignored)
+
+    def main_ignores(self, names, both=False):
+        """Which of these paths the .gitignore files of main ignore, as it is or where the branch left it; both: in both of them.
+        Whoever wrote the branch wrote its lists and chose where it leaves main, so neither may decide alone what goes or is replaced."""
+        tips = [self.git("rev-parse", "--verify", "-q", main + "^{commit}", check=False).decode().strip() for main in (*MAINS, "refs/heads/main", "refs/heads/master")]
+        answers = []
+        for commit in {self.fork, next(filter(None, tips), "")} - {""}:
+            lists = {name: self.git("cat-file", "blob", item) for name, mode, item in self.listing(self.commit(commit))
+                     if name.rsplit("/", 1)[-1] == ".gitignore" and mode.startswith("100") and not leads_out(name)}
+            answers.append(self.ask_alone("main-" + commit, names, lists, ["-c", "core.excludesFile=/dev/null"]))
+        return (set.intersection if both else set.union)(*answers) if answers else set()
+
+    def ask_alone(self, folder, names, lists, settings):
+        """Which of these paths git ignores in an empty repository with only these lists. A path that is a folder here is one there."""
+        alone = self.temp / folder
+        env = {**{key: value for key, value in os.environ.items() if not key.startswith("GIT_")}, **LOCAL_GIT}
+        del env["GIT_LITERAL_PATHSPECS"]  # check-ignore does not know it; ./ keeps a name like :x from being more than a name
+        subprocess.run([*GIT, "init", "-q", str(alone)], env=env, check=True, stdout=subprocess.DEVNULL)
+        for name, text in lists.items():
+            (alone / name).parent.mkdir(parents=True, exist_ok=True)
+            (alone / name).write_bytes(text)
+        for name in names:
+            if (self.top / name).is_dir() and not (self.top / name).is_symlink():
+                with contextlib.suppress(FileExistsError, NotADirectoryError):
+                    (alone / name).mkdir(parents=True, exist_ok=True)
+        done = subprocess.run([*GIT, *settings, "check-ignore", "--no-index", "-z", "--stdin"], cwd=alone, env=env, input=self.feed("./" + name for name in names),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if done.returncode not in (0, 1):
+            raise NotUsed("git cannot read its ignore lists: %s" % done.stderr.decode("utf8", "replace").strip()[-400:], lasting=True)
+        return {name.removeprefix("./") for name in done.stdout.decode("utf8", "surrogateescape").split("\0") if name}
+
+    def filters(self, names, env=None):
+        """The filter that git's attributes give each file, or unspecified, unset or set."""
+        env = env or {**{key: value for key, value in os.environ.items() if not key.startswith("GIT_")}, **LOCAL_GIT}
+        done = subprocess.run([*GIT, "check-attr", "-z", "--stdin", "filter"], cwd=self.top, env=env, input=self.feed(names),
+                              check=True, stdout=subprocess.PIPE).stdout.decode("utf8", "surrogateescape").split("\0")
+        return dict(zip(done[::3], done[2::3]))
+
+    def note_filtered(self, tree):
+        """A file that a filter of the repository changes on its way into git (git-crypt) lies here as it is, and so would
+        its copy. What git holds of it may go. LFS hides nothing, it only keeps large files elsewhere."""
+        names = self.git("config", "-z", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process)$", check=False).decode("utf8", "surrogateescape").split("\0")
+        active = {name.split(".", 1)[1].rsplit(".", 1)[0] for name in names if name} - {"lfs"}
+        if not active:
+            return
+        items = {name: item for name, mode, item in self.listing(tree) if mode.startswith("100")}
+        for name, used in self.filters(items).items():
+            try:
+                if used in active and os.lstat(self.top / name).st_size <= MAX_UNTRACKED:
+                    for item in ids_of(self.top / name) - COMMON - {items[name]}:
+                        self.originals.setdefault(item, name)
+            except OSError:  # deleted here
+                pass
+
+    def unfiltered(self, names):
+        """Files that the user's git puts through a filter (git-crypt, LFS) which does not run here, because only the
+        repository's own configuration counts: as they lie there, they hold what the filter would have changed."""
+        here = self.filters(names)
+        found = {name for name, wanted in self.filters(names, self.users_env()).items() if wanted != here.get(name)} | {
+            name for name, wanted in here.items() if wanted not in ("unspecified", "unset", "set") and not any(
+                self.git("config", "--get", "filter.%s.%s" % (wanted, kind), check=False).strip() for kind in ("clean", "process"))}
+        return {name for name in found if os.path.lexists(self.top / name)}
+
+    def git(self, *args, data=None, index=None, check=True, ok=False):
+        env = {**{key: value for key, value in os.environ.items() if not key.startswith("GIT_")}, **LOCAL_GIT, **self.env}
+        if index:
+            env["GIT_INDEX_FILE"] = str(index)
+        done = subprocess.run([*GIT, *self.ignored, *args],
+                              cwd=self.top, env=env, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if check and done.returncode:
+            raise NotUsed("git %s failed: %s" % (args[0], shown(done.stderr.decode("utf8", "replace").strip())[-400:]), lasting=True)
+        return done.returncode == 0 if ok else done.stdout
+
+    def kept(self, name):
+        """Files the environment never sends, whatever its "send" says."""
+        return any(fnmatch.fnmatchcase(name, pattern) for pattern in self.keep)
+
+    def reason(self, name, item=""):
+        """Why a file stays here, or nothing. The environment may free committed ones that look secret and are harmless: by
+        a pattern (test keys on main), and by the exact path also a copy or one with a key or token in it."""
+        if self.kept(name):
+            return "the environment keeps it"
+        if kind := secret_in_name(name):
+            return "its name holds " + kind
+        if is_secret(name, self.strict) and not any(fnmatch.fnmatchcase(name, pattern) for pattern in self.send):
+            return "looks secret"
+        if name in self.send:
+            return ""
+        if item in self.originals:
+            return "the same as " + name_of(self.originals[item])
+        return "holds " + self.held_back[item] if item in self.held_back else ""
+
+    def stays_here(self, name, item=""):
+        reason = self.reason(name, item)
+        if reason:
+            self.leave_out(name, reason)
+        return bool(reason)
+
+    def leave_out(self, name, reason):
+        self.names.add(name)
+        self.left_out.add("%s (%s)" % (name_of(name), reason))
+
+    @functools.cache
+    def kinds(self):
+        return {path: mode for path, mode, _ in self.listing(self.tree)}
+
+    def ignored_paths(self, paths):
+        """Which of these paths git ignores themselves, like a build's dist: by the rules of now, and by those of main or the user's own."""
+        allowed = self.main_ignores(paths, both=True) | self.own_ignores(paths) if paths else set()
+        paths = [path for path in paths if path in allowed]
+        env = {**{key: value for key, value in os.environ.items() if not key.startswith("GIT_")}, **LOCAL_GIT}
+        del env["GIT_LITERAL_PATHSPECS"]  # as in own_ignores; no index, or one tracked file in dist would make it a tracked folder
+        return [path for path in paths if subprocess.run([*GIT, *self.ignored, "check-ignore", "-q", "--no-index", "./" + path], cwd=self.top, env=env,
+                                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0]
+
+    def no_way_back(self, name, ignored=()):
+        """Why no file of the guest may take this place, or nothing: the job never saw what lies or belongs there.
+        ignored: the paths of --get that git ignores themselves; what lies there is made by commands."""
+        if name in self.unknown:
+            return "git does not know the file here, so the job did not get it (git add -N, or ignore it)"
+        if reason := self.reason(name) or ("the job did not get the file here" if name in self.names else ""):
+            return reason
+        place, kinds = self.top / name, self.kinds()
+        if not os.path.lexists(place) or place.is_dir() and not place.is_symlink() or name in kinds:
+            return ""
+        parents = [str(parent) for parent in Path(name).parents]
+        if any(kinds.get(parent) == "160000" for parent in parents):
+            return "the job did not get the file here, which belongs to a submodule"
+        if {name, *parents} & set(ignored):
+            return ""
+        return "the job did not get the file here: it is ignored or belongs to another repository (such files are replaced only when git ignores the path of --get itself, on main too)"
+
+    def note_original(self, name, mode, item):
+        """Remembers what a name holds back by its id, so that a copy is known under any name."""
+        if mode not in ("000000", "160000") and item not in COMMON and self.reason(name):
+            self.originals.setdefault(item, name)
+
+    def note_branch(self, revisions):
+        """The same for all that the branch's own commits held at some time: a later one may have renamed it."""
+        rows = self.git("diff-tree", "--stdin", "--no-commit-id", "-r", "-m", "--root", "-z", "--raw", "--no-renames", "--no-abbrev",
+                        data=self.git("rev-list", revisions)).decode("utf8", "surrogateescape").split("\0")
+        for head, name in zip(rows[::2], rows[1::2]):
+            before, after, old, new, _ = head[1:].split(" ")
+            self.note_original(name, before, old)
+            self.note_original(name, after, new)
+
+    def note_worktree(self, *main):
+        """The same for the files as they are now, whatever git knows of them: changed, staged and changed again, untracked
+        or ignored. They are only hashed, here; the ids are not kept. main: its trees. What it holds as a template or at a
+        path that the environment frees is no copy of the file somebody made from it. Of what only "keep" names, large files
+        are passed over: a new copy of one is too large to travel, and a folder of data would cost minutes for every job."""
+        harmless = {item for tree in main for name, _, item in self.listing(tree) if not self.reason(name)
+                    and (is_secret(name, self.strict) or TEMPLATE.fullmatch(name.rsplit("/", 1)[-1]))}
+        # The same for new source in a folder for secrets that somebody copied there from the project.
+        ours = {item for tree in main for name, _, item in self.listing(tree) if not self.reason(name)}
+        tracked = set(self.git("ls-files", "-z").decode("utf8", "surrogateescape").split("\0"))
+        hidden = lambda path: in_secret_folder(path) and path not in tracked
+        names = list(self.others)
+        for folder, folders, files in os.walk(self.top):
+            folders[:] = [name for name in folders if name not in FOREIGN]
+            inside = os.path.relpath(folder, self.top)
+            paths = [os.path.normpath(os.path.join(inside, name)) for name in files + folders]
+            names += [path for path in paths if self.reason(path) or hidden(path)]
+            for path in paths[len(files):]:
+                if (self.top / path).is_symlink() and (self.reason(path) or in_secret_folder(path + "/") and (
+                        hidden(path) or os.path.basename(path).lower() in SECRET_FOLDERS)):
+                    names += self.behind(path, tracked)
+        for name in sorted(names):
+            path = self.top / name
+            try:
+                info = os.stat(path)  # of a link's target: that is what a copy holds
+                mode = info.st_mode
+                if stat.S_ISDIR(mode):
+                    continue
+                if not stat.S_ISREG(mode):
+                    raise OSError("not a file")
+                if info.st_size > MAX_UNTRACKED and self.kept(name) and not is_secret(name, self.strict) and not secret_in_name(name):
+                    continue
+                for item in ids_of(path) - COMMON - (harmless if self.reason(name) else harmless | ours):
+                    self.originals.setdefault(item, name)
+            except FileNotFoundError:  # gone, or a link to nothing
+                pass
+            except OSError:
+                self.leave_out(name, "not a readable file, so a copy of it is not recognised")
+
+    def behind(self, link, tracked):
+        """The files below a link to a folder for secrets, such as .aws: they are originals as if they lay here. Not those
+        that git knows at their real place in the project, which count by their own names."""
+        real, top = Path(os.path.realpath(self.top / link)), Path(os.path.realpath(self.top))
+        found, unread = [], [link] if real == top or real in top.parents else []
+        for folder, folders, files in [] if unread else os.walk(real, onerror=unread.append):
+            unread += [name for name in folders if os.path.islink(os.path.join(folder, name))]
+            found += [os.path.join(folder, name) for name in files]
+            if len(found) > MAX_LINKED:
+                unread, found = [link], found[:MAX_LINKED]
+                break
+        if unread:
+            self.leave_out(link, "a link to a folder that is not read whole, so a copy from there is not recognised")
+        return [os.path.join(link, os.path.relpath(path, real)) for path in found if os.path.relpath(path, top) not in tracked]
+
+    def new_file(self, name):
+        """Whether an untracked file may travel: there, source by its name, not secret, not huge. Its content is read later."""
+        if name.endswith("/") or "node_modules" in name.split("/") or name.startswith(STAGE):
+            return False
+        path = self.top / name
+        try:
+            info = os.lstat(path)
+        except OSError:  # gone since git listed it
+            return False
+        if self.stays_here(name):
+            pass
+        elif in_secret_folder(name) and SOURCE.fullmatch(name):
+            self.leave_out(name, "in a folder for secrets, and git does not know it")
+            self.others.append(name)
+        elif is_secret(name, self.strict):  # what the environment frees is committed
+            self.leave_out(name, "looks secret")
+            self.others.append(name)
+        elif not SOURCE.fullmatch(name):
+            self.unknown.append(name)
+        elif stat.S_ISLNK(info.st_mode):
+            return True
+        elif not stat.S_ISREG(info.st_mode) or info.st_size > MAX_UNTRACKED:
+            self.leave_out(name, "too large or not a file")
+        elif not os.access(path, os.R_OK):
+            self.leave_out(name, "not readable")
+        else:
+            return True
+        return False
+
+    def look_into(self, base, tree):
+        """Searches every file of the tree that differs from the base and holds back those with a key or token. One that
+        stays here by its name, or as a copy of such a one, is not searched and never shown."""
+        rows = self.git("diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", base, tree)
+        rows = rows.decode("utf8", "surrogateescape").split("\0")
+        names = {}
+        for head, name in zip(rows[::2], rows[1::2]):
+            _, mode, _, item, _ = head.split(" ")
+            if mode not in ("000000", "160000") and not self.reason(name, item):
+                names.setdefault(item, name)
+        if self.strict:
+            for item in names.keys() & self.verdicts.known.keys():
+                if self.verdicts.known[item]:
+                    self.held_back[item] = self.verdicts.known[item]
+                del names[item]
+        if not names:
+            return
+        found = {}
+        with tempfile.TemporaryFile() as wanted:
+            wanted.write("".join(item + "\n" for item in names).encode())
+            wanted.seek(0)
+            env = {**{key: value for key, value in os.environ.items() if not key.startswith("GIT_")}, **LOCAL_GIT, **self.env}
+            with subprocess.Popen([*GIT, "cat-file", "--batch"], cwd=self.top, env=env, stdin=wanted,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as reader:
+                for item, name in names.items():
+                    head = reader.stdout.readline().split()
+                    if len(head) != 3:
+                        raise NotUsed("git cannot read %s" % name_of(name))
+                    size = int(head[2])
+                    kind = "more than %d MB, so nobody looked into it" % (MAX_FILE // 1024**2) if size > MAX_FILE else secret_in(reader.stdout.read(size))
+                    size = size + 1 if size > MAX_FILE else 1  # what is still to be passed over
+                    while size:
+                        size -= len(reader.stdout.read(min(size, 1024**2))) or size
+                    found[item] = kind
+                    if kind:
+                        self.held_back[item] = kind
+        if self.strict:
+            self.verdicts.add(found)
+
+    def files(self):
+        """The tree of the files as they are now."""
+        index = self.temp / "index"
+        if (self.top / self.index).exists():
+            # With its time: git compares a file as old as the index, for it may have changed in the same second.
+            shutil.copy2(self.top / self.index, index)
+        # Git reads every tracked file that may have changed, so those that stay here leave the index first.
+        secret = set()
+        for row in self.git("ls-files", "-s", "-z", index=index).decode("utf8", "surrogateescape").split("\0")[:-1]:
+            head, name = row.split("\t", 1)
+            mode, item, _ = head.split(" ")
+            self.note_original(name, mode, item)
+            if self.stays_here(name):
+                secret.add(name)
+        if secret:
+            self.git("update-index", "--force-remove", "-z", "--stdin", data=self.feed(secret), index=index)
+        # Of a submodule only its commit counts; its files are not looked at.
+        changed = self.git("status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty", index=index)
+        entries = [entry for entry in changed.decode("utf8", "surrogateescape").split("\0") if entry and entry[3:] not in secret]
+        new = {entry[3:] for entry in entries if entry.startswith("??")}
+        lifted = self.own_ignores(new) if new else set()
+        for name in lifted:
+            self.leave_out(name, "your own ignore list names it")
+        dropped = self.main_ignores(new - lifted) if new - lifted else set()
+        for name in dropped:
+            self.leave_out(name, "main ignores it, this branch does not, and git does not know it; git add -N sends it")
+        lifted |= dropped
+        names = [name for name in dict.fromkeys(entry[3:] for entry in entries)
+                 if (name not in lifted and self.new_file(name) if name in new else not self.stays_here(name))]
+        if raw := self.unfiltered(names) if names else set():
+            for name in raw:
+                self.leave_out(name, "its git filter is not set up in this repository" if self.programs else "a git filter changes it, and none runs before the approval")
+            self.git("update-index", "--force-remove", "-z", "--stdin", data=self.feed(raw), index=index)
+            names = [name for name in names if name not in raw]
+        self.new = [name for name in names if name in new]
+        self.others += [*lifted, *raw]
+        if names:
+            self.git("update-index", "--add", "--remove", "--replace", "-z", "--stdin", data=self.feed(names), index=index)
+        return self.git("write-tree", index=index).decode().strip()
+
+    @staticmethod
+    def feed(names):
+        return "".join(name + "\0" for name in names).encode("utf8", "surrogateescape")
+
+    def listing(self, tree):
+        """Every (name, mode, object) of a tree and its folders, read once."""
+        if tree not in self.listed:
+            rows = self.git("ls-tree", "-r", "-t", "-z", tree).decode("utf8", "surrogateescape").split("\0")
+            self.listed[tree] = [(row.split("\t", 1)[1], row.split(None, 3)[0], row.split(None, 3)[2]) for row in rows if row]
+        return self.listed[tree]
+
+    def objects(self, tree):
+        return {tree} | {item for _, mode, item in self.listing(tree) if mode != "160000"}
+
+    def note_originals(self, *trees):
+        for tree in trees:
+            for name, mode, item in self.listing(tree):
+                if mode != "040000":
+                    self.note_original(name, mode, item)
+
+    def without_secrets(self, tree):
+        secret = [name for name, mode, item in self.listing(tree) if mode != "040000" and self.stays_here(name, item)]
+        if not secret:
+            return tree
+        index = self.temp / "index-clean"
+        index.unlink(missing_ok=True)
+        self.git("read-tree", tree, index=index)
+        self.git("update-index", "--force-remove", "-z", "--stdin", data=self.feed(secret), index=index)
+        return self.git("write-tree", index=index).decode().strip()
+
+    def commit(self, revision):
+        if revision == "HEAD" and not self.git("rev-parse", "--verify", "-q", "HEAD", check=False):
+            raise Refused("this repository has no commit yet; make the first one")
+        return self.git("rev-parse", "--verify", revision + "^{tree}").decode().strip()
+
+    def take(self):
+        base, main = b"", ""
+        for main in (*MAINS, "refs/heads/main", "refs/heads/master"):
+            base = self.git("merge-base", "HEAD", main, check=False).strip()
+            if base:
+                break
+        self.fork = base.decode()
+        tree, head = self.files(), self.commit("HEAD")
+        self.note_branch("%s..HEAD" % base.decode() if base else "HEAD")
+        # Without a main everything counts as new and is read.
+        base = self.commit(base.decode()) if base else None
+        held = [base, self.commit(main)] if base else []
+        self.note_originals(tree, head, *held)
+        self.note_filtered(tree)
+        self.note_worktree(*held)
+        for other in {tree, head, base or tree} if self.strict else {tree, head}:
+            self.look_into(EMPTY_TREE if self.strict or not base else base, other)
+        self.tree, self.head = self.without_secrets(tree), self.without_secrets(head)
+        self.base = self.without_secrets(base) if base else self.head
+        return self
+
+    def item(self, path, tree=None):
+        """The git id of a file or folder in the snapshot, or an empty text."""
+        return self.git("rev-parse", "--verify", "-q", "%s:%s" % (tree or self.tree, path), check=False).decode().strip()
+
+    def sizes(self, items):
+        """The bytes of each object that git has here."""
+        rows = self.git("cat-file", "--batch-check=%(objectname) %(objectsize)", data="".join(item + "\n" for item in items).encode()).decode()
+        return {row.split()[0]: int(row.split()[1]) for row in rows.splitlines() if row.split()[-1].isdigit()}
+
+    def main(self):
+        """The commit that main has on the server, whatever the project calls it."""
+        for name in MAINS:
+            if found := self.git("rev-parse", "--verify", "-q", name + "^{commit}", check=False).decode().strip():
+                return found
+        raise Refused("this clone has no origin/main, origin/master or origin/HEAD")
+
+    def input_id(self, path):
+        """The id of a lock file a layer is made from. Each release changes the project's own version in its package-lock.json
+        and no package, so that does not count; every other field does."""
+        item = self.item(path)
+        if not item or Path(path).name != "package-lock.json":
+            return item
+        try:
+            lock = json.loads(self.git("cat-file", "blob", item))
+            for part in (lock["packages"][""], lock):
+                part.pop("version", None)
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            return item
+        return "lock-" + hashlib.sha256(json.dumps(lock).encode()).hexdigest()[:40]
+
+    def clean(self, commit):
+        """The tree of one commit, read whole, without what stays here."""
+        tree = self.commit(commit)
+        self.note_originals(tree)
+        self.look_into(EMPTY_TREE, tree)
+        return self.without_secrets(tree)
+
+    def pack(self, have, layer=None):
+        """One pack with the objects of the three trees that the guest does not hold. layer: the commit whose clean
+        tree lies in the project's layer; made again here, because no repository holds that tree."""
+        wanted = {self.tree, self.head, self.base} - set(have)
+        if not wanted:
+            return b""
+        near = [tree for tree in have if tree in (self.head, self.base)] or have[:1]
+        if layer and self.git("cat-file", "-e", layer + "^{commit}", check=False, ok=True):
+            near += [tree for tree in [self.clean(layer)] if tree in have]
+        known = self.git("cat-file", "--batch-check=%(objectname) %(objecttype)", data="\n".join(near).encode()).decode()
+        held = set()
+        for line in known.splitlines():
+            if line.endswith(" tree"):
+                held |= self.objects(line.split()[0])
+        missing = set().union(*map(self.objects, wanted)) - held
+        if not missing:
+            return b""
+        return self.git("pack-objects", "--stdout", "-q", "--threads=1", "--window=4",
+                        data="".join(name + "\n" for name in sorted(missing)).encode())
+
+
+# --- the PC ---------------------------------------------------------------------------------------------
+
+def quiet(argv, timeout):
+    """Run without handing on our output: the shared connection would keep an agent's pipe open."""
+    try:
+        return subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=timeout, start_new_session=True).returncode
+    except subprocess.TimeoutExpired:
+        return 255
+
+
+offline_since = -60.0
+
+
+def shared_connection():
+    """One ssh connection for all jobs of this account; it closes itself after ten idle minutes."""
+    global offline_since
+    if time.monotonic() - offline_since < 5:  # the early try, beside the snapshot, just failed
+        raise NotUsed("the PC is off, asleep or not reachable", off=True)
+    folder = Path(os.environ.get("XDG_RUNTIME_DIR") or Path.home() / ".cache")
+    folder = folder / "pc-run"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    options = [*SSH, "-o", "ControlPath=%s/%%C" % folder]
+    there = lambda: quiet(["ssh", *options, "-O", "check", config()["ssh"]], 5) == 0
+    if there():
+        return options
+    # One client makes the connection, the others wait for it: a second one would stay open for ever, used by nobody.
+    with open(folder / "connect.lock", "w") as lock:
+        clock = time.monotonic()
+        while time.monotonic() - clock < 15:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(0.2)
+        else:
+            raise NotUsed("the PC is off, asleep or not reachable", off=True)
+        if there() or quiet(["ssh", *options, "-o", "ControlMaster=yes", "-o", "ControlPersist=600", "-fN", config()["ssh"]], 9) == 0:
+            return options
+    offline_since = time.monotonic()
+    raise NotUsed("the PC is off, asleep or not reachable", off=True)
+
+
+def powershell(options, script, timeout):
+    """Runs a script on the PC, the one place that knows how it gets there. Without its last line it did not arrive
+    whole, and nothing runs."""
+    for number, line in enumerate(script.rstrip().split("\n"), 1):
+        if len(line) > LONGEST_LINE:
+            raise Refused("line %d of the script for the PC has %d characters; more than %d do not arrive" % (number, len(line), LONGEST_LINE))
+        if not re.fullmatch(r"[\t -~]*", line):
+            raise Refused("line %d of the script for the PC is not plain ASCII; nothing else arrives as it is" % number)
+    return subprocess.run(["ssh", "-T", *options, config()["ssh"], START], input=(script.rstrip() + "\n#END\n").encode("ascii"),
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout)
+
+
+def host(options, mode, seed="", upload="none", layers=(), digest="", forget="", timeout=90):
+    """Run host.ps1 on the PC in one mode and return its one-line answer."""
+    script = (HERE / "host.ps1").read_text(encoding="ascii")
+    known = config()
+    for name, value in (("MODE", mode), ("SEED", seed), ("UPLOAD", upload), ("RELAY", known["relay_port"]), ("PORT", known["guest_port"]),
+                        ("LAYERS", ",".join(layers)), ("DIGEST", digest), ("FORGET", forget), ("VM", known["vm"]), ("FOLDER", known["folder"]),
+                        ("IMAGE", known["image"]), ("PROCESSORS", known["processors"]), ("MEMORY", known["memory_gb"]),
+                        ("MEMORY_MOST", known["memory_most_gb"]), ("MEMORY_FREE", known["memory_free_gb"]),
+                        ("COMMIT_FREE", known["commit_free_gb"]), ("DISK_FREE", known["disk_free_gb"]), ("NEIGHBOURS", neighbour_list())):
+        script = script.replace("@%s@" % name, str(value))
+    try:
+        done = powershell(options, script, timeout)
+    except subprocess.TimeoutExpired:
+        raise NotUsed("the PC did not answer in %d s (%s)" % (timeout, mode), off=True) from None
+    lines = [line[7:] for line in done.stdout.splitlines() if line.startswith(b"PC-RUN ")]
+    if done.returncode == 255 or len(lines) != 1:
+        raise NotUsed("the PC did not answer (%s)" % mode, off=True)
+    return json.loads(lines[0])
+
+
+def copy(options, source, name):
+    if subprocess.run(["scp", "-q", *options, str(source), "%s:%s/%s" % (config()["ssh"], config()["folder"].replace("\\", "/"), name)],
+                      stdin=subprocess.DEVNULL).returncode:
+        raise NotUsed("copying %s to the PC failed" % name, off=True)
+
+
+def start_guest(options, version):
+    layers = [item["name"] for item in seed_facts()["layers"].values()]
+    answer = host(options, "up", version, layers=layers)
+    if answer["status"] in ("seed", "running") and answer.get("started", True):
+        say("the guest on the PC sleeps, starting it")
+    if answer["status"] == "seed":
+        upload = "%s-%d" % (version, os.getpid())
+        copy(options, SEED / "key", "upload-%s.key" % upload)  # for the relay; the same one is on the boot CD
+        copy(options, SEED / "seed.iso", "upload-%s.iso" % upload)
+        answer = host(options, "up", version, upload, layers)
+    if answer["status"] == "running":
+        return
+    raise NotUsed({
+        "hold": "another virtual machine that goes first takes the PC's memory now",
+        "memory": "the PC is full: %s, the guest needs %s" % (
+            ("programs reserved its memory and page file, %s GB are left" if answer.get("short") == "commit" else
+             "%s GB of memory free") % answer.get("free"), answer.get("need")),
+        "disk": "the PC's disk is full: %s GB free, the guest needs %s" % (answer.get("free"), answer.get("need")),
+        "missing": "the guest is not set up on the PC (pc-run --setup)",
+        "image": "the base image %s is not on the PC" % config()["image"],
+        "open": open_to_others(answer),
+        "configuration": "the guest on the PC was made with other settings (pc-run --remove, then --setup)",
+    }.get(answer["status"], "the PC could not start the guest (%s %s)" % (answer.get("detail"), answer.get("line"))),
+        full=answer["status"] in ("hold", "memory", "disk"), minutes=0 if answer["status"] == "disk" else 10,  # nothing frees a disk by itself
+        lasting=answer["status"] in ("missing", "image", "open", "configuration"))
+
+
+def open_to_others(answer):
+    return ("other accounts of the PC own %s or may change it, and what lies there runs with the rights of yours. Take a \"folder\" and an "
+            "\"image\" in folders that --setup makes, and copy the image there: a moved file keeps its old rights" % answer.get("path"))
+
+
+def proof(key, role, *said):
+    """Shows that this side has the key without sending it. The role keeps one side's proof from being sent back as the
+    other's. The same function is in agent.py and in relay.cs."""
+    return hmac.new(key.encode(), "\0".join(("pc-run " + role, *said)).encode(), "sha256").hexdigest()
+
+
+class Guest:
+    """One connection to the agent in the guest."""
+
+    outdated = False  # one that a newer version waits for
+
+    def __init__(self, options):
+        self.child = subprocess.Popen(["ssh", *options, "-W", "127.0.0.1:%d" % config()["relay_port"], config()["ssh"]], stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    def hello(self, seconds):
+        """The version of the guest, or Lost when nobody speaks in time. The PC's loopback port is open to every program
+        there, for calling and also for answering. So both sides show that they have the key, over a new random value of
+        each; before that nothing is told, and nothing that comes is believed or shown."""
+        try:
+            key = (SEED / "key").read_text()
+        except OSError as error:
+            raise NotUsed("the key of the guest cannot be read (pc-run --refresh): %s" % error, lasting=True) from None
+        ours = secrets.token_hex(32)
+        self.send(b"C", ours.encode())
+        if not select.select([self.child.stdout], [], [], seconds)[0]:
+            raise Lost
+        slow = threading.Timer(10, self.child.kill)
+        slow.start()
+        try:
+            kind, data = self.receive()
+        finally:
+            slow.cancel()
+        try:
+            hello = json.loads(data)
+            theirs, version, shown = (hello[name] for name in ("nonce", "version", "proof"))
+            good = kind == b"H" and re.fullmatch("[0-9a-f]{64}", theirs) and hmac.compare_digest(shown, proof(key, "agent", ours, theirs, version))
+        except (ValueError, KeyError, TypeError):
+            good = False
+        if not good:
+            raise NotUsed("what answers at port %d of the PC does not have the key of our guest. Either the guest still runs with an older one "
+                          "(pc-run --off, then again), or another program has taken the port" % config()["relay_port"], lasting=True)
+        self.send(b"A", proof(key, "client", ours, theirs, version).encode())
+        return version
+
+    def leave(self, waited=0):
+        """Tells an older guest that a newer version waits, and for how many seconds a command has, that needs it. Returns
+        what the guest says of its jobs; one from before says nothing."""
+        self.send(b"D", b"%d" % waited)
+        slow = threading.Timer(10, self.child.kill)
+        slow.start()
+        try:
+            kind, data = self.receive()
+            return json.loads(data) if kind == b"L" else {}
+        except Lost:
+            return {}
+        finally:
+            slow.cancel()
+
+    def exactly(self, count):
+        data = self.child.stdout.read(count)
+        if len(data) != count:
+            raise Lost
+        return data
+
+    def receive(self):
+        head = self.exactly(5)
+        size = struct.unpack(">I", head[1:])[0]
+        if size > MAX_FRAME:
+            raise Lost
+        return head[:1], self.exactly(size)
+
+    def send(self, kind, data=b""):
+        try:
+            self.child.stdin.write(kind + struct.pack(">I", len(data)) + data)
+            self.child.stdin.flush()
+        except OSError as error:
+            raise Lost from error
+
+    def close(self):
+        self.child.kill()
+        self.child.wait()
+
+
+def seed_facts():
+    """What --refresh wrote down of the boot image: its version, its main and the layers it knows."""
+    try:
+        return {"layers": {}, **json.loads((SEED / "seed.json").read_text())}
+    except FileNotFoundError:
+        raise NotUsed("pc-run is not set up here yet (pc-run --refresh); pc-run --check names all that is missing", lasting=True) from None
+
+
+def seed_version(environment):
+    """The version of the boot image made by --refresh. Its trees and the base image's packages belong together."""
+    seed = seed_facts()
+    known = environments()
+    item = known[environment]
+    if item.get("base") and seed.get("image") != pinned(item):
+        raise NotUsed("the base image on the PC is a new one with other packages; pc-run --refresh comes first", lasting=True)
+    # Entries, layers and this program count for the guest from --refresh on, and who forgets that wonders about old packages.
+    ids = seed.get("ids", {})
+    if ids and environment not in ids:
+        raise NotUsed("the guest does not know the environment %s yet: pc-run --refresh comes first" % environment, lasting=True)
+    if guest_is_behind(environment, known):
+        say_once("the entry %s, its layer or pc-run itself changed after the last --refresh, and jobs still get the old state%s. pc-run --refresh brings the new one" % (
+            environment, ", with main as the old rules for what stays left it" if item.get("base") else ""))
+    return seed["version"]
+
+
+def guest_is_behind(environment, known):
+    """Whether the entry, its layer or this program is another one than on the boot CD that --refresh made last. Without a CD it is not."""
+    try:
+        seed = seed_facts()
+    except NotUsed:
+        return False
+    return environment in seed.get("ids", {}) and environment_ids(guest_settings(known, ""), seed.get("image"))[environment] != seed["ids"][environment]
+
+
+@functools.cache
+def say_once(text):
+    say(text)
+
+
+def pinned(environment):
+    """What dependencies() has to give for the packages in the base image, or None when nobody pinned them."""
+    pin = environment["dependencies"]["pin"]
+    try:
+        return Path(pin).read_text().strip() if pin else None
+    except OSError as error:
+        raise NotUsed("the pin of the base image cannot be read: %s" % error, lasting=True) from None
+
+
+def package_content(data, leave_out):
+    """A JSON file without the top-level keys that decide no installed package (exports in a package.json), or None
+    when it is not plain enough to compare by content. The same function is in agent.py."""
+    def unique(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("a key twice")
+        return dict(pairs)
+
+    def refuse(number):
+        raise ValueError("two spellings could read as the same number")
+
+    try:
+        package = json.loads(data.decode("utf8"), object_pairs_hook=unique, parse_float=refuse, parse_constant=refuse)
+        if len(data) > MAX_PACKAGE or not isinstance(package, dict):
+            return None
+        return json.dumps({key: value for key, value in package.items() if key not in leave_out}, sort_keys=True).encode("ascii")
+    except (ValueError, RecursionError):
+        return None
+
+
+def dependencies(snapshot, commit, wanted):
+    """One number for all files of a commit that decide about its packages. wanted: paths, names, folders and ignore."""
+    digest = hashlib.sha256()
+    for entry in snapshot.git("ls-tree", "-r", "-z", commit, "--", *wanted["paths"]).split(b"\0"):
+        if not entry:
+            continue
+        meta, name = entry.split(b"\t", 1)
+        counts = name.rsplit(b"/", 1)[-1] in map(str.encode, wanted["names"]) or name.startswith(tuple(map(str.encode, wanted["folders"])))
+        # A link could lead out of the named paths, where nobody looks.
+        if (counts or wanted["paths"]) and not meta.startswith((b"100644 blob ", b"100755 blob ")):
+            raise Refused("%s is a link or a repository of its own" % name.decode("utf8", "replace"))
+        if counts:
+            leave_out, content = wanted["ignore"].get(name.decode("utf8", "replace").rsplit("/", 1)[-1]), None
+            if leave_out:
+                content = package_content(snapshot.git("cat-file", "blob", meta.split()[2].decode()), leave_out)
+            if content is not None:
+                meta = meta.split()[0] + b" package " + hashlib.sha256(content).hexdigest().encode()
+            digest.update(meta + b"\t" + name + b"\0")
+    return digest.hexdigest()
+
+
+def environment_ids(settings, image):
+    """What a job of each environment meets in the guest: the programs of its root too, or a repaired defence would not
+    count yet. A guest of another version with the same id may still take it."""
+    programs = [hashlib.sha256((HERE / name).read_bytes()).hexdigest() for name in ("agent.py", "launch.sh")]
+    same = [programs, image, *(settings[key] for key in ("account", "home", "memory", "max_output", "max_results", "max_files"))]
+    return {name: hashlib.sha256(json.dumps([same, environment, settings["layers"].get(name)], sort_keys=True).encode()).hexdigest()[:16]
+            for name, environment in settings["environments"].items()}
+
+
+def renewal_of(hello):
+    """What holds up the renewal, and since when."""
+    if hello.get("wish") == "version" and not hello.get("renewal"):
+        return "this command needs the renewed guest: that comes when all running jobs end within 2 minutes; once a command " \
+               "has waited 10 minutes for it, the old guest starts no new long ones"
+    held = re.fullmatch(r"(.*), (\d+) s", hello.get("renewal", ""), re.S)
+    if not held:
+        return "the guest is renewed after its running jobs end"
+    return "the guest is renewed when this job ends: %s, running since %s" % (
+        held[1], time.strftime("%H:%M", time.localtime(time.time() - int(held[2]))))
+
+
+def connect(environment, tries):
+    """A connection to a guest with this version of the agent; starts the guest when it sleeps. An older one takes this
+    job too, when nothing changed for its environment. tries: what is known of this command from before."""
+    version = seed_version(environment)
+    same = seed_facts().get("ids", {}).get(environment)
+    options = shared_connection()
+    # A sleeping guest answers at once with the end of the connection; only a busy or booting one is slow.
+    seconds, old, takes = 12, "", False
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        guest = Guest(options)
+        try:
+            if guest.hello(seconds) == version:
+                tries.pop("too_old", None)
+                return guest
+            if takes:
+                guest.outdated = True
+                return guest
+            # An urgent command needs no ten minutes before the old guest makes room for the new one.
+            hello = guest.leave(time.monotonic() - tries["too_old"] + tries.get("ahead", 0) if "too_old" in tries else 0)
+            guest.close()
+            # It reads one order on each connection, so the job goes over the next one.
+            takes = bool(same and hello.get("wish") and hello.get("ids", {}).get(environment) == same and not tries.get("refused"))
+            if takes:
+                continue
+            tries.setdefault("too_old", time.monotonic())
+            if not old:
+                deadline = min(deadline, time.monotonic() + 20)
+            old = renewal_of(hello)
+            if old != tries.get("told"):
+                tries["told"] = old
+                say(old)
+            time.sleep(2)
+        except Lost:
+            guest.close()
+            takes = False
+            # A PC that fell asleep leaves the shared connection standing for half a minute.
+            if quiet(["ssh", *options, config()["ssh"], "exit"], 6) != 0:
+                quiet(["ssh", *options, "-O", "exit", config()["ssh"]], 3)
+                options = shared_connection()
+            start_guest(options, version)
+            seconds = 60
+        except BaseException:
+            guest.close()
+            raise
+    if old:  # jobs still run there: worth waiting for, and longer than until the old guest makes room for the new one
+        raise NotUsed(old, full=True, minutes=25)
+    raise NotUsed("the guest did not get ready in 3 minutes; after a new installation the base image may be the reason, see image/README.md")
+
+
+# --- output and results: data from the guest, never trusted --------------------------------------------
+
+class Clean:
+    """Puts a ? for each control character of the output, except line ends, tabs and, on a terminal, colours. A carriage
+    return stays too, for progress lines: a job can overwrite its own last line. It works on
+    whole characters, so nothing that is taken out or comes in two parts can join up to a new one."""
+
+    COLOUR = re.compile(r"\x1b\[[0-9;]{0,30}m")
+    # With the signs that turn the direction of the text: a line would read otherwise than it is.
+    OTHER = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+    OPEN = re.compile(r"\x1b(\[[0-9;]{0,30})?\Z")
+
+    def __init__(self, out):
+        self.out, self.rest, self.colours = out, "", out.isatty()
+        self.decoder = codecs.getincrementaldecoder("utf8")("replace")
+
+    def write(self, data):
+        data = self.rest + self.decoder.decode(data)
+        cut = self.OPEN.search(data)
+        self.rest = data[cut.start():] if cut else ""
+        data = data[:cut.start()] if cut else data
+        done, position = "", 0
+        for colour in self.COLOUR.finditer(data):
+            done += self.OTHER.sub("?", data[position:colour.start()]) + (colour.group() if self.colours else "")
+            position = colour.end()
+        done += self.OTHER.sub("?", data[position:])
+        self.out.write(done.encode())
+        self.out.flush()
+
+
+def below(root, parts, make=True):
+    """A handle of a folder below root; a link anywhere on the way is refused."""
+    handle = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in parts:
+            if make:
+                try:
+                    os.mkdir(part, dir_fd=handle)
+                except FileExistsError:
+                    pass
+            following = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=handle)
+            os.close(handle)
+            handle = following
+        return handle
+    except BaseException:
+        os.close(handle)
+        raise
+
+
+def place(root, parts, source):
+    """Write one new plain file below root."""
+    # Every repository has a HEAD, also one without a .git around it, and git would run what its configuration names.
+    if not parts or any(part.lower() in ("", ".", "..", ".git") or "\0" in part for part in parts) or parts[-1].lower() == "head":
+        raise ValueError("unsafe name: %s" % name_of("/".join(parts)))
+    handle = below(root, parts[:-1])
+    try:
+        fd = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=handle)
+        with os.fdopen(fd, "wb") as target:
+            shutil.copyfileobj(source, target)
+    finally:
+        os.close(handle)
+
+
+def unpack(archive, stages, wanted):
+    """Plain files under a requested name only, into the stage of their kind: results/ or get/."""
+    count = total = 0
+    with tarfile.open(fileobj=archive, mode="r|") as tar:
+        for entry in tar:
+            count, total = count + 1, total + entry.size
+            if count > SETTINGS["max_files"] or total > SETTINGS["max_results"]:
+                raise ValueError("too many results")
+            kind, _, name = entry.name.partition("/")
+            if not entry.isreg() or not name:
+                raise ValueError("unexpected entry")
+            if kind not in stages or kind == "get" and not any(name == path or name.startswith(path + "/") for path in wanted):
+                raise ValueError("a result nobody asked for")
+            place(stages[kind], name.split("/"), tar.extractfile(entry))
+
+
+def mark(info):
+    """Changes with every change of a file."""
+    return info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def marks(top, paths):
+    """The files at and below these paths as they are now."""
+    found = {}
+    for path in paths:
+        places = [top / path]
+        for folder, folders, names in os.walk(top / path):
+            folders[:] = [name for name in folders if name not in (".git", "node_modules")]  # nothing comes back there
+            places += [Path(folder, name) for name in names]
+        for place in places:
+            try:
+                found[str(place.relative_to(top))] = mark(os.lstat(place))
+            except OSError:  # nothing there
+                pass
+    return found
+
+
+def files_below(stage):
+    return [Path(folder, name).relative_to(stage).parts for folder, _, names in os.walk(stage) for name in names]
+
+
+def look_at_places(stage, root, no_way_back, before):
+    """Refuse when a file of the stage cannot or must not get to its place. before: the files there when the job was sent;
+    one that changed since is somebody's work. Without no_way_back it is about pictures: only what is there already counts."""
+    device = os.stat(stage).st_dev
+    for parts in files_below(stage):
+        name = name_of("/".join(parts))
+        if reason := no_way_back and no_way_back("/".join(parts)):
+            raise ValueError("%s is not written here: %s" % (name, reason))
+        for depth in reversed(range(len(parts))):
+            try:
+                handle = below(root, parts[:depth], make=False)
+                break
+            except FileNotFoundError:  # the next folder above it; root itself is there
+                pass
+        try:
+            if os.fstat(handle).st_dev != device:
+                raise ValueError("%s would be on another file system here" % name)
+            if not os.access(".", os.W_OK | os.X_OK, dir_fd=handle):
+                raise ValueError("the folder of %s cannot be written here" % name)
+            if depth < len(parts) - 1:
+                continue
+            info = os.stat(parts[-1], dir_fd=handle, follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("%s is a link or folder here" % name)
+            if info.st_dev != device:
+                raise ValueError("%s is on another file system here" % name)
+            if not no_way_back and is_secret("/".join(parts)):
+                raise ValueError("%s is here already and its name looks secret" % name)
+            if before is not None and before.get("/".join(parts)) != mark(info):
+                raise ValueError("%s changed here while the job ran" % name)
+        except FileNotFoundError:
+            pass
+        finally:
+            os.close(handle)
+
+
+def swap_in(stage, root):
+    """Move every file of the stage to its place. A file there is replaced, not written through: no old
+    executable bit, no change behind a hard link. Files that only exist here stay."""
+    files = files_below(stage)
+    for number, parts in enumerate(files):
+        try:
+            handle = below(root, parts[:-1])
+            try:
+                os.replace(Path(stage, *parts), parts[-1], dst_dir_fd=handle)
+            finally:
+                os.close(handle)
+        except OSError as error:
+            raise ValueError("%s; %d of %d files are in place already" % (error, number, len(files))) from error
+    return len(files)
+
+
+def bring(archive, top, pictures, wanted, whole=True, no_way_back=lambda name: "", before=None):
+    """The results of a job, first all into folders beside their places, then moved. Returns how many files.
+    Not whole: something of --get is missing, so the worktree stays as it was. The others: see look_at_places."""
+    count, stages = 0, {}
+    try:
+        for kind, root in (("results", pictures), ("get", top if wanted else None)):
+            if root:
+                stages[kind] = tempfile.mkdtemp(prefix=STAGE, dir=root)
+        unpack(archive, stages, wanted)
+        moves = [(stages[kind], root, *rules) for kind, root, *rules in (("get", top, no_way_back, before), ("results", pictures, None, None))
+                 if kind in stages and (whole or kind == "results")]
+        for move in moves:  # first every place of both kinds, so that a refusal leaves everything as it was
+            look_at_places(*move)
+        for stage, root, *_ in moves:
+            count += swap_in(stage, root)
+        return count
+    finally:
+        for stage in stages.values():
+            shutil.rmtree(stage, ignore_errors=True)
+
+
+# --- one job --------------------------------------------------------------------------------------------
+
+def origin(top):
+    return subprocess.run([*GIT, "config", "--get", "remote.origin.url"], cwd=top, stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL).stdout.decode("utf8", "replace").strip()
+
+
+def without_name(top):
+    """Why repository() finds no name, and what mends it. The address is not printed: it can hold a password."""
+    url = origin(top)
+    if not url:
+        return "it has no origin, and that is the name under which one is approved. With its address on the server: git remote add origin https://github.com/OWNER/NAME.git"
+    alias = re.fullmatch(r"(?:ssh://(?:[\w.-]+@)?(?P<ssh>[\w-]+)(?::\d+)?/|(?:[\w.-]+@)?(?P<scp>[\w-]+):(?!//))(?P<path>[\w.-]+(?:/[\w.-]+)+)", url, re.A)
+    if alias:
+        name = alias["ssh"] or alias["scp"]
+        return ("its origin is at %s, an alias of ~/.ssh/config, and only you know which server that is. Give the origin the server's name, here HOST, and git still goes by the alias: "
+                "git remote set-url origin git@HOST:%s   and   git config url.git@%s:.insteadOf git@HOST:" % (name, alias["path"], name))
+    if url.startswith("http://"):
+        return "its origin is at an http:// address, where anybody on the way could answer. If the server has https: git remote set-url origin https://..."
+    return "its origin is not at an address of the form https://HOST/OWNER/NAME, ssh://git@HOST/OWNER/NAME or git@HOST:OWNER/NAME; git remote set-url origin changes it"
+
+
+def repository(top):
+    """owner/name of the worktree's origin on GitHub, host/owner/name of one elsewhere, or nothing."""
+    url = origin(top)
+    found = re.fullmatch(r"(?:https://(?:[^@/]+@)?(?P<web>%(host)s)(?::\d+)?/|ssh://git@(?P<ssh>%(host)s)(?::\d+)?/|git@(?P<scp>%(host)s)[:/])"
+                         r"(?P<path>[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)/?" % {"host": HOST}, url)
+    path = found["path"].removesuffix(".git") if found else ""
+    if not path or {"", ".", ".."} & set(path.split("/")):
+        return ""
+    host = (found["web"] or found["ssh"] or found["scp"]).lower()
+    if host != "github.com":
+        return "%s/%s" % (host, path)
+    return path if path.count("/") == 1 else ""
+
+
+def worktree():
+    """The top folder of the worktree we are in: the nearest one with a .git, which no repository can bring along. Git itself also takes a
+    folder with the files of a git directory for a repository, and follows its configuration to any place."""
+    here = Path.cwd()
+    top = next((folder for folder in (here, *here.parents) if os.path.lexists(folder / ".git")), None)
+    found = subprocess.run([*GIT, "rev-parse", "--show-toplevel"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if top is None or found.returncode and b"bareRepository" not in found.stderr:
+        raise Refused("run it inside a git worktree")
+    if found.returncode or os.fsdecode(found.stdout).rstrip("\n") != os.path.realpath(top):
+        raise Refused("a folder here looks like a git directory, or the repository names another place as its worktree. Its own configuration "
+                      "could start programs, so nothing was read. Run it in the top folder of the project")
+    return top
+
+
+def own_file(top):
+    """The project's .pc-run.json, {} without one. It is shown and followed, so it has to be a file of the project and not a link to
+    another one of this account, nor a pipe."""
+    try:
+        handle = os.open(top / ".pc-run.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return {}
+    except OSError as error:
+        raise Refused(".pc-run.json %s" % ("is a link, and only a file of the project counts" if error.errno == errno.ELOOP else "cannot be read: %s" % error.strerror)) from None
+    if not stat.S_ISREG(os.fstat(handle).st_mode):
+        os.close(handle)
+        raise Refused(".pc-run.json is no plain file")
+    with os.fdopen(handle, "rb") as file:
+        data = file.read(MAX_OWN + 1)
+    if len(data) > MAX_OWN:
+        raise Refused(".pc-run.json is larger than %d KB" % (MAX_OWN // 1024))
+    try:
+        return json.loads(data)
+    except (ValueError, RecursionError) as error:
+        raise Refused(".pc-run.json is not valid JSON: %s" % error) from None
+
+
+def approvals(known, mine):
+    """The environments that name this repository."""
+    return [name for name, item in known.items() if mine and mine.lower() in map(str.lower, item.get("repositories", []))]
+
+
+def configuration(top):
+    """The environment and the project's .pc-run.json. Which repository may use which environment, and which files may
+    travel although they look secret, stands in the installed environments.json: a branch cannot approve itself."""
+    known = environments()
+    mine = repository(top).lower()
+    approved = approvals(known, mine)
+    if not mine:
+        raise Refused("no approved environment for this repository: %s. Nothing was sent" % without_name(top))
+    if not approved:
+        raise Refused("no approved environment for this repository (%s): its packages are not on the PC, and nobody has checked "
+                      "which of its files may travel. Nothing was sent. pc-run --look lists them; whoever looks after pc-run here "
+                      "approves it with pc-run --connect at a terminal, or in %s"
+                      % (mine, CONFIG / "environments.json"))
+    data = own_file(top)
+    checked(data, PROJECT_KEYS, ".pc-run.json")
+    name = data.setdefault("environment", approved[0])
+    if name not in approved:
+        raise Refused("the environment %s is not approved for this repository; approved: %s" % (quoted(name, 60), ", ".join(approved)))
+    data["ignored"] = "send" in data
+    data["send"], data["keep"] = known[name].get("send", []), known[name].get("keep", [])
+    data["strict"], data["layer"] = not known[name].get("trust_main", False), known[name].get("layer")
+    return data
+
+
+def environment_of(top):
+    """The name of the environment, or nothing for a repository without one."""
+    try:
+        return configuration(top)["environment"]
+    except Refused:
+        return None
+
+
+def inside(top, path):
+    found = os.path.relpath(os.path.abspath(path), top)
+    if found.startswith(".."):
+        raise Refused("%s is outside the worktree" % path)
+    return found
+
+
+def to_bring(top, path):
+    found = inside(top, path)
+    if found == "." or {".git", "node_modules"} & set(found.split("/")):
+        raise Refused("--get takes a file or folder inside the worktree, not %s" % path)
+    return found
+
+
+def outermost(paths):
+    """Without the paths that lie inside another one: each file comes once."""
+    return [path for path in dict.fromkeys(paths) if not any(path.startswith(other + "/") for other in paths)]
+
+
+def planned_pause():
+    """(start, end, reason) of the pause that runs or is still to come. It ends by itself; a broken file is no pause."""
+    try:
+        start, end, reason = json.loads(PAUSE.read_text())
+        return (start, end, str(reason)) if time.time() < end <= start + 3600 else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def paused():
+    pause = planned_pause()
+    return pause if pause and pause[0] <= time.time() else None
+
+
+def pause_line(pause):
+    return "pause %s to %s: %s" % (*(time.strftime("%H:%M", time.localtime(moment)) for moment in pause[:2]), pause[2])
+
+
+def set_pause(minutes, at, reason):
+    if not 1 <= minutes <= 60 or not reason:
+        raise Refused("--pause takes 1 to 60 minutes and a reason")
+    start = time.time()
+    if at:
+        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at):
+            raise Refused("--at takes a time like 02:00")
+        day = time.localtime(start)
+        start = time.mktime((*day[:3], int(at[:2]), int(at[3:]), 0, 0, 0, -1))
+        if start < time.time():
+            start = time.mktime((*day[:2], day[2] + 1, int(at[:2]), int(at[3:]), 0, 0, 0, -1))
+    PAUSE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    new = PAUSE.with_suffix(".new")
+    new.write_text(json.dumps([start, start + minutes * 60, plain(reason[:200])]))
+    new.replace(PAUSE)
+    say(pause_line(planned_pause()))
+
+
+def wait_for_the_end_of(pause, place):
+    say("%s. This job waits and keeps its place" % pause_line(pause))
+    while paused():
+        time.sleep(2)
+    # They all come back now: in the order they had, and those that came during the pause after them.
+    time.sleep(0.4 * place if place else 15)
+
+
+def leave_queue_at_pause(guest, state):
+    """A job that only waits in the guest gives way when a pause begins; what runs may end."""
+    while not state["over"]:
+        if not state["started"] and paused():
+            guest.child.kill()
+            return
+        time.sleep(1)
+
+
+def run_job(options, top, snapshot, job, tries):
+    guest = connect(job["environment"], tries)
+    tries["outdated"] = guest.outdated
+    state = {"started": False, "over": False}
+    threading.Thread(target=leave_queue_at_pause, args=(guest, state), daemon=True).start()
+    try:
+        clock = time.monotonic()
+        guest.send(b"J", json.dumps(job).encode())
+        kind, data = guest.receive()
+        if kind == b"X":
+            return finish(json.loads(data), None, options, top, job, clock, tries)
+        pack = snapshot.pack(json.loads(data)["have"], job["layer"])
+        for start in range(0, len(pack), 256 * 1024):
+            guest.send(b"P", pack[start:start + 256 * 1024])
+        guest.send(b"G")
+        streams = {b"O": Clean(sys.stdout.buffer), b"E": Clean(sys.stderr.buffer)}
+        with tempfile.TemporaryFile() as results:
+            started, place, heard, ended = False, None, 0, None
+            while True:
+                try:
+                    kind, data = guest.receive()
+                except Lost:
+                    if ended is not None:  # only the files are missing: no reason to run the command again
+                        say("the command ended with exit %d, then the connection broke; none of its files came back" % ended)
+                        return ended or (INCOMPLETE if options.pictures or job["get"] else 0)
+                    if started:
+                        say("the guest went away while the command ran")
+                    raise
+                heard += len(data) if kind != b"R" else 0
+                if heard > SETTINGS["max_output"] + 4 * 1024**2:  # the agent cuts it earlier
+                    raise Refused("the guest sends more output than it may", UNAVAILABLE)
+                if kind in streams:
+                    streams[kind].write(data)
+                elif kind == b"Q":
+                    news = json.loads(data)
+                    held = renewal_of(news) if news.get("renewal") else ""
+                    if news.get("second") and not tries.get("second"):
+                        tries["second"] = True
+                        say("this clone has an urgent job already, so this one queues as usual: " + news["second"])
+                    if (news["place"], held) == place:
+                        continue
+                    place, tries["place"] = (news["place"], held), news["place"]
+                    first = "; first: " + "; ".join(news["urgent"]) if news.get("urgent") else ""
+                    if held:
+                        say("%s. Until then, for at most 3 minutes, only urgent commands start and those that took under a minute "
+                            "last time; place %d of %d%s" % (held, news["place"], news["waiting"], first))
+                        continue
+                    say("no free slot, place %d of %d%s; running: %s" % (
+                        news["place"], news["waiting"], first, "; ".join(news["running"]) or "-"))
+                elif kind == b"S":
+                    started = state["started"] = True
+                    tries["started"] += 1
+                    job["before"] = time.monotonic() - job.pop("clock")
+                elif kind == b"C":
+                    ended = json.loads(data)["code"]
+                elif kind == b"R":
+                    if results.tell() + len(data) > SETTINGS["max_results"] * 1.1 + 4 * 1024**2:
+                        raise Refused("the results are too large", INCOMPLETE)
+                    results.write(data)
+                elif kind == b"X":
+                    return finish(json.loads(data), results, options, top, job, clock, tries)
+    finally:
+        state["over"] = True
+        guest.close()
+
+
+def finish(end, results, options, top, job, clock, tries):
+    if "refused" in end:
+        if end.get("again"):  # an agent from before, soon to be renewed
+            raise Lost
+        if tries.get("outdated"):  # it has the older main and packages: only the next guest's refusal counts
+            tries["refused"] = True
+            raise NotUsed("the guest will be renewed, and this one refuses: " + end["refused"], full=True)
+        if end["code"] == UNAVAILABLE:
+            raise NotUsed(end["refused"], full=end["refused"].startswith("the queue is full"), minutes=0)
+        raise Refused(end["refused"], end["code"])
+    count, code, missing = 0, end["code"], ""
+    asked = bool(options.pictures or job["get"])
+    if end.get("skipped_count"):
+        missing = "%d not brought back (absent, a link, too many or too large), e.g. %s" % (
+            end["skipped_count"], ", ".join(map(name_of, end["skipped"][:3])))
+    # Half a build, or one that failed, must not replace the files here. Pictures of a failure are what one wants.
+    whole = not code and not end.get("skipped_get")
+    if asked:
+        try:
+            results.seek(0)
+            count = bring(results, top, options.pictures, job["get"], whole, options.no_way_back, options.before)
+        except (ValueError, OSError, tarfile.TarError) as error:
+            missing = "the results were not taken: %s" % error
+    if missing:
+        say(missing)
+        code = code or INCOMPLETE
+    times = end["times"]
+    parts = ["exit %d" % code] + ([end["note"]] if end.get("note") else [])
+    if end["code"] == 141:
+        parts.append("a reader such as head closed the pipe early; \"set +o pipefail;\" in front allows it")
+    if code != end["code"]:
+        parts.append("the command passed, its files are NOT complete")
+    if "command" in times:
+        total = time.monotonic() - options.started
+        parts.append("%.1f s on the PC, %.1f s around it" % (times["command"], total - times["command"] - times["queue"]))
+        if times["queue"] > 1:
+            parts.append("%.0f s in the queue" % times["queue"])
+        parts.append("%d MB memory" % end["memory_mb"])
+        # One that failed early says nothing about how long it takes.
+        if end["code"] in (0, 137) or times["command"] >= 60:
+            remembered(job, [round(times["command"], 1), end["memory_mb"]])
+    if asked:
+        parts.append("%d files brought back" % count)
+    if job["get"] and not whole:
+        parts.append("nothing of --get was changed here")
+    if job.get("stayed"):  # a suite without some of its files can pass and say nothing about them
+        parts.append("%d files of the project stayed here" % job["stayed"])
+    if tries["started"] > 1:
+        parts.append("attempt %d" % tries["started"])
+    say(" | ".join(parts))
+    if options.verbose:
+        say(json.dumps({**{key: round(value, 2) for key, value in times.items()}, "before": round(job["before"], 2)
+                        if "before" in job else None, "cpu_s": end.get("cpu_s")}))
+    return code
+
+
+def run(options, command):
+    folder = Path.cwd()
+    top = worktree()
+    project = configuration(top)
+    if project["ignored"]:
+        say("\"send\" in .pc-run.json is ignored: only the installed environments.json frees a file that looks secret")
+    env = {**project.get("env", {}), **variables(options)}
+    words = [command, options.urgent, str(project.get("prepare", "")), *env, *env.values(), inside(top, folder), *options.get]
+    if any(secret_in(word.encode("utf8", "surrogateescape")) for word in words):
+        raise Refused("the command, the preparation, a variable, a path or the reason holds a key or token; none may travel to the PC")
+    if options.pictures:
+        options.pictures = Path(options.pictures).absolute()
+        try:
+            options.pictures.mkdir(parents=True, exist_ok=True)
+            # The job chooses the names, so files that were there before could be replaced.
+            if any(options.pictures.iterdir()) and not os.path.lexists(options.pictures / PICTURES):
+                raise Refused("%s holds files that pc-run did not bring; --pictures takes a new or an empty folder" % options.pictures)
+            (options.pictures / PICTURES).touch()
+        except OSError as error:
+            raise Refused("cannot write to %s: %s" % (options.pictures, error.strerror)) from error
+    job = {"environment": project["environment"], "prepare": project.get("prepare", ""), "env": env,
+           "command": command, "owner": shown(top.name)[:100], "project": project_id(top),
+           "folder": inside(top, folder), "minutes": options.minutes,
+           "get": outermost([to_bring(top, path) for path in options.get]), "pictures": bool(options.pictures),
+           "old_dependencies": options.old_deps, "clock": time.monotonic(), "layer": None}
+    job["last"] = remembered(job)
+    options.before = marks(top, job["get"])
+    with tempfile.TemporaryDirectory(prefix="pc-run-") as temp:
+        # The ssh connection takes its second while git reads the worktree.
+        warm = threading.Thread(target=lambda: quiet_warm(), daemon=True)
+        warm.start()
+        snapshot = snapshot_of(top, temp, project)
+        if snapshot.left_out:
+            say("not sent: " + some(sorted(snapshot.left_out), options.verbose) + way_to_free(snapshot, project["environment"]))
+        if new := [name for name in snapshot.new if name not in snapshot.names]:
+            say("new files that go too: " + some(list(map(name_of, new)), options.verbose))
+        say_unknown(snapshot.unknown, options.verbose)
+        options.no_way_back = functools.partial(snapshot.no_way_back, ignored=snapshot.ignored_paths(job["get"]))
+        for path in job["get"]:
+            if reason := options.no_way_back(path):
+                raise Refused("--get %s: %s" % (name_of(path), reason))
+        if project["layer"]:
+            job["layer"] = layer_for(project["environment"], snapshot, options.old_deps)
+            built = built_layer(project["environment"])
+            if built and built.get("rules") != layer_rules(project):  # only then is the whole tree looked at
+                folder = Path(temp) / "built"
+                folder.mkdir()
+                if different := other_rules(snapshot, folder, project, built):
+                    say(different)
+        warm.join()
+        job.update(stayed=len(snapshot.left_out), tree=snapshot.tree, head=snapshot.head, base=snapshot.base)
+        pause = planned_pause()
+        if pause and time.time() < pause[0] < time.time() + options.minutes * 60:
+            say("%s. This command may still run then; a shorter --minutes helps" % pause_line(pause))
+        tries, waiting, told, began = {"started": 0}, None, None, time.monotonic()
+        if options.urgent:
+            tries["ahead"] = 600
+        while True:
+            before = tries["started"]
+            if pause := paused():
+                wait_for_the_end_of(pause, tries.get("place"))
+            try:
+                for attempt in range(3):
+                    try:
+                        # Its age goes along: a command that has to start again does not stand behind all others.
+                        # One that came second stays so in the next guest, or it could take the first one's place there.
+                        code = run_job(options, top, snapshot, {**job, "waited": min(int(time.monotonic() - began), 86400),
+                                                                "urgent": "" if tries.get("second") else options.urgent}, tries)
+                        say_unknown(snapshot.unknown, options.verbose)  # again: who reads the end only must see what a test may have missed
+                        return code
+                    except Lost:
+                        # Safe to repeat: the job lived only in the guest, and results come at its end.
+                        if paused():
+                            break
+                        if attempt < 2:
+                            say("starting again")
+                else:
+                    raise NotUsed("the guest left three times")
+            except NotUsed as reason:
+                # The time counts from the first refusal, and anew when a job had started and was cut, five times at most.
+                if waiting is None or before < tries["started"] <= 5:
+                    waiting, told = time.monotonic(), None
+                minutes = 0 if reason.lasting else options.wait if options.wait is not None else reason.minutes
+                if time.monotonic() - waiting >= minutes * 60:
+                    raise
+                if str(reason) != told:
+                    told = str(reason)
+                    say("%s; trying again for up to %d min" % (told, minutes))
+                time.sleep(15)
+
+
+def remembered(job, new=None):
+    """[seconds, MB] of the last run of a command in its folder: short ones pass long ones, large ones get room. Only hashes are kept. A lost or broken file costs nothing but this knowledge."""
+    file = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "pc-run/last.json"
+    key = hashlib.sha256("\0".join((job["project"], job["folder"], job["command"])).encode("utf8", "surrogateescape")).hexdigest()[:16]
+    try:
+        known = json.loads(file.read_text())
+        known.get(key)
+    except (OSError, ValueError, AttributeError):
+        known = {}
+    if new is None:
+        return known.get(key)
+    known.pop(key, None)
+    known[key] = new  # the newest last, the oldest go
+    try:
+        file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", dir=file.parent, delete=False) as out:
+            json.dump(dict(list(known.items())[-2000:]), out)
+        os.replace(out.name, file)
+    except OSError:
+        pass
+    return new
+
+
+def variables(options):
+    env = {}
+    for pair in options.env:
+        name, separator, value = pair.partition("=")
+        if not separator:
+            raise Refused("--env needs NAME=TEXT")
+        env[name] = value
+    return env
+
+
+def project_id(top):
+    """The same for all worktrees of a repository: jobs of one project never see another's files."""
+    found = subprocess.run([*GIT, "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=top, check=True,
+                           stdout=subprocess.PIPE).stdout
+    return hashlib.sha256(found.strip()).hexdigest()[:16]
+
+
+def layer_for(environment, snapshot, old_dependencies):
+    """The commit whose tree lies in the project's layer. A job that wants other packages than the layer holds is
+    refused before anything is sent: the guest is offline and cannot install."""
+    layer = seed_facts()["layers"].get(environment)
+    built = built_layer(environment)
+    if not built and (LAYERS / (environment + ".json")).exists():
+        raise Refused("the packages of %s on the PC were made in another repository than its entry names now (pc-run --layer %s, then --refresh)" % (environment, environment))
+    if not layer:
+        raise NotUsed("the packages of %s are on the PC, but the guest does not know them yet: pc-run --refresh comes first" % environment if built else
+                      "the packages of %s are not on the PC yet (pc-run --layer %s, then --refresh)" % (environment, environment), lasting=True)
+    # Layers from before input_id carry the file's git id.
+    differ = lambda layer: sorted(path for path, item in layer["inputs"].items() if item not in (snapshot.item(path), snapshot.input_id(path)))
+    other = differ(layer)
+    if other and not old_dependencies and built and not differ(built):
+        raise NotUsed("the packages for this %s are on the PC, but the guest does not know them yet: pc-run --refresh comes first" % ", ".join(other[:4]), lasting=True)
+    if other and not old_dependencies:
+        raise Refused("the packages on the PC are made from another %s. The guest is offline and cannot install. If this command "
+                      "does not need the change: --old-deps. Renewed from main they are with: pc-run --layer %s" % (
+                          ", ".join(other[:4]), environment))
+    return layer["commit"]
+
+
+def layer_rules(project):
+    """One number for what decides which files a layer holds: what the entry keeps and frees, and this program."""
+    program = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    return hashlib.sha256(json.dumps([project["keep"], project["send"], program]).encode()).hexdigest()[:16]
+
+
+def other_rules(snapshot, temp, project, built, verdicts=None):
+    """What is to be said when the rules of now would leave another tree of the layer's commit than the one that lies on the PC, or
+    nothing. A stricter "keep" does not reach a disk that is made. snapshot: any of this repository, only to ask git."""
+    renew = "pc-run --layer %s, then pc-run --refresh; the old one goes when the guest starts after that" % project["environment"]
+    if not snapshot.git("cat-file", "-e", built["commit"] + "^{commit}", check=False, ok=True):
+        return "this clone does not have commit %s, from which the layer on the PC was made, so it is not known whether files lie there that stay here now. " \
+               "git fetch may bring it, or a new layer: %s" % (built["commit"][:9], renew)
+    if layer_snapshot(snapshot.top, temp, project, built["commit"], verdicts)[0].tree == built["tree"]:
+        return ""
+    return "the layer on the PC was made with other rules, so files that stay here now can lie there. A new one takes its place: " + renew
+
+
+def some(names, every=False):
+    return ", ".join(map(one_line, names if every else names[:8])) + (" and %d more (--verbose names all)" % (len(names) - 8) if len(names) > 8 and not every else "")
+
+
+def way_to_free(snapshot, environment):
+    """How a committed file that is held back by a rule and is harmless may go, when there is one."""
+    if any(entry.endswith("(looks secret)") or " (holds " in entry or " (the same as " in entry for entry in snapshot.left_out):
+        return '. If one of them is committed and harmless: read it, then its exact path into "send" of %s in %s' % (environment, CONFIG / "environments.json")
+    return ""
+
+
+def say_unknown(names, every=False):
+    if names:
+        say("not sent, git does not know %s: %s (git add -N <file> sends %s)" % (
+            "it" if len(names) == 1 else "them", some([name_of(name) for name in names], every), "it" if len(names) == 1 else "them"))
+
+
+def snapshot_of(top, temp, project, notes=True):
+    """Other programs may write in the worktree while git reads it, so a failure gets a second try."""
+    for name in ("first", "second"):
+        folder = Path(temp) / name
+        folder.mkdir()
+        try:
+            return Snapshot(top, folder, project["send"], project["strict"], project["keep"], notes, bool(project["environment"])).take()
+        except NotUsed:
+            if name == "second":
+                raise
+
+
+def quiet_warm():
+    try:
+        shared_connection()
+    except (NotUsed, Refused, OSError):  # the job itself says it
+        pass
+
+
+# --- for whoever looks after it: status, setup, refresh -------------------------------------------------
+
+def show(line):
+    print(plain(line))
+
+
+def status():
+    options = shared_connection()
+    answer = host(options, "status")
+    reserved = " (but only %s GB of memory and page file not reserved)" % answer["commit"] if "commit" in answer else ""
+    show("PC: %s GB memory free%s, %s GB disk free; other guests running: %s" % (
+        answer.get("free"), reserved, answer.get("disk"), ", ".join(answer.get("others") or []) or "none"))
+    show("%s guest: %s%s" % (config()["vm"], answer.get("state"), ", %s GB of memory" % answer["size"] if "size" in answer else ""))
+    if pause := planned_pause():
+        show(pause_line(pause))
+    if answer.get("state") == "Running":
+        guest = Guest(options)
+        try:
+            guest.hello(5)
+            guest.send(b"L")
+            hello = json.loads(guest.receive()[1])
+            if "refused" in hello:
+                raise NotUsed(hello["refused"])
+            show("jobs: %d running (at most %d, %s processors for them now), %d waiting" % (
+                len(hello["running"]), hello["slots"], hello.get("processors", "?"), hello["waiting"]))
+            if hello.get("renewal"):
+                show(renewal_of(hello))
+            elif hello.get("wish"):
+                show("the guest wants to restart for a newer version: when all running jobs end within 2 minutes")
+            for line in hello["running"]:
+                show("  running  " + line)
+            for place, line in enumerate(hello.get("queued", []), 1):
+                show("  %3d. %s" % (place, line))
+        except Lost:
+            print("jobs: the guest is just starting or stopping")
+        finally:
+            guest.close()
+
+
+def guest_key():
+    """Made once, only for this account to read. The guest gets it on the boot CD."""
+    SEED.mkdir(mode=0o700, exist_ok=True)
+    SEED.chmod(0o700)
+    path = SEED / "key"
+    if not path.exists() or not re.fullmatch("[0-9a-f]{64}", path.read_text()):
+        path.unlink(missing_ok=True)
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
+            out.write(secrets.token_hex(32))
+    return path.read_text()
+
+
+def guest_settings(known, key):
+    """What the agent in the guest reads at its start. Which repository may use an environment, and what of it stays, is none of its business."""
+    # Of a base it gets one number for them: the boot CD holds main as they left it, so other rules need another CD.
+    known = {name: {**{part: value for part, value in item.items() if part in GUEST_KEYS}, **({"rules": hashlib.sha256(json.dumps(
+        [item.get("keep", []), item.get("send", []), item.get("trust_main", False)]).encode()).hexdigest()[:16]} if item.get("base") else {})}
+        for name, item in known.items()}
+    layers = {path.stem: {part: value for part, value in built.items() if part not in ("rules", "repository")}
+              for path in sorted(LAYERS.glob("*.json")) if path.stem in known and (built := built_layer(path.stem))}
+    return {**SETTINGS, "port": config()["guest_port"], "cpu_alone": config()["processors_alone"], "cpu_beside": config()["processors_beside"],
+            "processors": config()["processors"], "key": key,
+            "account": config()["account"], "home": config()["home"], "environments": known, "layers": layers}
+
+
+def base_snapshot(top, temp, item, verdicts=None):
+    """The clean tree of main that goes onto the boot CD, and its commit."""
+    strict = not item.get("trust_main", False)
+    snapshot = Snapshot(top, temp, item.get("send", []), strict, item.get("keep", []), notes=verdicts is None)
+    if strict and verdicts:
+        snapshot.verdicts = verdicts
+    commit = snapshot.main()
+    tree = snapshot.commit(commit)
+    snapshot.note_originals(tree)
+    snapshot.note_worktree(tree)
+    snapshot.tree = snapshot.clean(commit) if strict else snapshot.without_secrets(tree)
+    snapshot.head = snapshot.base = snapshot.tree
+    return snapshot, commit
+
+
+def pack_base(seed, name, item, temp):
+    """The main of the clone in the current folder, for the environment that keeps a prepared checkout in the guest."""
+    top = worktree()
+    if repository(top).lower() not in map(str.lower, item.get("repositories", [])):
+        raise Refused("run it in a clone of a repository of the environment %s: its main goes onto the boot CD" % name)
+    import seed_iso
+    snapshot, commit = base_snapshot(top, temp, item)
+    # The packages come from the base image; its pin says for which package files it was made.
+    image = pinned(item)
+    if image is not None and (now := dependencies(snapshot, commit, item["dependencies"])) != image:
+        raise Refused("main has other dependencies (%s) than the base image; the image comes first" % now)
+    say("the boot CD holds all %d files of main %s, for the environment %s, and they go to the PC with it" % (len(files_of(snapshot, snapshot.tree)), commit[:9], name))
+    pack = snapshot.pack([])
+    if len(pack) >= seed_iso.MAX_FILE:
+        raise Refused("main is %d MB packed, and a base can have %d; as an environment with a layer it can be larger" % (
+            len(pack) // 1024**2, seed_iso.MAX_FILE // 1024**2 - 1))
+    (seed / "base.pack").write_bytes(pack)
+    (seed / "base.json").write_text(json.dumps({"tree": snapshot.tree, "prepare": item.get("prepare", ""), "commit": commit}))
+    return commit, image
+
+
+def settings_digest(settings):
+    """One number for what the guest gets from the two files, the layers and this program; without the key."""
+    return hashlib.sha256(json.dumps({name: item for name, item in settings.items() if name != "key"}, sort_keys=True).encode()).hexdigest()
+
+
+def refresh():
+    """Build the guest's boot image. When an environment has a base, this runs in a clone of its repository."""
+    sys.path.insert(0, str(HERE))
+    import seed_iso
+    known, commit, image = environments(), None, None
+    with tempfile.TemporaryDirectory(prefix="pc-run-") as temp:
+        seed = Path(temp) / "seed"
+        seed.mkdir()
+        if name := base_environment(known):
+            commit, image = pack_base(seed, name, known[name], temp)
+        for name in ("agent.py", "launch.sh"):
+            shutil.copyfile(HERE / name, seed / name)
+        settings = guest_settings(known, guest_key())
+        layers = settings["layers"]
+        ids = settings["ids"] = environment_ids(settings, image)
+        content = settings_digest(settings)
+        digest = hashlib.sha256(json.dumps(settings, sort_keys=True).encode())
+        for name in ("agent.py", "launch.sh", "base.json"):
+            if (seed / name).exists():
+                digest.update((seed / name).read_bytes())
+        version = digest.hexdigest()[:16]
+        (seed / "settings.json").write_text(json.dumps({**settings, "version": version}))
+        (seed / "meta-data").write_text("instance-id: %s\nlocal-hostname: %s\n" % (config()["instance_id"], config()["vm"].lower()))
+        (seed / "user-data").write_text("#cloud-config\n")
+        seed_iso.create_image(seed, Path(temp) / "seed.iso", tuple(sorted(path.name for path in seed.iterdir())))
+        shutil.copyfile(Path(temp) / "seed.iso", SEED / "seed.iso.new")
+        os.replace(SEED / "seed.iso.new", SEED / "seed.iso")
+        (SEED / "seed.json").write_text(json.dumps({"version": version, "commit": commit, "image": image, "layers": layers, "ids": ids, "settings": content}) + "\n")
+    say("seed %s%s, %d MB" % (version, " from main " + commit[:9] if commit else "", (SEED / "seed.iso").stat().st_size // 1024**2))
+
+
+def layer_snapshot(top, temp, project, revision, verdicts=None):
+    """The clean tree of the one commit that a layer holds, and that commit."""
+    snapshot = Snapshot(top, temp, project["send"], strict=True, keep=project["keep"], notes=verdicts is None, programs=bool(project["environment"]))
+    snapshot.verdicts = verdicts or snapshot.verdicts
+    try:
+        commit = snapshot.git("rev-parse", "--verify", revision + "^{commit}").decode().strip() if revision else snapshot.main()
+    except Refused as reason:
+        raise Refused("%s: git fetch brings it, or --from HEAD takes your last commit" % reason) from None
+    snapshot.note_worktree(snapshot.commit(commit))
+    # The layer stays on the PC, so every file of the tree is read before it is packed.
+    snapshot.tree = snapshot.head = snapshot.base = snapshot.clean(commit)
+    return snapshot, commit
+
+
+def given_files(snapshot, tree, wanted):
+    """What the container gets of the project: (path, mode, contents) of the plain files at and below these paths."""
+    files = []
+    for row in snapshot.git("ls-tree", "-r", "-z", tree).decode("utf8", "surrogateescape").split("\0"):
+        about, _, path = row.partition("\t")
+        if about.split(" ")[0] not in ("100644", "100755") or not any((path + "/").startswith(item + "/") for item in wanted):
+            continue
+        if leads_out(path):  # git itself makes no such tree, but a tree can come from anywhere
+            raise Refused("the project has a file with the name %s, and it could land outside of its folder" % name_of(path))
+        files.append((path, about.split(" ")[0], snapshot.git("cat-file", "blob", about.split(" ")[2])))
+    return files
+
+
+def build_layer(name, revision):
+    """The packages of one project and that commit's clean tree, as a disk image here. Runs in a clone of the project."""
+    sys.path.insert(0, str(HERE))
+    import layer
+    top = worktree()
+    project = configuration(top)
+    if project["environment"] != name or not project["layer"]:
+        raise Refused("this repository's environment is %s, and only a project with a layer has packages to build" % project["environment"])
+    with tempfile.TemporaryDirectory(prefix="pc-run-") as temp:
+        snapshot, commit = layer_snapshot(top, temp, project, revision)
+        tree = snapshot.tree
+        say("not in the layer: " + (some(sorted(snapshot.left_out), True) or "nothing held back") + way_to_free(snapshot, name))
+        inputs = {path: snapshot.input_id(path) for path in project["layer"]["inputs"]}
+        if not all(inputs.values()):
+            absent = [path for path, item in inputs.items() if not item]
+            held = [entry for entry in sorted(snapshot.left_out) if entry.startswith(tuple(path + " (" for path in map(name_of, absent)))]
+            raise Refused("%s has no %s%s" % (revision or "main", ", ".join(absent), "; it stays here: " + ", ".join(held) if held else
+                                              ". Your last commit has it: pc-run --layer %s --from HEAD" % name
+                                              if not revision and all(snapshot.item(path, snapshot.commit("HEAD")) for path in absent) else
+                                              ". Commit it, or correct \"inputs\" of %s in %s" % (name, CONFIG / "environments.json")))
+        read = [*inputs, *project["layer"]["reads"]]  # what the recipe also reads, without making the packages old
+        files = given_files(snapshot, tree, read)
+        say("beside the packages the layer holds all %d files of %s, and they go to the PC with it" % (
+            len(files_of(snapshot, tree)), commit[:9] if revision == commit else "%s %s" % (revision or "main", commit[:9])))
+        try:
+            image, known = layer.build(name, project["layer"]["recipe"] or name, Path(config()["layer_folder"]).expanduser() / name, tree, commit, snapshot.pack([]), inputs, files,
+                                       config()["home"])
+        except layer.Failed as error:
+            raise NotUsed("the layer was not built: %s" % error) from error
+    known.update(rules=layer_rules(project), repository=repository(top))
+    say("%s: %d MB from %s" % (known["name"], known["size"] // 1024**2, commit[:9]))
+    return image, known
+
+
+def make_layer(name, revision):
+    """Build a project's layer and put it on the PC. The guest learns of it with the next --refresh."""
+    if problem := miss_builder():
+        raise NotUsed("%s: %s" % problem, lasting=True)
+    image, known = build_layer(name, revision)
+    options = shared_connection()
+    upload = "%s-%d" % (name, os.getpid())
+    try:
+        copy(options, image, "upload-%s.vhd" % upload)
+    except BaseException:  # up to 4 GB may lie there; with no sum to match, the PC throws it away
+        with contextlib.suppress(Exception):
+            host(options, "layer", upload=upload, layers=[known["name"]], timeout=30)
+        raise
+    answer = host(options, "layer", upload=upload, layers=[known["name"]], digest=known["sha256"], timeout=300)
+    if answer["status"] != "ok":
+        raise NotUsed("the PC did not take the layer: %s" % (open_to_others(answer) if answer["status"] == "open" else answer))
+    LAYERS.mkdir(exist_ok=True)
+    (LAYERS / (name + ".json.new")).write_text(json.dumps(known) + "\n")
+    os.replace(LAYERS / (name + ".json.new"), LAYERS / (name + ".json"))
+    say("the packages of %s are on the PC; pc-run --refresh makes the guest use them" % name)
+
+
+def setup():
+    options = shared_connection()
+    lead(options, "folder")
+    copy(options, HERE / "relay.cs", "relay.cs")
+    return lead(options, "setup")  # with the guest running, the new relay comes at its next start: no job is cut
+
+
+def lead(options, mode):
+    """One step of setting up; anything but success is an error for the script that called it."""
+    answer = host(options, mode)
+    print(json.dumps(answer))
+    if answer["status"] not in ("ok", "created", "exists"):
+        raise NotUsed("%s did not work: %s" % (mode, {
+            "open": open_to_others(answer),
+            "foreign": "the folder %s holds other files, or a virtual machine %s is there that pc-run did not make; choose another "
+                       "\"folder\" or \"vm\" in config.json" % (config()["folder"], config()["vm"])}.get(answer["status"], answer["status"])))
+
+
+# --- the first missing step of the installation ---------------------------------------------------------
+
+DIRECT = [*SSH, "-o", "ControlPath=none"]  # to look at the connection itself, not at one that is open already
+# PowerShell answers this with a line of ours, cmd.exe and other shells with an error.
+WHICH_SHELL = "Write-Output ('PC-RUN ' + $PSVersionTable.PSEdition + ' ' + $PSVersionTable.PSVersion.Major)"
+
+
+def answer_of(*argv, seconds=20):
+    """(exit code, output, errors) of a program here; 127 when it is not there, 255 when it takes too long."""
+    try:
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=seconds, env={**os.environ, "LC_ALL": "C"})
+        return done.returncode, *(text.decode("utf8", "replace") for text in (done.stdout, done.stderr))
+    except FileNotFoundError:
+        return 127, "", "%s is not installed" % argv[0]
+    except subprocess.TimeoutExpired:
+        return 255, "", "timed out"
+
+
+def miss_programs():
+    absent = [name for name in ("git", "ssh", "scp") if not shutil.which(name)]
+    version = re.search(r"(\d+)\.(\d+)", answer_of("git", "--version")[1])
+    if version and (int(version[1]), int(version[2])) < (2, 31):
+        absent.append("git 2.31 or later (this is %s)" % version[0])
+    try:
+        ctypes.CDLL("libarchive.so.13")
+    except OSError:
+        absent.append("libarchive.so.13")
+    if absent:
+        return ("not here: " + ", ".join(absent), "sudo apt-get install git openssh-client libarchive13t64   (Ubuntu 24.04; elsewhere the last one is libarchive13)")
+
+
+def miss_config():
+    try:
+        config()
+    except Refused as reason:
+        return str(reason), "edit %s" % (CONFIG / "config.json")
+
+
+def miss_ssh():
+    """Why the PC cannot be reached without a question, from what ssh itself says."""
+    alias = config()["ssh"]
+    code, _, errors = answer_of("ssh", "-T", *DIRECT, alias, "exit")
+    if code != 255:  # whatever the shell there thinks of the command
+        return None
+    by_hand = "ssh %s   once by hand: compare the key it shows with the PC's own, then say yes" % alias
+    for words, problem, remedy in (
+            ("Could not resolve hostname", "ssh knows no computer called %s" % alias,
+             "put it into ~/.ssh/config:   Host %s   HostName <address of the PC>   User <your account there>   (three lines), or correct \"ssh\" in %s" % (
+                 alias, CONFIG / "config.json")),
+            ("IDENTIFICATION HAS CHANGED", "the PC shows another host key than before",
+             "find out why first: Windows or its ssh server set up anew, or somebody between you and the PC. Only then   ssh-keygen -R <address>   and   " + by_hand),
+            ("Host key verification failed", "the host key of the PC is not known here", by_hand),
+            ("host key is known", "the host key of the PC is not known here", by_hand),
+            ("Permission denied", "the PC does not take your key, and pc-run cannot type a password",
+             "add your public key on the PC: for an administrator to C:\\ProgramData\\ssh\\administrators_authorized_keys, for others to .ssh\\authorized_keys in their "
+             "folder. A key with a passphrase has to be in ssh-agent"),
+            ("Connection refused", "the PC is there, but no ssh server answers",
+             "on the PC, in PowerShell as administrator: Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0; Set-Service sshd -StartupType Automatic; Start-Service sshd"),
+            ("", "the PC is off, asleep or not reachable (%s)" % (errors.strip().splitlines() or ["no answer"])[-1][:200],
+             "wake it; if it is on, look at its address in ~/.ssh/config and at its firewall. This has to work without a question: ssh -o BatchMode=yes %s exit" % alias)):
+        if words in errors:
+            return problem, remedy
+
+
+def miss_shell():
+    said = re.search(r"^PC-RUN (\w+) (\d+)", answer_of("ssh", "-T", *DIRECT, config()["ssh"], WHICH_SHELL)[1], re.M)
+    if said and said[1] == "Desktop":
+        return None
+    return ("ssh starts %s there, and pc-run needs Windows PowerShell 5.1" % ("PowerShell " + said[2] if said else "cmd.exe or another shell"),
+            "on the PC, in PowerShell as administrator, in one line: New-ItemProperty -Force -PropertyType String -Path HKLM:\\SOFTWARE\\OpenSSH "
+            "-Name DefaultShell -Value C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")
+
+
+def miss_guest():
+    try:
+        answer = host(DIRECT, "check", digest=hashlib.sha256((HERE / "relay.cs").read_bytes()).hexdigest())
+    except NotUsed as reason:
+        return str(reason), "log in with   ssh %s   : a PowerShell profile of that account must not read input or ask anything" % config()["ssh"]
+    if answer["status"] != "ok":
+        return "the PC could not look (%s %s)" % (answer.get("detail"), answer.get("line")), "log in with   ssh %s   and try   Get-VM" % config()["ssh"]
+    image, folder = config()["image"], config()["folder"]
+    return {
+        "hyperv": ("the PC has no Hyper-V, or not its PowerShell commands",
+                   "on the PC, in PowerShell as administrator: Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V -All   and restart. Windows Home has no Hyper-V"),
+        "service": ("Hyper-V is there, but its service vmms does not run", "on the PC, in PowerShell as administrator: Start-Service vmms   (after a new installation: restart)"),
+        "rights": ("the account of the ssh alias may not manage Hyper-V",
+                   "on the PC, in PowerShell as administrator, in one line: Add-LocalGroupMember -SID S-1-5-32-578 -Member <account>   (the group Hyper-V Administrators), then log in anew"),
+        "link": ("a folder on the way to %s is a link" % folder, "take another \"folder\" in %s" % (CONFIG / "config.json")),
+        "open": (open_to_others(answer), "edit %s, then pc-run --setup" % (CONFIG / "config.json")),
+        "foreign": ("the folder %s holds other files, or a virtual machine %s is there that pc-run did not make" % (folder, config()["vm"]),
+                    "choose another \"folder\" or \"vm\" in %s" % (CONFIG / "config.json")),
+        "setup": ("the virtual machine is not made yet", "pc-run --setup"),
+        "relay": ("the relay on the PC is of another version of pc-run", "pc-run --setup"),
+        "image": ("the base image %s is not on the PC" % image,
+                  "copy the folder image/ of the pc-run repository to the PC and run build-image.ps1 there; image/README.md has the two lines"),
+        "": None}.get(answer["missing"], ("the PC says: %s" % answer["missing"], "pc-run --setup"))
+
+
+def miss_approval():
+    try:
+        if not any(item.get("repositories") for item in environments().values()):
+            return "no repository is approved yet", "pc-run --connect   in your project: it shows what would go, and asks"
+    except Refused as reason:
+        return str(reason), "edit %s" % (CONFIG / "environments.json")
+
+
+def miss_builder():
+    """What the building of layers needs here; a project without packages needs none of it."""
+    code, _, errors = answer_of("docker", "version", "--format", "{{.Server.Version}}")
+    if code == 127:
+        return "Docker is not here; the packages of a project are put together in a container", "install Docker Engine: https://docs.docker.com/engine/install/"
+    if "permission denied" in errors:
+        return ("this account may not use Docker", "sudo usermod -aG docker $USER   and log in anew. Who may use Docker can become root on this machine")
+    if code:
+        return "Docker does not run", "sudo systemctl start docker"
+    code, text, errors = answer_of("mksquashfs", "-version")
+    version = re.search(r"version (\d+)\.(\d+)", text + errors)
+    if code == 127 or not shutil.which("unsquashfs") or version and (int(version[1]), int(version[2])) < (4, 5):
+        return "mksquashfs 4.5 or later is not here", "sudo apt-get install squashfs-tools"
+
+
+def layer_tools():
+    sys.path.insert(0, str(HERE))
+    import layer
+    return layer
+
+
+def miss_layers():
+    wanted = [name for name, item in environments().items() if item.get("layer") and item.get("repositories")]
+    if not wanted:
+        return None
+    if problem := miss_builder():
+        return problem
+    layer = layer_tools()
+    for name in wanted:
+        try:
+            layer.recipe_files(environments()[name]["layer"]["recipe"] or name)
+        except layer.Failed as error:
+            return str(error), "write it: %s has examples" % GUIDE
+        if not built_layer(name):
+            return "the packages of %s are not on the PC yet" % name, "pc-run --layer %s   in that project" % name
+
+
+def miss_refresh():
+    try:
+        facts = seed_facts()
+    except NotUsed:
+        return "the boot CD of the guest is not made yet", "pc-run --refresh"
+    known = environments()
+    if name := base_environment(known):
+        try:
+            if facts.get("image") != pinned(known[name]):  # as each job of it asks
+                return "the base image is a new one with other packages, and the boot CD belongs to the one before", "pc-run --refresh   in a clone of the repository of %s" % name
+        except NotUsed as reason:
+            return str(reason), "correct \"pin\" of %s in %s, or bring the file back" % (name, CONFIG / "environments.json")
+    settings = guest_settings(known, "")
+    settings["ids"] = environment_ids(settings, facts.get("image"))
+    if facts.get("settings") != settings_digest(settings):
+        return "the configuration, a layer or pc-run itself changed after the last --refresh, and the guest does not know it", "pc-run --refresh"
+
+
+def check():
+    """The first step that is missing for a job, with the command that mends it. Starts no guest and changes nothing."""
+    tell("This only looks: it logs in to the PC, but starts and changes nothing there.")
+    for title, step in (
+            ("programs on this machine", miss_programs), ("config.json", miss_config), ("ssh to the PC without a question", miss_ssh),
+            ("Windows PowerShell as the shell of ssh", miss_shell), ("Hyper-V, the virtual machine and its image", miss_guest),
+            ("an approved repository", miss_approval), ("packages of the projects", miss_layers), ("the boot CD of the guest", miss_refresh)):
+        if problem := step():
+            tell("MISSING  " + title)
+            tell("  " + problem[0])
+            tell("  mend it: " + problem[1])
+            tell("Then again: pc-run --check")
+            return 1
+        tell("ok       " + title)
+    tell("Nothing is missing. A first job, in an approved project: pc-run -- git log -1")
+    if not any(item.get("layer") and item.get("repositories") for item in environments().values()) and (problem := miss_builder()):
+        tell("Only for a project with packages: %s. %s" % problem)
+    return 0
+
+
+# --- connecting a project: what of it would go ----------------------------------------------------------
+
+BIG = 1024**2
+# What a person should see before a repository may go. The search for keys finds no customer in a table.
+NOTABLE = [(kind, re.compile(r".+\.(?:%s)(?:\.(?:gz|bz2|xz|zst))?" % endings, re.I | re.S)) for kind, endings in (
+    ("a table", "csv|tsv|xlsx?|xlsm|xlsb|ods|parquet|feather|avro"), ("a database", "db|db3|sqlite3?|mdb|accdb|rdb|realm|duckdb"),
+    ("a dump or a backup", "dump|dmp|bak|backup|pgdump|bson|ldif"), ("mail or a recording", "eml|mbox|msg|pst|har|pcap(?:ng)?|cast"),
+    ("an archive, which is not opened", "zip|tar|tgz|tbz2|txz|7z|rar|gz|bz2|xz|zst"))]
+DUMP = re.compile(r".*(?:dump|backup|export|snapshot).*\.(?:sql|jsonl?|ndjson|xml|txt|ya?ml)(?:\.(?:gz|bz2|xz|zst))?|.+\.sql\.(?:gz|bz2|xz|zst)", re.I | re.S)
+
+
+def notable(path, size):
+    """Why a person should look at a file that goes, or nothing: by its name and size only."""
+    name = path.rsplit("/", 1)[-1]
+    kind = "a dump or a backup" if DUMP.fullmatch(name) or name.lower().endswith(".sql") and size > BIG // 10 else next(
+        (kind for kind, pattern in NOTABLE if pattern.fullmatch(name)), "")
+    return kind or ("big" if size >= BIG else "")
+
+
+def amount(size):
+    return "%.1f MB" % (size / 1024**2) if size >= 100 * 1024 else "%.1f KB" % (size / 1024)
+
+
+def is_link_or_folder(mode):
+    return mode in ("040000", "120000", "160000")
+
+
+def tell_list(rows, every, most=12):
+    rows = list(rows)
+    for row in rows if every else rows[:most]:
+        tell("  " + row)
+    if len(rows) > most and not every:
+        tell("  and %d more (--verbose names all)" % (len(rows) - most))
+
+
+def look(options):
+    """What would go to the PC, for a repository that is approved or not. Sends nothing, starts nothing there, and writes
+    nothing but a folder in the place for temporary files that is gone at the end."""
+    top = worktree()
+    known = environments() if (CONFIG / "environments.json").exists() else {}
+    mine = repository(top)
+    if approvals(known, mine):
+        project = configuration(top)
+        tell("%s is approved: environment %s" % (mine, project["environment"]))
+    else:
+        project = {"environment": "", "send": [], "keep": [], "strict": True, "layer": None}
+        tell("%s is not approved: nothing of it goes to the PC before an environment names it" % (mine or "This repository"))
+        if not mine:
+            tell("It cannot be approved yet: " + without_name(top))
+    tell("This only looks: nothing is sent, nothing starts on the PC.")
+    with tempfile.TemporaryDirectory(prefix="pc-run-") as temp:
+        snapshot = snapshot_of(top, temp, project, notes=False)
+        going = tell_snapshot(snapshot, options.verbose)
+        if not project["environment"] or project["layer"]:
+            folder = Path(temp) / "layer"
+            folder.mkdir()
+            tell_layer(top, folder, project, snapshot.verdicts, going, options)
+        elif known[project["environment"]].get("base"):
+            tell()
+            folder = Path(temp) / "cd"
+            folder.mkdir()
+            try:
+                main, commit = base_snapshot(top, folder, known[project["environment"]], snapshot.verdicts or Verdicts(False))
+                tell("BOOT CD: this environment is the one with a base, so all %d files of main %s go too, with each new guest." % (
+                    len(files_of(main, main.tree)), commit[:9]))
+                tell_beside(main, going, options.verbose)
+            except Refused as reason:
+                tell("BOOT CD: this environment is the one with a base, so all files of main go too, with each new guest. Which they are is not clear here: %s" % reason)
+            if guest_is_behind(project["environment"], known):
+                tell("The CD of now is older than the entry or pc-run, so files that stay here now can lie on it. A new one: pc-run --refresh; the old one goes "
+                     "when the guest starts after that.")
+    if not project["environment"]:
+        tell()
+        tell("To let it go: pc-run --connect   shows this again, and asks.")
+
+
+def tell_snapshot(snapshot, every):
+    """The lists of what goes with a job and what stays. Returns the names that go, each with the size of its largest version."""
+    now, *before = (files_of(snapshot, tree) for tree in (snapshot.tree, snapshot.head, snapshot.base))
+    older = {name: item for files in before for name, item in files.items() if name not in now}
+    going = {**older, **now}
+    versions = {item for files in (now, *before) for item in files.values()}
+    sizes = snapshot.sizes(versions)
+    # A table that was emptied since the last commit still goes as it was.
+    largest = {name: max(sizes.get(files[name], 0) for files in (now, *before) if name in files) for name in going}
+    size = largest.get
+    tell()
+    tell("GOES with each job: %d files, %s with the versions of your last commit and of the place where your branch left main"
+         % (len(going), amount(sum(sizes.values()))))
+    if every:
+        tell_list(["%s (%s)" % (name_of(name), amount(size(name))) for name in sorted(going)], True)
+    else:
+        folders = {}
+        for name in going:
+            folders.setdefault(name.partition("/")[0] + "/" if "/" in name else "in the top folder", []).append(name)
+        tell_list(["%5d  %-9s  %s" % (len(names), amount(sum(map(size, names))), folder if folder == "in the top folder" else name_of(folder))
+                   for folder, names in sorted(folders.items(), key=lambda pair: -len(pair[1]))], False)
+    tracked = set(snapshot.git("ls-files", "-z").decode("utf8", "surrogateescape").split("\0"))
+    for title, names in (
+            ("Not in your folder any more, but in one of those two commits, so they go", older),
+            ("New files that git does not know; they go because their names are those of source code", set(now) - tracked),
+            ('Their names look secret, but "send" of the environment frees them', [name for name in going if is_secret(name, snapshot.strict)])):
+        if names:
+            tell(title + ":")
+            tell_list(map(name_of, sorted(names)), every)
+    tell()
+    if not tell_notable("LOOK AT THESE before you let them go:", largest, every):
+        tell("No big file, table, database or dump is among them.")
+    tell("A password in a sentence, or a customer's name in a note, is found by nobody but you.")
+    tell()
+    tell("STAYS here: %d files" % (len(snapshot.left_out) + len(snapshot.unknown)))
+    tell_list(sorted(snapshot.left_out), every, 20)
+    if way_to_free(snapshot, ""):
+        tell('  One that is committed and harmless can go: read it, then write its exact path into "send" of the entry, by hand.')
+    if snapshot.unknown:
+        tell("  and until git knows them (git add -N <file>), new files that are no source by their names:")
+        tell_list(map(name_of, sorted(snapshot.unknown)), every)
+    tell("What git ignores stays too and is not listed. Of a submodule only the id of its commit goes.")
+    return largest
+
+
+def files_of(snapshot, tree):
+    """Name and object of every file of a tree."""
+    return {name: item for name, mode, item in snapshot.listing(tree) if mode not in ("040000", "160000")}
+
+
+def tell_notable(title, sizes, every):
+    """Those of the files that a person should look at, the largest first. sizes: name and bytes. Returns whether there are any."""
+    rows = ["%s (%s, %s)" % (name_of(name), kind, amount(size)) for name, size in sorted(sizes.items(), key=lambda pair: -pair[1]) if (kind := notable(name, size))]
+    if rows:
+        tell(title)
+        tell_list(rows, every, 20)
+    return bool(rows)
+
+
+def tell_beside(snapshot, going, every):
+    """What a layer or the boot CD takes from main and no list above had. going: the names listed there, with sizes. Returns all names."""
+    files = files_of(snapshot, snapshot.tree)
+    sizes = snapshot.sizes(set(files.values()))
+    if more := sorted(files.keys() - going.keys()):
+        tell("Among them, and not in the list above:")
+        tell_list(map(name_of, more), every)
+    # Also one that is listed above and is only here so large that it counts.
+    tell_notable("LOOK AT THESE too, they go only this way:", {name: sizes.get(item, 0) for name, item in files.items()
+                                                              if name not in going or not notable(name, going[name])}, every)
+    return set(files)
+
+
+def tell_layer(top, temp, project, verdicts, going, options, called=""):
+    """What a layer holds beside the packages: all of main, which can have files that no job of this branch sends. Returns their names.
+    called: what the commit in options goes by, when that is an id."""
+    name = project["environment"]
+    tell()
+    try:
+        snapshot, commit = layer_snapshot(top, temp, project, options.revision, verdicts or Verdicts(False))
+    except Refused as reason:
+        tell("LAYER: a project with packages also has one, with all files of one commit. Which one is not clear here: %s" % reason)
+        return set()
+    files = files_of(snapshot, snapshot.tree)
+    tell("LAYER: %s all %d files of %s %s. They go once, when it is made, and stay on the PC until the next one takes its place."
+         % ("beside the packages it holds" if name else "a project with packages also has one. Beside them it holds", len(files), called or options.revision or "main", commit[:9]))
+    if going is None:
+        tell("pc-run --look names them.")
+        sizes = snapshot.sizes(set(files.values()))
+        tell_notable("LOOK AT THESE before you let them go:", {name: sizes.get(item, 0) for name, item in files.items()}, options.verbose)
+    else:
+        tell_beside(snapshot, going, options.verbose)
+    if snapshot.left_out:
+        tell("Of that commit these would stay here:")
+        tell_list(sorted(snapshot.left_out), options.verbose)
+    if name:
+        built = built_layer(name)
+        tell("Made already: %s, %s, from commit %s" % (built["name"], amount(built["size"]), built["commit"][:9]) if built else
+             "Not made yet: pc-run --layer %s" % name)
+        folder = Path(temp) / "built"
+        folder.mkdir()
+        if built and (different := other_rules(snapshot, folder, project, built, snapshot.verdicts)):
+            tell("ATTENTION: " + different)
+    return set(files)
+
+
+def built_layer(name):
+    """What --layer wrote down of the layer that it put on the PC, or nothing. A layer of a repository that the entry does not name
+    any more is none of this environment: it holds the files of another project."""
+    try:
+        built = json.loads((LAYERS / (name + ".json")).read_text())
+    except FileNotFoundError:
+        return None
+    return None if other_repository(name, built) else built
+
+
+def other_repository(name, built):
+    """The repository of the layer, when it is not one of the entry. Layers from before that was noted name none."""
+    known = map(str.lower, environments().get(name, {}).get("repositories", []))
+    return built["repository"] if built.get("repository") and built["repository"].lower() not in known else ""
+
+
+# --- connecting a project: the entry, only after a yes ---------------------------------------------------
+
+LOCKS = {"package-lock.json": "npm", "pnpm-lock.yaml": "pnpm", "uv.lock": "uv"}
+NO_RECIPE = {"yarn.lock", "bun.lock", "bun.lockb", "npm-shrinkwrap.json", "poetry.lock", "Pipfile.lock", "pdm.lock", "Cargo.lock", "go.sum", "Gemfile.lock",
+             "composer.lock"}
+SYSTEM_PATH = "/opt/node/bin:/usr/local/bin:/usr/bin:/bin"
+
+
+def at_a_terminal():
+    """Whether a person can read the question and type the answer. A pipe that says yes is nobody."""
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def ask(question):
+    """One line typed at the terminal after the question. What was typed or pasted before it does not count as an answer."""
+    print(question, end=" ", flush=True)
+    termios.tcflush(sys.stdin, termios.TCIFLUSH)
+    line = sys.stdin.readline()
+    if not line:
+        raise Refused("no answer; nothing more was done")
+    return line.strip()
+
+
+def environments_file():
+    """The bytes of environments.json now, or none."""
+    try:
+        return (CONFIG / "environments.json").read_bytes()
+    except FileNotFoundError:
+        return b""
+
+
+def parsed(data):
+    try:
+        return json.loads(data)
+    except (ValueError, RecursionError) as error:
+        raise Refused("environments.json is not valid JSON: %s" % error) from None
+
+
+def change_environments(change, seen):
+    """Changes environments.json in one step and keeps the old one beside it. seen: the content that the question was about;
+    when it is another one by now, nothing is written. Returns the backup."""
+    file = Path(os.path.realpath(CONFIG / "environments.json"))  # through a link, as one keeps such files in a repository
+    file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder = os.open(file.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX)
+        if environments_file() != seen:
+            raise Refused("environments.json changed since the question was asked; nothing was written. Run it again")
+        data = json.loads(seen) if seen else {}
+        change(data)
+        environments(json.loads(json.dumps(data)))  # what would be refused later is not written
+        backup, mode = None, stat.S_IMODE(file.stat().st_mode) if seen else 0o600
+        parts = [(".new-%d" % os.getpid(), (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode())]
+        if seen:
+            stamp = time.strftime(".%Y%m%d-%H%M%S")
+            number = next(number for number in range(1000) if not os.path.lexists("%s%s-%d.bak" % (file, stamp, number)))
+            backup = "%s-%d.bak" % (stamp, number)
+            parts.insert(0, (backup, seen))
+        for ending, content in parts:
+            with os.fdopen(os.open(str(file) + ending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), "wb") as out:
+                out.write(content)
+                out.flush()
+                os.fsync(out.fileno())
+        os.replace(str(file) + parts[-1][0], file)
+        os.fsync(folder)
+        return backup and Path(str(file) + backup)
+    finally:
+        os.close(folder)
+
+
+def package_choices(snapshot):
+    """What a layer could be made from, by the lock files that go: [(what, layer, folder)], and remarks. Which one counts, a person says."""
+    files = {name for name, mode, _ in snapshot.listing(snapshot.tree) if not is_link_or_folder(mode)}
+    split = lambda name: (name.rpartition("/")[0], name.rpartition("/")[2])
+    below = lambda name, folder: not folder or name.startswith(folder + "/")
+    locks = {name: LOCKS[split(name)[1]] for name in files if split(name)[1] in LOCKS}
+    found, remarks, hashed = [], [], {}
+    for name in sorted(name for name in files if split(name)[1] in NO_RECIPE):
+        remarks.append("%s: no recipe for it comes with pc-run; %s says how to write one" % (name_of(name), GUIDE))
+    for name in sorted(files):
+        if re.search(r"requirements[^/]*(/[^/]*)?\.txt$", name):
+            if b"--hash=sha256:" in snapshot.git("cat-file", "blob", snapshot.tree + ":" + name):
+                # A folder requirements/ belongs to the project beside it.
+                hashed.setdefault(re.sub(r"(^|/)requirements[^/]*$", "", split(name)[0]), []).append(name)
+            else:
+                remarks.append("%s has no hashes, so no layer can be made from it; uv pip compile --generate-hashes writes such a file" % name_of(name))
+    for lock, recipe in sorted(locks.items(), key=lambda pair: (pair[0].count("/"), pair[0])):
+        folder = split(lock)[0]
+        wanted = {"uv": {"pyproject.toml"}}.get(recipe, {"package.json"})
+        # Not those of a project inside with a lock file of its own.
+        inner = [split(other)[0] for other in locks if split(other)[0] != folder and below(split(other)[0], folder)]
+        reads = [name for name in files if split(name)[1] in wanted and below(name, folder) and not any(below(name, other) for other in inner)]
+        prefix, inputs = folder and folder + "/", [lock]
+        if recipe == "pnpm":
+            reads += [name for name in (prefix + "pnpm-workspace.yaml",) if name in files]
+            inputs += [prefix + "patches"] if any(name.startswith(prefix + "patches/") for name in files) else []
+            if prefix + ".pnpmfile.cjs" in files:
+                remarks.append("%s is a program of the project and does not run when its packages are put together, unless you add it to \"inputs\" of the entry by hand" % name_of(prefix + ".pnpmfile.cjs"))
+        found.append((recipe, folder, inputs, sorted(reads, key=lambda name: (name.count("/"), name))))
+    for folder, names in hashed.items():
+        found += [("pip", folder, [name], []) for name in names] + ([("pip", folder, names, [])] if len(names) > 1 else [])
+    choices = []
+    for recipe, folder, inputs, reads in found:
+        # These names come from the repository and would stand in the configuration, one of them in PATH.
+        if not all(map(re.compile(r"[A-Za-z0-9_.@+/ -]+").fullmatch, inputs + reads)) or not paths(inputs + reads):
+            remarks.append("%s: a file that its recipe needs has a name with unusual signs, so the entry has to be written by hand" % name_of(inputs[0]))
+            continue
+        choices.append(("packages by %s from %s" % (recipe, " and ".join(map(name_of, inputs))),
+                        {"recipe": recipe, "inputs": inputs, **({"reads": reads} if reads else {}), **({"mounts": RECIPES[recipe]} if RECIPES[recipe] else {})}, folder))
+    return choices, remarks
+
+
+def entry_for(mine, keep, layer, folder, files):
+    """The entry of a new environment. Nothing in it frees a file: "send" and "trust_main" are for a person to write."""
+    try:
+        home = config()["home"]
+    except Refused:
+        home = CONFIG_KEYS["home"][0]
+    place = "/".join(filter(None, (home, "project", folder)))
+    env = {"PATH": SYSTEM_PATH, "CI": "true"}
+    if layer and layer["recipe"] in ("pip", "uv"):
+        inside = "/".join(filter(None, (folder, "src"))) + "/"
+        env["PATH"] = "/opt/env/venv/bin:" + SYSTEM_PATH
+        env["PYTHONPATH"] = place + "/src" if any(name.startswith(inside) and name.endswith(".py") for name in files) else place
+    elif layer:
+        env["PATH"] = "%s/node_modules/.bin:%s%s" % (place, "/opt/env/bin:" if layer["recipe"] == "pnpm" else "", SYSTEM_PATH)
+        if layer["recipe"] == "pnpm":
+            env["npm_config_manage_package_manager_versions"] = "false"
+    if not layer or "PYTHONPATH" in env:
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return {"repositories": [mine], "keep": keep, **({"layer": layer} if layer else {}), "env": env}
+
+
+def new_name(mine, wanted, known):
+    """A name for the environment that nothing has yet: under one that a layer still has, this project would get the files of another."""
+    taken = lambda name: name in known or os.path.lexists(LAYERS / (name + ".json"))
+    if wanted:
+        if not ENVIRONMENT.fullmatch(wanted):
+            raise Refused("an environment's name starts with a small letter and has at most 31 small letters, digits and dashes")
+        if taken(wanted):
+            raise Refused("%s is there already, and --connect only makes new ones. %s" % (wanted, "Without a name it offers what is there" if wanted in known else
+                                                                                        "It is a layer of an earlier project: pc-run --forget %s" % wanted))
+        return wanted
+    base = re.sub("[^a-z0-9]+", "-", mine.rsplit("/", 1)[-1].lower())
+    base = re.sub("^[^a-z]+", "", base)[:25].strip("-") or "project"
+    return next(name for name in (base, *("%s-%d" % (base, number) for number in range(2, 10000))) if not taken(name))
+
+
+def tell_own_file(top, name):
+    """What the repository's own .pc-run.json wants. It is shown, and --connect does not follow it; the jobs do, in the sandbox."""
+    try:
+        data = own_file(top)
+    except Refused as reason:
+        tell("Its %s; every job is refused until that is mended." % reason)
+        return
+    data = data if isinstance(data, dict) else {}
+    if data.get("prepare"):
+        tell("Its .pc-run.json has a command that runs before each job, on the PC: " + quoted(str(data["prepare"])))
+    if data.get("env") and isinstance(data["env"], dict):
+        tell("Its .pc-run.json sets variables for each job: " + quoted(", ".join(map(str, data["env"]))))
+    if data.get("prepare") or data.get("env"):
+        tell("Each branch can have another .pc-run.json, and its jobs follow that one, in the sandbox on the PC.")
+    if data.get("environment") not in (None, name):
+        tell("Its .pc-run.json asks for the environment %s. With another name here every job is refused, until you change that line or connect it as that: "
+             "pc-run --connect NAME" % quoted(str(data["environment"]), 60))
+
+
+def tell_entry(name, entry):
+    for line in json.dumps({name: entry}, indent=2, ensure_ascii=False).splitlines():
+        tell("  " + line)
+
+
+def tell_recipe(recipe):
+    path = next(path for path in layer_tools().recipe_files(recipe) if path.name == recipe + ".sh")
+    tell("Its recipe is %s. It runs here in a container that gets only the files named in the entry:" % path)
+    for line in path.read_text(errors="replace").splitlines():
+        tell("  | " + line)
+    tell("That container reaches the internet, your local network, and what this machine itself offers on the network. Install scripts are turned off, but code of the packages "
+         "may still run in it. Rules for the firewall: %s" % GUIDE)
+
+
+def connect_project(options):
+    """Shows what connecting this repository means and writes the entry after a yes. Nothing here is decided by a file of
+    the repository or by a default: not that it may go, not the packages, not that it joins an entry of others."""
+    top, seen = worktree(), environments_file()
+    mine, known = repository(top), environments(parsed(seen)) if seen else {}
+    if not mine:
+        raise Refused("this repository cannot be connected yet: " + without_name(top))
+    if approvals(known, mine):
+        project = configuration(top)
+        tell("%s is connected already: environment %s. Nothing is changed. pc-run --look shows what goes." % (mine, project["environment"]))
+        return offer_layer(top, project, options)
+    name, typed, keep = new_name(mine, options.connect, known), at_a_terminal(), []
+    plain_project = lambda **more: {"environment": "", "send": [], "keep": keep, "strict": True, "layer": None, **more}
+    tell("%s is not connected. This shows what would go to the PC%s." % (mine, ", and asks before anything is written" if typed else "; nothing is written"))
+    with tempfile.TemporaryDirectory(prefix="pc-run-") as temp:
+        folders = (folder for number in itertools.count() if not (folder := Path(temp) / str(number)).mkdir())
+        snapshot = snapshot_of(top, next(folders), plain_project(), notes=False)
+        going = tell_snapshot(snapshot, options.verbose)
+        # Main can have a file that no job of this branch sends, and a layer would.
+        files = set(going) | tell_layer(top, next(folders), plain_project(), snapshot.verdicts, going, options)
+        tell()
+        while typed and (pattern := ask("Must one of these files stay here? A pattern, as customers/* or *.csv; Enter for no more:")):
+            held = sorted(name for name in files if fnmatch.fnmatchcase(name, pattern))
+            if not lines([pattern]) or not held:
+                tell("No file that goes fits that. The pattern is for the whole path, and capital letters count.")
+                continue
+            keep.append(pattern)
+            tell("Stays now:")
+            tell_list(map(name_of, held), options.verbose)
+        if keep:  # copies of these files stay too
+            snapshot = snapshot_of(top, next(folders), plain_project(), notes=False)
+            tell()
+            tell("With these patterns:")
+            going = tell_snapshot(snapshot, options.verbose)
+            tell_layer(top, next(folders), plain_project(), snapshot.verdicts, going, options)
+        choices, remarks = package_choices(snapshot)
+        for remark in remarks:
+            tell(remark)
+        choices = [(what, entry_for(mine, keep, layer, folder, going)) for what, layer, folder in [*choices, ("no packages, an entry of its own", None, "")]]
+        # What an entry keeps would hold for its other projects too, so with patterns there is no joining.
+        joined = [] if keep else [other for other, item in known.items() if not item.get("layer") and not item.get("base")]
+        tell()
+        if not typed:
+            tell("There is no terminal, so nobody is asked and nothing is written. What fits is for a person to say:")
+            for what, entry in choices[:6]:
+                tell("- %s, in %s:" % (what, CONFIG / "environments.json"))
+                tell_entry(name, entry)
+            for other in joined:
+                tell("- no packages, together with others: %s into \"repositories\" of %s" % (mine, other))
+            tell_own_file(top, name)
+            return 0
+        tell("What does it need on the PC?")
+        rows = [what for what, _ in choices] + ["no packages, together with %s in the entry %s" % (", ".join(known[other].get("repositories", [])[:5]) or "nobody yet", other)
+                                                for other in joined]
+        for number, row in enumerate(rows, 1):
+            tell("  %d  %s" % (number, row))
+        answer = ask("Its number; anything else ends this:")
+        if answer not in map(str, range(1, len(rows) + 1)):
+            tell("Nothing was written.")
+            return 0
+        tell()
+        if int(answer) > len(choices):
+            name = joined[int(answer) - len(choices) - 1]
+            entry = {**known[name], "repositories": [*known[name].get("repositories", []), mine]}
+            if entry.get("send") or entry.get("keep") or entry.get("trust_main"):
+                tell("That entry has rules of its own for what goes. With them:")
+                tell_snapshot(snapshot_of(top, next(folders), plain_project(send=entry.get("send", []), keep=entry.get("keep", []),
+                                                                             strict=not entry.get("trust_main", False)), notes=False), options.verbose)
+                tell()
+            tell("This entry in %s gets one more name, %s:" % (CONFIG / "environments.json", mine))
+        else:
+            entry = choices[int(answer) - 1][1]
+            tell("This would be new in %s:" % (CONFIG / "environments.json"))
+        tell_entry(name, entry)
+        if entry.get("layer"):
+            tell_recipe(entry["layer"]["recipe"] or name)
+    tell_own_file(top, name)
+    tell("A yes holds for every branch, worktree and clone of %s on this account, for files that come later, and for every program here that can start pc-run." % mine)
+    if ask("Type yes to write it; anything else leaves all as it is:") != "yes":
+        tell("Nothing was written.")
+        return 0
+    if name in known:
+        backup = change_environments(lambda data: data[name].setdefault("repositories", []).append(mine), seen)
+    else:
+        backup = change_environments(lambda data: data.update({name: entry}), seen)
+    tell("Written.%s" % (" The file from before: %s" % backup if backup else ""))
+    return offer_layer(top, configuration(top), options)
+
+
+def offer_layer(top, project, options):
+    """The second question: to build the packages and send them. Then the guest learns of the entry."""
+    name, layer = project["environment"], project["layer"]
+    if layer and not built_layer(name):
+        with tempfile.TemporaryDirectory(prefix="pc-run-") as temp:
+            snapshot = Snapshot(top, temp, project["send"], strict=True, keep=project["keep"], notes=False)
+            has = lambda revision: all(snapshot.item(path, snapshot.commit(revision)) for path in layer["inputs"])
+            try:
+                main = snapshot.main()
+            except Refused:
+                main = ""
+            revision = options.revision or ("" if main and has(main) else "HEAD")
+            later = "pc-run --layer %s%s, then pc-run --refresh" % (name, " --from " + revision if revision else "")
+            if not has(revision or main):
+                tell("Its packages come later: %s is not in a commit yet. After that: %s" % (", ".join(layer["inputs"]), later))
+                return 0
+            folder = Path(temp) / "layer"
+            folder.mkdir()
+            # Its id from here on: while the question stands, a git fetch or a commit can move the name to other files.
+            options.revision = main if not revision else snapshot.git("rev-parse", "--verify", revision + "^{commit}").decode().strip()
+            tell_layer(top, folder, project, None, None, options, revision or "main")
+        if problem := miss_builder():
+            tell("Its packages cannot be put together yet. %s: %s" % problem)
+            tell("After that: " + later)
+            return 0
+        if not at_a_terminal() or ask("Type yes to build the packages here now and to send them, with these files, to the PC:") != "yes":
+            tell("Not now. Later: " + later)
+            return 0
+        make_layer(name, options.revision)
+    if not at_a_terminal() and (problem := miss_refresh()):
+        tell("%s: %s" % problem)
+        return 0
+    if renew_guest():
+        tell("Ready. Now, in the project: pc-run -- <your test command>")
+    return 0
+
+
+def forget(name):
+    """Takes one project away again: its entry, its layer here and on the PC. Shows it first and needs a yes at a terminal."""
+    seen = environments_file()
+    known = environments(parsed(seen)) if seen else {}
+    if "/" in name:
+        return forget_repository(name, known, seen)
+    if not ENVIRONMENT.fullmatch(name):
+        raise Refused("--forget takes the name of an environment or a repository; environments: %s" % ", ".join(known))
+    built, folder = LAYERS / (name + ".json"), Path(config()["layer_folder"]).expanduser() / name
+    # In that folder only what a build leaves: it is a setting and may be a place with other things in it.
+    here = [path for path in (built, *(folder / part for part in (name + ".vhd", "inputs.tar", "build.log"))) if os.path.lexists(path)]
+    # A build that was killed while it packed leaves main in its folder.
+    own = folder / "own"
+    broken = own / "base.git"
+    if not folder.is_symlink() and not own.is_symlink() and broken.is_dir() and not broken.is_symlink():
+        here.append(broken)
+    options = shared_connection()
+    answer = host(options, "layers", forget=name)
+    if answer["status"] not in ("ok", "missing"):  # missing: --setup never ran there
+        raise NotUsed("the PC could not look for the layers: %s" % (open_to_others(answer) if answer["status"] == "open" else answer["status"]))
+    there = answer.get("layers", [])
+    if name not in known and not here and not there:
+        raise Refused("nothing is known of %s, here or on the PC; environments: %s" % (name, ", ".join(known) or "none"))
+    tell("This is what would go of %s:" % name)
+    if name in known:
+        tell("- the entry in %s, with which these may use the PC: %s" % (CONFIG / "environments.json", ", ".join(known[name].get("repositories", [])) or "none"))
+        if known[name].get("base"):
+            tell("  It is the one with a base: its main leaves the boot CD of the guest")
+    for path in here:
+        tell("- here: %s" % path)
+    for item in there:
+        tell("- on the PC: %s, with packages and all files of one commit of main" % item)
+    if name in known or there:
+        tell("Not deleted now, but on the PC until the guest starts the next time: its work disk (work.vhdx) with what jobs left, and the boot CD of now (seed-*.iso) with %s. "
+             "pc-run --remove deletes both at once, with the layers of all projects." % ("the entry and all of main" if known.get(name, {}).get("base") else "the entry"))
+    mine = [str(path) for path in (CONFIG / "layers").glob("*") if path.name.startswith((name + ".", name + "-"))]
+    if mine:
+        tell("Your own recipe stays: " + ", ".join(mine))
+    for mine in known.get(name, {}).get("repositories", []):
+        for other in approvals(known, mine):
+            if other != name:
+                tell("STILL APPROVED: %s may use the PC by the entry %s too, and that one stays. To end it: pc-run --forget %s   (from all entries) or pc-run --forget %s" % (
+                    mine, other, mine, other))
+    if not at_a_terminal():
+        tell("There is no terminal, so nobody is asked and nothing is removed.")
+        return 0
+    if ask("Type yes to remove this; anything else leaves all as it is:") != "yes":
+        tell("Nothing was removed.")
+        return 0
+    if name in known:
+        tell("The entry is gone. The file from before: %s" % change_environments(lambda data: data.pop(name), seen))
+    left = host(options, "forget", forget=name).get("left", ["unknown"]) if there else []
+    for path in here:
+        if path == broken:
+            shutil.rmtree(broken)
+            (own / "layer.json").unlink(missing_ok=True)
+            if not any(own.iterdir()):
+                own.rmdir()
+        else:
+            path.unlink()
+    if folder.is_dir() and not folder.is_symlink() and not any(folder.iterdir()):
+        folder.rmdir()
+    renew_guest()
+    if left:
+        tell("Still on the PC, because the guest that runs now uses it: %s. When it is off (after 4 idle minutes, or pc-run --off, which cuts all jobs): "
+             "pc-run --forget %s   again" % (", ".join(left), name))
+        return 1
+    tell("Done. The work disk and the boot CD from before go when the guest starts the next time.")
+    return 0
+
+
+def forget_repository(name, known, seen):
+    """Takes one repository out of the entries that it shares with others; they and their packages stay."""
+    found = approvals(known, name)
+    if not found:
+        raise Refused("no environment names %s" % name)
+    for entry in found:
+        rest = [other for other in known[entry]["repositories"] if other.lower() != name.lower()]
+        tell("%s leaves the entry %s, which then is for: %s" % (name, entry, ", ".join(rest) or "nobody"))
+        if not rest:
+            tell("  To take the whole entry away, with its packages: pc-run --forget %s" % entry)
+    if not at_a_terminal() or ask("Type yes to write that; anything else leaves all as it is:") != "yes":
+        tell("Nothing was changed.")
+        return 0
+
+    def change(data):
+        for entry in found:
+            data[entry]["repositories"] = [other for other in data[entry]["repositories"] if other.lower() != name.lower()]
+    tell("Written. The file from before: %s" % change_environments(change, seen))
+    return 0
+
+
+def renew_guest():
+    """--refresh, when something changed for the guest. Returns whether it knows all now."""
+    if not miss_refresh():
+        return True
+    if name := base_environment(environments()):
+        tell("The guest does not know it yet. In a clone of the repository of %s: pc-run --refresh" % name)
+        return False
+    refresh()
+    return True
+
+
+# --- does a command belong on the PC? A script that queues heavy work here can ask before it starts one --
+
+SHELLS = {"bash", "sh", "dash", "zsh"}
+TOOLS = {"vitest", "vitest.mjs", "tsc", "turbo", "electron-builder"}
+SCRIPTS = ("build", "typecheck", "test")
+FOLDER_OPTIONS = ("-C", "--dir", "--cwd", "--prefix")
+
+
+def simple_commands(words, folder):
+    """(words, folder) of each command, also of those inside bash -c '...' with its leading cd."""
+    for index, word in enumerate(words[:-1]):
+        if index and re.fullmatch("-[a-z]*c", word) and words[index - 1].rsplit("/", 1)[-1] in SHELLS:
+            lexer = shlex.shlex(words[index + 1].replace("\n", ";"), posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            part = []
+            for token in [*lexer, ";"]:
+                if not re.fullmatch("[;&|()]+", token):
+                    part.append(token)
+                elif part[:1] == ["cd"] and len(part) == 2:
+                    folder, part = os.path.join(folder, os.path.expanduser(part[1])), []
+                elif part:
+                    yield from simple_commands(part, folder)
+                    part = []
+            return
+    yield words, folder
+
+
+def is_heavy(words):
+    """Judged by the programs, never by folders that happen to be called like one."""
+    names = [word.rsplit("/", 1)[-1] for word in words]
+    if TOOLS & set(names) or any(("/" + word).endswith("/" + known) for word in words for known in config()["heavy"]):
+        return True
+    manager = next((index for index, name in enumerate(names) if name in ("pnpm", "npm", "yarn")), None)
+    return manager is not None and any(word.split(":")[0] in SCRIPTS for word in words[manager + 1:])
+
+
+def belongs_on_pc(words, folder):
+    """Whether this is heavy work of a worktree whose packages are on the PC."""
+    try:
+        ready = {base_environment(environments()), *seed_facts()["layers"]}
+    except NotUsed:
+        ready = {base_environment(environments())}
+    for command, place_of in simple_commands(words, folder):
+        if not is_heavy(command):
+            continue
+        # The folder the command names itself, then the one of a program with a full path, then where it starts.
+        # The first of them inside a repository decides.
+        places = [after for word, after in zip(command, command[1:]) if word in FOLDER_OPTIONS]
+        places += [word.partition("=")[2] for word in command if word.partition("=")[0] in FOLDER_OPTIONS and "=" in word]
+        places += [os.path.dirname(word) for word in command if word.startswith("/") and is_heavy([word])]
+        for path in [*places, "."]:
+            path = Path(os.path.abspath(os.path.join(place_of, os.path.expanduser(path))))
+            top = next((item for item in (path, *path.parents) if (item / ".git").exists()), None)
+            if top:
+                if (environment_of(top) or "") in ready:
+                    return True
+                break
+    return False
+
+
+class Arguments(argparse.ArgumentParser):
+    def error(self, message):
+        raise Refused("%s (pc-run --help)" % message)
+
+
+def main(argv):
+    # A hook's GIT_DIR would name one repository while the files of another one travel.
+    for name in [name for name in os.environ if name.startswith("GIT_")]:
+        del os.environ[name]
+    if argv in (["-h"], ["--help"], []):
+        print(__doc__.strip())
+        return 0 if argv else 2
+    parser = Arguments(prog="pc-run", add_help=False, allow_abbrev=False)
+    parser.add_argument("--pictures")
+    parser.add_argument("--get", action="append", default=[])
+    parser.add_argument("--env", action="append", default=[])
+    parser.add_argument("--minutes", type=int, default=15)
+    parser.add_argument("--wait", type=int)
+    parser.add_argument("--pause", type=int)
+    parser.add_argument("--at")
+    parser.add_argument("--urgent")
+    for name in ("--here", "--old-deps", "--resume", "--status", "--look", "--check", "--verbose", "--setup", "--refresh", "--off", "--remove", "--belongs"):
+        parser.add_argument(name, action="store_true")
+    parser.add_argument("--connect", nargs="?", const="")
+    parser.add_argument("--forget")
+    parser.add_argument("--layer")
+    parser.add_argument("--from", dest="revision")
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    options = parser.parse_args(argv)
+    options.started = time.monotonic()
+    for name, action in (("status", status), ("check", check), ("setup", setup), ("refresh", refresh)):
+        if getattr(options, name):
+            return action() or 0
+    if options.look:
+        return look(options) or 0
+    if options.connect is not None:
+        return connect_project(options)
+    if options.forget is not None:
+        return forget(options.forget)
+    if options.layer:
+        return make_layer(options.layer, options.revision) or 0
+    if options.off or options.remove:
+        return lead(shared_connection(), "off" if options.off else "remove") or 0
+    words = options.command[1:] if options.command[:1] == ["--"] else options.command
+    if options.pause is not None:
+        set_pause(options.pause, options.at, " ".join(words))
+        return 0
+    if options.resume:
+        PAUSE.unlink(missing_ok=True)
+        return 0
+    if not words:
+        parser.error("no command")
+    if options.belongs:
+        return 0 if belongs_on_pc(words, os.getcwd()) else 1
+    command = words[0] if len(words) == 1 else shlex.join(words)
+    # Without the "--" a forgotten reason would take the first word of the command for it.
+    if options.urgent is not None and (options.command[:1] != ["--"] or not 0 < len(options.urgent.strip()) <= 80):
+        parser.error('it is: pc-run --urgent "<the fault, at most 80 characters>" -- <command>')
+    options.urgent = (options.urgent or "").strip()
+    if not 1 <= options.minutes <= 60:
+        parser.error("--minutes takes 1 to 60")
+    if options.here:
+        if options.pictures:
+            raise Refused("--here takes no --pictures: pictures of a screen come from the PC only")
+        say("running on this machine")
+        # --get needs nothing: the command works in the worktree itself.
+        through = [os.path.expanduser(word) if word.startswith("~/") else word for word in config()["here"]]
+        words = [*through, "timeout", "-k", "10", "%dm" % options.minutes, "bash", "-o", "pipefail", "-c", command]
+        os.execvpe(words[0], words, {**os.environ, **variables(options)})
+    return run(options, command)
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except NotUsed as reason:
+        # Waiting mends nothing else than a PC that is off or full.
+        say("%s. Nothing ran here.%s" % (reason, "\nTry again for a while: pc-run --wait 20 ...   A small command here: pc-run --here ..." if reason.off or reason.full else ""))
+        sys.exit(UNAVAILABLE)
+    except Refused as reason:
+        say("refused:", reason)
+        sys.exit(reason.code)
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        sys.exit(141)
+    except Exception as error:  # a fault of pc-run must never look like a failed test
+        place_of = error.__traceback__
+        while place_of.tb_next:
+            place_of = place_of.tb_next
+        say("pc-run itself failed, there is no result: %s: %s (line %d)" % (type(error).__name__, error, place_of.tb_lineno))
+        sys.exit(UNAVAILABLE)

@@ -1,0 +1,29 @@
+{
+  "plain": {
+    "repositories": [],
+    "env": {
+      "PATH": "/opt/node/bin:/usr/local/bin:/usr/bin:/bin",
+      "CI": "true",
+      "PYTHONDONTWRITEBYTECODE": "1"
+    }
+  },
+  "example": {
+    "repositories": [],
+    "keep": [
+      "customers/*"
+    ],
+    "layer": {
+      "recipe": "npm",
+      "inputs": [
+        "package-lock.json"
+      ],
+      "reads": [
+        "package.json"
+      ]
+    },
+    "env": {
+      "PATH": "/home/runner/project/node_modules/.bin:/opt/node/bin:/usr/local/bin:/usr/bin:/bin",
+      "CI": "true"
+    }
+  }
+}

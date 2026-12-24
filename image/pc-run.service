@@ -1,0 +1,18 @@
+[Unit]
+Description=launch.sh of the CD labelled cidata
+# However it ends, also without a CD: the guest turns itself off.
+SuccessAction=poweroff-force
+FailureAction=poweroff-force
+
+[Service]
+Type=exec
+ExecStartPre=/usr/bin/udevadm wait --timeout=60 /dev/disk/by-label/cidata
+ExecStartPre=/usr/bin/mount --mkdir -t iso9660 -o ro,nodev,nosuid /dev/disk/by-label/cidata /run/pc-run-seed
+ExecStart=/bin/bash /run/pc-run-seed/launch.sh
+TimeoutStartSec=120
+TasksMax=infinity
+# One process that the kernel stops for memory must not end the whole guest.
+OOMPolicy=continue
+
+[Install]
+WantedBy=pc-run.target

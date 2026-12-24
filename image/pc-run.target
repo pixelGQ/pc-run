@@ -1,0 +1,6 @@
+[Unit]
+Description=A guest that runs what its CD brings, and nothing else
+# Takes the place of multi-user.target: cron, logins, updates and the network's services are not started.
+Requires=basic.target
+After=basic.target
+AllowIsolate=yes

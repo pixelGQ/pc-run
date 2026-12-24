@@ -1,0 +1,11 @@
+# Made by pc-run in its own folder
+seed/
+built/
+__pycache__/
+# The configuration of an installation lies in ~/.config/pc-run and never here
+/config.json
+/environments.json
+# Disk images
+*.iso
+*.vhd
+*.vhdx

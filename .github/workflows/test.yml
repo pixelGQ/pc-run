@@ -1,0 +1,55 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Library for the boot CD
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libarchive13t64
+      - name: Offline tests with an empty home
+        run: |
+          mkdir "$RUNNER_TEMP/home"
+          HOME="$RUNNER_TEMP/home" /usr/bin/python3 -IB test_pc_run.py
+          HOME="$RUNNER_TEMP/home" /usr/bin/python3 -IB test_seed_iso.py
+          HOME="$RUNNER_TEMP/home" /usr/bin/python3 -IB image/test_image.py
+      - name: Shell scripts parse
+        run: |
+          for file in install.sh launch.sh layers/*.sh image/*.sh; do bash -n "$file"; done
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      # Windows PowerShell 5.1 and its C# compiler, as on the PC. Of host.ps1 only the checks of access lists run here.
+      - name: The PowerShell scripts parse
+        shell: powershell
+        run: |
+          $wrong = 0
+          foreach ($file in 'host.ps1', 'test_host.ps1', 'image/build-image.ps1', 'image/test_build.ps1') {
+            $errors = $null
+            $path = [IO.Path]::Combine($pwd.Path, $file)
+            $null = [Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$errors)
+            foreach ($one in $errors) { Write-Output "$file $($one.Extent.StartLineNumber): $($one.Message)"; $wrong++ }
+          }
+          if ($wrong) { exit 1 }
+      - name: Who may write into our folder
+        shell: powershell
+        run: .\test_host.ps1
+      - name: relay.cs compiles
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $program = [IO.Path]::Combine($env:RUNNER_TEMP, 'pc-run-relay.exe')
+          Add-Type -Path ([IO.Path]::Combine($pwd.Path, 'relay.cs')) -OutputType ConsoleApplication -OutputAssembly $program
+          if (!(Test-Path -LiteralPath $program)) { exit 1 }

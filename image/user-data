@@ -1,0 +1,8 @@
+#cloud-config
+# The first boot of Ubuntu's image: no account, only the start of provision.sh from this CD.
+users: []
+runcmd:
+  - [mkdir, -p, /run/pc-run-seed]
+  - [mount, -t, iso9660, -o, ro, /dev/disk/by-label/cidata, /run/pc-run-seed]
+  # After cloud-init and not as a part of it, because provision.sh removes cloud-init.
+  - [systemd-run, --no-block, --unit=pc-run-provision, --property=After=cloud-final.service, /bin/bash, /run/pc-run-seed/provision.sh]
