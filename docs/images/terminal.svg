@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 354" width="880" height="354" role="img" aria-labelledby="t d">
+<title id="t">pc-run -- npm test</title>
+<desc id="d">A terminal on Linux: pc-run -- npm test names the two files that stay, wakes the virtual machine on the PC, shows the test output, one test passed, and ends with exit 0.</desc>
+<style>text{font:15.5px ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, 'Ubuntu Mono', 'Liberation Mono', monospace;white-space:pre}.l{animation:s .01s both}@keyframes s{from{opacity:0}to{opacity:1}}.c{animation:t 1.1s steps(22) .5s both}@keyframes t{from{width:0}to{width:205.3px}}@media (prefers-reduced-motion:reduce){.l,.c{animation:none}}</style>
+<rect width="880" height="354" rx="10" fill="#0E1626"/>
+<clipPath id="k"><rect class="c" x="110.0" y="28" width="205.3" height="25"/></clipPath>
+<text class="l" style="animation-delay:0.0s" x="26" y="46" textLength="84.0" lengthAdjust="spacingAndGlyphs" xml:space="preserve"><tspan fill="#A3AFC6">~/shop $ </tspan></text>
+<text class="l" style="animation-delay:2.0s" x="26" y="71" textLength="793.1" lengthAdjust="spacingAndGlyphs" xml:space="preserve"><tspan fill="#F2BC5E">pc-run: not sent: .env.local (looks secret), customers.csv (the environment keeps it)</tspan></text>
+<text class="l" style="animation-delay:2.6s" x="26" y="96" textLength="438.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve"><tspan fill="#A3AFC6">pc-run: the guest on the PC sleeps, starting it</tspan></text>
+<text class="l" style="animation-delay:4.4s" x="26" y="146" textLength="317.3" lengthAdjust="spacingAndGlyphs" xml:space="preserve"><tspan fill="#7BE0A3" font-weight="700"> RUN </tspan><tspan fill="#F2F5FB"> v4.1.12 /home/runner/project</tspan></text>
+<text class="l" style="animation-delay:4.9s" x="26" y="196" textLength="298.6" lengthAdjust="spacingAndGlyphs" xml:space="preserve"><tspan fill="#7BE0A3" font-weight="700"> ✓ </tspan><tspan fill="#F2F5FB">test/add.test.js (1 test) 2ms</tspan></text>
+<text class="l" style="animation-delay:5.2s" x="26" y="246" textLength="233.3" lengthAdjust="spacingAndGlyphs" xml:space="preserve"><tspan fill="#A3AFC6"> Test Files  </tspan><tspan fill="#7BE0A3" font-weight="700">1 passed</tspan><tspan fill="#A3AFC6"> (1)</tspan></text>
+<text class="l" style="animation-delay:5.2s" x="26" y="271" textLength="233.3" lengthAdjust="spacingAndGlyphs" xml:space="preserve"><tspan fill="#A3AFC6">      Tests  </tspan><tspan fill="#7BE0A3" font-weight="700">1 passed</tspan><tspan fill="#A3AFC6"> (1)</tspan></text>
+<text class="l" style="animation-delay:5.6s" x="26" y="321" textLength="606.5" lengthAdjust="spacingAndGlyphs" xml:space="preserve"><tspan fill="#8DB0FF" font-weight="700">pc-run: exit 0 | 0.7 s on the PC, 15.4 s around it | 60 MB memory</tspan></text>
+<text x="110.0" y="46" fill="#F2F5FB" font-weight="700" clip-path="url(#k)" textLength="168.0" lengthAdjust="spacingAndGlyphs">pc-run -- npm test</text>
+</svg>

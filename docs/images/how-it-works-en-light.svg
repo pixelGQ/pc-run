@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 488" width="960" height="488" role="img" aria-labelledby="t d" font-family="'Segoe UI', system-ui, -apple-system, 'Noto Sans', Ubuntu, 'Helvetica Neue', Arial, sans-serif">
+<title id="t">How pc-run works</title>
+<desc id="d">On your Linux machine you type pc-run -- npm test. Only the files that may go are sent to your Windows PC; .env, keys, tokens and ignored files stay. On the PC a virtual machine without a network runs the command in a copy of the project. The output and the exit code come back, and the copy is deleted.</desc>
+<style>.m{font-family:ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, 'Ubuntu Mono', 'Liberation Mono', monospace}</style>
+<defs><marker id="go" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#2457D6"/></marker></defs>
+<text x="24" y="34" font-size="22" fill="#14213D" font-weight="700" text-anchor="start">Your Linux machine</text>
+<text x="520" y="34" font-size="22" fill="#14213D" font-weight="700" text-anchor="start">Your Windows PC</text>
+<rect x="24" y="52" width="320" height="420" rx="10" fill="#F4F6FA" stroke="#CDD5E3" stroke-width="1.5"/>
+<rect x="520" y="52" width="416" height="420" rx="10" fill="#E9EFFD" stroke="#A9BFF2" stroke-width="1.5"/>
+<rect x="44" y="76" width="280" height="46" rx="6" fill="#14213D"/>
+<text x="66" y="105" font-size="17" fill="#F2F5FB" font-weight="400" text-anchor="start" class="m">$ pc-run -- npm test</text>
+<text x="44" y="156" font-size="16" fill="#2457D6" font-weight="700" text-anchor="start">Goes to the PC</text>
+<rect x="44" y="168" width="280" height="32" rx="4" fill="#DFE8FD"/>
+<text x="58" y="189.5" font-size="16" fill="#14213D" font-weight="400" text-anchor="start">src/, test/, package.json</text>
+<rect x="44" y="206" width="280" height="32" rx="4" fill="#DFE8FD"/>
+<text x="58" y="227.5" font-size="16" fill="#14213D" font-weight="400" text-anchor="start">your uncommitted changes</text>
+<text x="44" y="276" font-size="16" fill="#8A5200" font-weight="700" text-anchor="start">Stays here</text>
+<rect x="44" y="288" width="280" height="32" rx="4" fill="#FDF0D8"/>
+<text x="58" y="309.5" font-size="16" fill="#14213D" font-weight="400" text-anchor="start">.env, keys, tokens</text>
+<rect x="44" y="326" width="280" height="32" rx="4" fill="#FDF0D8"/>
+<text x="58" y="347.5" font-size="16" fill="#14213D" font-weight="400" text-anchor="start">files that git ignores</text>
+<path d="M328 323H376" stroke="#D9A244" stroke-width="3" fill="none"/><path d="M379 304V342" stroke="#D9A244" stroke-width="6" stroke-linecap="round"/>
+<rect x="540" y="72" width="376" height="380" rx="8" fill="#FFFFFF" stroke="#2457D6" stroke-width="3"/>
+<text x="560" y="106" font-size="18" fill="#14213D" font-weight="700" text-anchor="start">Virtual machine, no network</text>
+<rect x="560" y="128" width="336" height="70" rx="4" fill="#DFE8FD"/>
+<text x="576" y="157" font-size="16" fill="#14213D" font-weight="600" text-anchor="start">A copy of your project</text>
+<text x="576" y="181" font-size="16" fill="#56627A" font-weight="400" text-anchor="start">and its packages: npm, pip</text>
+<path d="M328 203H430V163H548" fill="none" stroke="#2457D6" stroke-width="3" marker-end="url(#go)"/>
+<path d="M728 200V228" fill="none" stroke="#2457D6" stroke-width="3" marker-end="url(#go)"/>
+<rect x="560" y="240" width="336" height="46" rx="6" fill="#14213D"/>
+<text x="582" y="269" font-size="17" fill="#F2F5FB" font-weight="400" text-anchor="start" class="m">npm test</text>
+<text x="728" y="318" font-size="16" fill="#56627A" font-weight="400" text-anchor="middle">Up to 8 jobs at a time</text>
+<rect x="596" y="330" width="26" height="18" rx="3" fill="#2457D6"/>
+<rect x="630" y="330" width="26" height="18" rx="3" fill="#2457D6"/>
+<rect x="664" y="330" width="26" height="18" rx="3" fill="#2457D6"/>
+<rect x="698" y="330" width="26" height="18" rx="3" fill="#DFE8FD"/>
+<rect x="732" y="330" width="26" height="18" rx="3" fill="#DFE8FD"/>
+<rect x="766" y="330" width="26" height="18" rx="3" fill="#DFE8FD"/>
+<rect x="800" y="330" width="26" height="18" rx="3" fill="#DFE8FD"/>
+<rect x="834" y="330" width="26" height="18" rx="3" fill="#DFE8FD"/>
+<path d="M560 372H896" stroke="#CDD5E3" stroke-width="1.5"/>
+<text x="728" y="415" font-size="16" fill="#56627A" font-weight="400" text-anchor="middle">Afterwards the copy is deleted</text>
+<rect x="44" y="392" width="280" height="46" rx="6" fill="#14213D"/>
+<text x="66" y="421" font-size="17" fill="#7BE0A3" font-weight="400" text-anchor="start" class="m">tests passed</text>
+<text x="308" y="421" font-size="17" fill="#F2F5FB" font-weight="400" text-anchor="end" class="m">exit 0</text>
+<path d="M560 263H462V415H336" fill="none" stroke="#2457D6" stroke-width="3" marker-end="url(#go)"/>
+<text x="432" y="228" font-size="15" fill="#14213D" font-weight="600" text-anchor="middle">only these files</text>
+<text x="432" y="440" font-size="15" fill="#14213D" font-weight="600" text-anchor="middle">output, exit code</text>
+<circle cx="44" cy="76" r="15" fill="#2457D6" stroke="#FFFFFF" stroke-width="3"/>
+<text x="44" y="82" font-size="17" fill="#FFFFFF" font-weight="700" text-anchor="middle">1</text>
+<circle cx="430" cy="183" r="15" fill="#2457D6" stroke="#FFFFFF" stroke-width="3"/>
+<text x="430" y="189" font-size="17" fill="#FFFFFF" font-weight="700" text-anchor="middle">2</text>
+<circle cx="560" cy="240" r="15" fill="#2457D6" stroke="#FFFFFF" stroke-width="3"/>
+<text x="560" y="246" font-size="17" fill="#FFFFFF" font-weight="700" text-anchor="middle">3</text>
+<circle cx="462" cy="380" r="15" fill="#2457D6" stroke="#FFFFFF" stroke-width="3"/>
+<text x="462" y="386" font-size="17" fill="#FFFFFF" font-weight="700" text-anchor="middle">4</text>
+</svg>

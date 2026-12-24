@@ -9,7 +9,7 @@ link=$HOME/.local/bin/pc-run
 target=../libexec/pc-run/pc-run
 config=$HOME/.config/pc-run
 files=(agent.py host.ps1 relay.cs launch.sh layer.py seed_iso.py config.example.json environments.example.json LICENSE
-    README.md SECURITY.md docs/connect-a-project.md)  # messages of pc-run name the guide, and it names the other two
+    README.md SECURITY.md docs/{install,connect-a-project,in-your-checks,troubleshooting,reference,state}.md)  # messages of pc-run name a guide, and the guides name each other
 layers=(Dockerfile common.sh example.sh npm.sh pnpm.sh pip.sh uv.sh)
 
 stop() {

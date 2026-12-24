@@ -1,0 +1,151 @@
+# Reference
+
+All options, exit codes and settings. To begin with, [Install](install.md) and [Connect a project](connect-a-project.md) are easier to read. "The guest" is the virtual machine on the PC.
+
+[Русский](ru/reference.md)
+
+- [Commands](#commands), [options](#options), [exit codes](#exit-codes)
+- [What a job meets](#what-a-job-meets)
+- [config.json](#configjson), [environments.json](#environmentsjson), [.pc-run.json](#pc-runjson)
+- [Layers](#layers)
+- [When the guest renews itself](#when-the-guest-renews-itself)
+- [Which folders are refused](#which-folders-are-refused)
+
+## Commands
+
+```sh
+pc-run -- npm test
+pc-run "cd apps/web && npx vitest run test/menu.test.ts"   # one argument is a shell command
+pc-run --pictures /tmp/shots -- node test/pictures.mjs
+pc-run --get dist -- npm run build
+```
+
+Options come before the command; `pc-run --help` prints a short manual.
+
+**New files.** One that git does not know goes by itself only when its name is that of source code: `.js`, `.ts` and their relatives, `.py`, `.rs`, `.go`, `.sh`, `.sql`, `.css`, `.html`, `.md`. Any other (`.txt`, `.json`, `.java`, a picture, a file without an ending) stays, because only you know what is in it. `git add -N <file>` makes git know it without staging its content. New source in a folder for secrets (`secrets`, `.ssh`) waits for that too. A new file that main ignores (its `.gitignore` files as they are, or where your branch left it) stays as well when the branch does not ignore it. New files that go and what stayed are named before the job, and what git does not know again at its end: the first eight, or all with `--verbose`.
+
+**Pipes.** The command runs in bash with `pipefail`: `npm test | tail` fails when the test fails. `| head` on a long output therefore ends with 141, because `head` closes the pipe early; put `set +o pipefail;` in front when that is fine.
+
+## Options
+
+| Option | Meaning |
+| --- | --- |
+| `--pictures DIR` | save the files the command wrote to `$PC_RUN_RESULTS`, also when it failed. `DIR` is new, empty, or was filled by `pc-run` before |
+| `--get PATH` | bring a file or folder back to the same place; repeat for more. Nothing changes unless the command passed and all of it arrived. No links, `.git`, `node_modules` or files called `HEAD`. It ends with 76 and changes nothing when one of the files would replace one that the job did not get (it stayed here, is ignored, unknown to git, or of a submodule or another repository inside), has a name that stays here, or changed here since the job was sent; `pc-run` names it. Ignored files are replaced only when git ignores PATH itself, as `dist` with the line `dist/`; `dist/*` ignores only what is in it. That line has to be on main, today and where your branch left it, or in your own ignore list |
+| `--env NAME=TEXT` | set a variable for the command |
+| `--minutes N` | stop the command after N minutes (default 15, at most 60) |
+| `--wait N` | try again for N minutes when the PC is off or full (default: 10 when it is full, 25 for a renewed guest, else 0). It does not wait for a step that is missing, such as `--refresh`. After a job was cut the N minutes begin anew, five times at most |
+| `--urgent WHY` | start next, before all who wait. Only to repair a fault that people have right now; everybody in the queue reads WHY (at most 80 characters). One per clone, its worktrees included; a second one queues as usual. Between two urgent ones goes one job that has waited over 10 minutes. Running jobs are not cut. Needs `--` before the command |
+| `--here` | run on the Linux machine instead, with the time limit; no pictures |
+| `--old-deps` | run although the worktree changes the files the guest's packages are made from |
+| `--verbose` | name all files that stayed, not only the first eight, and print the times of each step |
+| `--look [--from COMMIT]` | list what of this repository would go to the PC, what stays and why, and what its layer holds; tables, databases, dumps and big files stand apart. Also for a repository that is not approved. Sends nothing, starts nothing on the PC, writes nothing. `--verbose` names every file; `--from`: the commit for the layer |
+| `--connect [NAME]` | let this repository go to the PC. Shows the lists of `--look`, asks what has to stay and what packages it needs, shows the entry for `environments.json` and the recipe, and writes only after `yes` typed at a terminal; the file from before stays beside it. Building the packages and sending them is a second question. Without a terminal it prints and writes nothing. `NAME`: the environment, else after the repository |
+| `--forget NAME` | take a project away again: its entry, its layer and what a build left here, its layers on the PC. Shows all of it first and removes it only after `yes` typed at a terminal. Your own recipe and the system image stay. With `owner/name` instead it takes only that repository out of the entries that name it. Needs the PC; exit 1 when the running guest still uses a layer, then again later |
+| `--check` | name the first thing that is still missing for a job, and the command that mends it: programs, ssh, the shell on the PC, Hyper-V, the image, an approved repository, the packages, `--refresh`. It logs in to the PC but starts and changes nothing. Exit 0 when nothing is missing, else 1 |
+| `--status` | what runs and waits on the PC |
+| `--pause N [--at HH:MM] REASON` | start no jobs for N minutes (1 to 60); waiting jobs keep their place, running ones finish. Only for this account on this machine |
+| `--resume` | end the pause |
+| `--off` | turn the guest off now; this cuts running jobs |
+| `--setup` | make the folder, the relay and the virtual machine on the PC; also after an update of `pc-run` |
+| `--refresh` | tell the virtual machine about changed settings and new layers |
+| `--remove` | delete the virtual machine, the relay and `folder` with all layers |
+| `--layer NAME [--from COMMIT]` | build a project's packages (default commit: `origin/main`, else `origin/master` or `origin/HEAD`) |
+| `--belongs -- CMD` | run nothing; exit 0 if CMD is a build or test in a worktree whose packages are on the PC (`base` or a built layer), else 1 (for your own scripts) |
+
+## Exit codes
+
+| Exit code | Meaning |
+| --- | --- |
+| the command's own | it ran; the last line on stderr starts with `pc-run: exit N` |
+| 75 | no result from the PC (off, full, not set up, or a fault of `pc-run`); the reason is printed, and the advice to try again only when the PC is off or full |
+| 76 | the command passed, but not all of its files came back |
+| 78 | refused: repository not approved, a wrong value in the configuration or `.pc-run.json`, other dependencies, a token in the command, a variable or a path |
+| 124 | out of time |
+| 137 | a process was killed, usually for memory |
+| 141 | the reader of a pipe left early, see above; also when the output of `pc-run` itself is closed |
+| 2, 130, 143 | no arguments; Ctrl-C; terminated |
+
+## What a job meets
+
+A job sees `PC_RUN=1`. Up to 8 jobs run side by side when processors and memory allow (with the default 4 processors at most four short ones, or two long ones and a short one); the others wait in a queue of at most 40. If the guest goes away, the job is sent again, up to three tries in a row, so a command can start more than once. With `--wait` it goes on after that. One that has ended does not run again: if the connection breaks while its files are on their way, you get its exit code, or 76 when it passed and you asked for files.
+
+The guest boots from a throwaway disk over a read-only system image and turns itself off after 4 idle minutes, or after half a minute when the next start would give it clearly more or less memory. It is not a copy of your machine. The command starts in the same folder of the repository, but under `/home/runner/project` (`/home/runner/work` with a base), with the tools of the guest. In the job's repository `main` and `origin/main` are the merge base, and HEAD is one commit on top of it. Commit ids and older history differ from yours.
+
+## config.json
+
+`~/.config/pc-run/config.json`. Only `ssh` is required. Every value is checked before use; a wrong one or an unknown key is named.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `ssh` | required | ssh alias of the PC |
+| `vm` | `PC-Run` | name of the virtual machine |
+| `folder` | `C:/PC-Run/run` | Windows folder of `pc-run`, no spaces; `--remove` deletes it |
+| `image` | `C:/PC-Run/Ubuntu.vhdx` | system image, outside `folder` |
+| `account`, `home` | `runner`, `/home/runner` | guest account for jobs; must match the image |
+| `instance_id` | `pc-run` | cloud-init instance id of the boot CD |
+| `processors` | `4` | virtual processors of the guest |
+| `memory_gb` | `5` | the least memory of the guest; with less it does not start |
+| `memory_most_gb` | `8`, or `memory_gb` when that is more | the most memory of the guest. Each start takes, in whole GB, what is free less `memory_free_gb`, or less the largest `memory_gb` of the `neighbours` when that is more |
+| `memory_free_gb` | `4` | memory that stays free on the PC when the guest starts |
+| `commit_free_gb` | `4` | the same for what Windows can still promise to programs (its commit limit). Less lets a guest start on a PC whose programs reserve much; the programs then get less. A neighbour's memory is always kept free in both |
+| `disk_free_gb` | `80` | free disk needed to start the guest |
+| `processors_alone` | `[4, 2]` | `[a, b]`: jobs get what keeps at most `a` processors of the PC in use, but at least `b`; when no neighbour runs. `b` not above `a` nor `processors`; jobs never count more than that |
+| `processors_beside` | `[3, 1]` | the same while one of the `neighbours` runs; without neighbours it never applies. Other VMs only count with the processors they use |
+| `relay_port`, `guest_port` | `47501`, `5001` | loopback port on the PC, socket port of the guest |
+| `layer_folder` | `~/.cache/pc-run/layers` | where layers are built |
+| `here` | `[]` | words put before a `--here` command, such as your own job queue |
+| `heavy` | `[]` | more programs or script paths that `--belongs` counts as heavy |
+| `neighbours` | `[]` | up to 8 other VMs that go first: `{"vm"}`, or with `folder`, `files`, `memory_gb`: a new file there announces a start that wants that memory, and the guest makes room |
+
+After a change: `pc-run --refresh`, and for `neighbours` and the settings for memory also `pc-run --setup`. Before you change `vm` or `folder`, run `pc-run --remove`; set up again afterwards. More: [When the guest renews itself](#when-the-guest-renews-itself).
+
+The variable `PC_RUN_LAYER_MEMORY` (default `700m`) limits the memory of a layer build.
+
+## environments.json
+
+`~/.config/pc-run/environments.json`. Each key is the name of an environment: it starts with a small letter and has at most 31 small letters, digits and dashes. [Connect a project](connect-a-project.md) has complete examples.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `repositories` | `[]` | list of `owner/name` (GitHub) or `host/owner/name` that may use this environment |
+| `trust_main` | `false` | `true`: read for secrets only what differs from main |
+| `keep` | `[]` | file patterns that never go to the PC |
+| `send` | `[]` | file patterns that may go although the name looks secret; an exact path also passes the content check |
+| `env` | `{}` | variables for every job |
+| `prepare` | `""` | command before each job |
+| `pictures` | `""` | command before the job's command when `--pictures` is used |
+| `start` | `""` | command that starts what a job needs beside it, such as a database |
+| `layer.recipe` | the environment's name | how the packages are put together: `npm`, `pnpm`, `pip` and `uv` come with `pc-run`; any other name is a file of yours, `~/.config/pc-run/layers/<name>.sh` |
+| `layer.inputs` | required in `layer` | files a layer is made from |
+| `layer.reads` | `[]` | more files the recipe reads; a change does not outdate the layer |
+| `layer.mounts` | `[]` | folders below `/opt` or `/usr` that the layer provides |
+| `base` | `false` | the one environment with a prepared checkout; not together with `layer` |
+| `dependencies.paths` | `[]` (everywhere) | base only, like all `dependencies`: where to look for files that decide about packages |
+| `dependencies.names` | `package.json`, lock files of npm, pnpm and yarn, `pnpm-workspace.yaml`, `.nvmrc`, `.pnpmfile.cjs`, `.npmrc` | their file names |
+| `dependencies.folders` | `["patches/"]` | folders that count as a whole |
+| `dependencies.pin` | `""` (no check) | local file with the dependency hash of the image (`--refresh` prints the hash on a mismatch) |
+| `dependencies.ignore` | `{}` | top-level keys of a JSON file that decide no package, by file name: `{"package.json": ["exports"]}` |
+| `generators_ignore` | `[]` | base only: if only such files changed, `prepare` is not run again |
+
+## .pc-run.json
+
+A project may have this file in its root, all keys optional: `environment` (when several are approved), `prepare` (a command before each job, at most 10 minutes, instead of the environment's), `env` (variables). It cannot approve the project.
+
+## Layers
+
+The guest is offline, so a job cannot install anything. A layer is one read-only disk with a project's packages and its main branch. `pc-run --layer NAME` makes it, and the next `pc-run --refresh` brings it into use. How it is made says a recipe: `"recipe"` in the entry names one that comes with `pc-run` (`npm`, `pnpm`, `pip`, `uv`), and without that key it is your own file `~/.config/pc-run/layers/NAME.sh`. A file of yours with the name of one of ours goes before it.
+
+The recipe runs in a throwaway Docker container on the Linux machine. It gets no folder of that machine, no secret and no Docker socket, but it does have the network of that machine: the internet, your local network, services of the Linux machine itself, its VPN, and in a cloud the address 169.254.169.254 with the machine's keys. [Rules for the firewall](connect-a-project.md#the-network-while-packages-are-built), not tried by us, are meant to close all but the internet. Docker adds the proxy settings of `~/.docker/config.json`, which can hold a password. The container has a network of its own, 60 minutes and 16 GB. **Code of the packages may run in it.** The shared part (`layers/common.sh`) turns off install scripts and npm packages from git, and the recipe `pnpm` ignores pnpmfiles that the entry does not name, but a package manager may have other ways. `pip` takes only packages with a hash; its `wheels` installs a list of `NAME==VERSION --hash=sha256:...` and refuses anything else in it. `fetch_node` wants the sha256 of the Node archive. A job whose `inputs` differ from the layer's is refused; of a `package-lock.json` the project's own version number does not count. A `package.json` counts as a whole, so name it in `reads` and only the lock file in `inputs`.
+
+The other way is one environment with `"base": true`: the guest checks out its main once per boot and runs `prepare` there, with packages that are already in the system image. Run `--refresh` for it inside a clone of that repository.
+
+## When the guest renews itself
+
+Run `--refresh` again after you change either file or update `pc-run`; only `repositories`, `keep`, `send` and `trust_main` count at once without it, for all that is sent from then on. What was sent before stays as it is: after a stricter `keep` or `send`, `pc-run --layer NAME` makes a new layer, and `--refresh` a new boot CD for the environment with `base`. `pc-run` names both when they are needed. Run `--setup` again after an update of `pc-run`, and after you change `neighbours` or a setting for memory: the relay knows them too, and a new one comes at the next start of the guest.
+
+After a `--refresh` the running guest goes on and takes every command whose environment did not change. It restarts when it is through. When all running jobs are known to end within 2 minutes, only urgent commands and those that took under a minute last time start beside them, for at most 3 minutes; if it is not through by then, everything goes on and it tries again 5 minutes later. A command that needs the renewed guest waits up to 25 minutes. Once it has waited 10, the old guest makes room also when nobody knows how long its jobs take, unless one is known to need more than 3 minutes. A change of `agent.py` or `launch.sh` counts for every environment.
+
+## Which folders are refused
+
+`--setup` and every start of the guest refuse a `folder` or `image` that another account of the PC owns or may change, and folders on the way that it may rename. Windows lets every account change what is made directly below `C:\`, so let `--setup` make the folder; one that you made by hand is refused.

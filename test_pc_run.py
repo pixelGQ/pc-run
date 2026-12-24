@@ -4028,7 +4028,7 @@ class InstallTest(Case):
         self.run_it()
         self.assertEqual((self.config / "config.json").read_text(), mine)
         self.assertEqual((self.config / "environments.json").read_bytes(), (HERE / "environments.example.json").read_bytes())
-        for name in ("agent.py", "host.ps1", "relay.cs", "launch.sh", "layer.py", "seed_iso.py", "README.md", "SECURITY.md", "docs/connect-a-project.md", "layers/Dockerfile", "layers/common.sh", "layers/example.sh", *("layers/%s.sh" % name for name in client.RECIPES), "pc-run"):
+        for name in ("agent.py", "host.ps1", "relay.cs", "launch.sh", "layer.py", "seed_iso.py", "README.md", "SECURITY.md", *("docs/%s.md" % name for name in ("install", "connect-a-project", "in-your-checks", "troubleshooting", "reference", "state")), "layers/Dockerfile", "layers/common.sh", "layers/example.sh", *("layers/%s.sh" % name for name in client.RECIPES), "pc-run"):
             self.assertEqual((program / name).read_bytes(), (HERE / name).read_bytes())
         env = {"PATH": os.environ["PATH"], "HOME": str(self.root)}
         self.assertIn("--pictures", subprocess.run([str(link), "--help"], env=env, capture_output=True, text=True, check=True).stdout)
@@ -4149,6 +4149,26 @@ class DocumentTest(unittest.TestCase):
         self.assertEqual(client.GUIDE, HERE / "docs/connect-a-project.md")
         self.assertTrue(client.GUIDE.exists())
 
+    def test_every_link_between_the_guides_leads_somewhere(self):
+        """Files and headings, in both languages."""
+        def headings(page):
+            text = re.sub(r"^```.*?^```", "", page.read_text(encoding="utf8"), flags=re.M | re.S)
+            plain = (re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", line) for line in re.findall(r"^#+ +(.+?) *$", text, re.M))
+            return {re.sub(r"[^\w\- ]", "", line.lower()).replace(" ", "-") for line in plain}
+        pages = [page for page in HERE.rglob("*.md") if not {".git", ".github"} & set(page.relative_to(HERE).parts)]
+        self.assertGreater(len(pages), 5)
+        for page in pages:
+            text = re.sub(r"^```.*?^```", "", page.read_text(encoding="utf8"), flags=re.M | re.S)
+            for link in re.findall(r"\]\(([^)\s]+)\)|(?:href|src|srcset)=\"([^\"]+)\"", text):
+                link = "".join(link)
+                if re.match(r"[a-z]+:", link):
+                    continue
+                name, _, heading = link.partition("#")
+                target = (page.parent / name).resolve() if name else page
+                self.assertTrue(target.exists(), "%s: %s" % (page, link))
+                if heading:
+                    self.assertIn(heading, headings(target), "%s: %s" % (page, link))
+
 
 class TreeTest(unittest.TestCase):
     """Nothing of one installation in the repository: every path, address and account in it is one of the general ones."""
@@ -4157,7 +4177,7 @@ class TreeTest(unittest.TestCase):
         r"/home/([A-Za-z0-9_.-]+)": {"runner", "tester", "x", "a", "..", "me", "project"},
         r"/srv/([A-Za-z0-9_.-]+)": {"pc-run", "x"},
         r"\b[A-Z]:(?:\\\\|[\\/])([A-Za-z0-9_.-]+)": {"PC-Run", "a", "b", "x", "pc", "PC", "pc-images", "i", "Big", "..", "x.vhd", ".vhdx", "a.", "pc-run-image", "ProgramData", "Windows"},
-        r"github\.com[:/]([A-Za-z0-9_.-]+)/": {"octo", "OCTO", "OWNER", "example", "x", "actions", "gitlab.com"},
+        r"github\.com[:/]([A-Za-z0-9_.-]+)/": {"octo", "OCTO", "OWNER", "example", "x", "actions", "gitlab.com", "pixelGQ"},
         r"\b([\w.+-]+@[\w-]+\.[a-z]{2,})\b": {"t@example.invalid", "me@example.org", "git@github.com", "git@gitlab.com", "git@git.example"},
         r"\b((?:\d{1,3}\.){3}\d{1,3})\b": {"127.0.0.1", "10.0.0.4", "192.168.1.4", "0.0.1.0", "169.254.169.254", "169.254.0.0", "10.0.0.0", "172.16.0.0", "192.168.0.0", "100.64.0.0"},
     }

@@ -1,12 +1,42 @@
 # Security
 
-`pc-run` sends your worktree to another computer and runs commands there that an agent or a package may have written. The [README](README.md#threats-and-defences) lists the threats and what stops them. This page has the exact rules for what stays on your machine, and their gaps.
+`pc-run` sends your worktree to another computer and runs commands there that an agent or a package may have written. This page says what could go wrong, what stops it, and where the gaps are. "The guest" is the virtual machine on the PC.
 
-**State:** early. It has run whole on one real PC, once; the client was changed in one place since ([Limits](README.md#limits-and-what-is-not-proven)). AI agents have reviewed its security, layers included, and what they found is repaired; no person has reviewed it.
+- [Report a hole](#report-a-hole)
+- [Threats and defences](#threats-and-defences)
+- [What goes](#what-goes), [what stays on your machine](#what-stays-on-your-machine), [who approves](#who-approves)
+- [Known gaps](#known-gaps)
+
+**State:** early. It has run whole on one real PC, once; the client was changed in one place since ([State](docs/state.md)). AI agents have reviewed its security, and what they found is repaired or stands under [Known gaps](#known-gaps); no person has reviewed it.
 
 ## Report a hole
 
-Use "Report a vulnerability" on the repository's Security tab. If it is not there, open an issue that only says that you found something, without details. Never put a real key or token in a report.
+[Report it privately](https://github.com/pixelGQ/pc-run/security/advisories/new), or with "Report a vulnerability" on the repository's Security tab. Please do not open a public issue for it, and never put a real key or token in a report.
+
+## Threats and defences
+
+A job may run code written by an agent or by a package, so treat it as hostile.
+
+| A job could try to | What stops it |
+| --- | --- |
+| reach the PC, your network or the Linux machine | The VM has no network card, no serial pipe and only its own disks; checked at each start of the guest. A job also has its own empty network namespace. The Hyper-V socket to the PC is closed to it, and so are 32-bit system calls and `io_uring` |
+| change the tools, or what the next job sees | Image, prepared checkout and layers are read-only; each job writes to its own copy, deleted afterwards. Own process, IPC and mount namespaces, no capabilities, no new privileges |
+| read another project's files or commands | Each project has its own object store and sees only its environment's layer. The commands and variables of other jobs are hidden, each job has its own terminals, `/run` is read-only and the kernel's keyring is closed. Worktrees of one project share a store |
+| become root in the guest | No program of root starts when a job crashes, and the sockets of root's services are closed. The guest is offline and is wiped at the next start. But such a job can read and change every job of that boot, results included. Between it and the PC is Hyper-V |
+| use up the PC | Fixed number of processors (lowest weight), memory within the limits you set, a 12 GB work disk. Per job: 2300 MB of memory, 3000 processes, 6 GB of disk, the time limit. Two jobs that fill their 6 GB together fill the work disk, and then the other jobs of that moment fail too |
+| take your secrets | Ignored new files never go, also when a branch changes `.gitignore`: what main ignores, today or where the branch left it, and what your own ignore list names, stays until you make git know the file (`git add -N`). A file with a git filter (git-crypt, LFS) that is not set up in the repository's own configuration stays, once it differs from the index. Names such as `.env*`, keys and credential files stay, committed or not, and so does a copy of one under any other name. File contents are searched for private keys and tokens, also in UTF-16, and so are the names of files and folders. New files that are no source stay until git knows them. Three states of the project are sent: your files as they are, your last commit, and the merge base with main. So a file that your branch deleted still goes, because main had it. No other commit is sent with a job; `--layer` sends all files of `origin/main` or of the commit after `--from`, and `--refresh` those of `origin/main` for an environment with `base`, by the same rules, and both say so. [Below](#what-stays-on-your-machine) are the exact rules and their gaps |
+| attack the Linux machine with its results | Only plain files under requested names, never executable, never `.git` or `HEAD` (no hidden repository), links not followed. Nothing of `--get` replaces a file that the job did not get, or that changed here meanwhile; only below a path that git ignores itself, on main too, such as `dist`, are ignored files replaced, but none whose name looks secret. At most 2000 files and 128 MB |
+| attack your terminal with its output | Control characters and signs that turn the direction of text become a `?`, also in the messages of `pc-run`. Colours stay on a terminal. In a job's output the carriage return stays, for progress lines: a job can overwrite its own last line. Output is cut at 32 MB, and the Linux side checks that |
+| fake the result of another job | Each job has its own connection, and the agent reports its exit code (not safe against root in the guest, see above) |
+
+Know these too:
+
+- Every program on the PC can reach the relay's loopback port (`relay_port`), or take it while the relay is not running. Both ends therefore prove that they have the key, without sending it, before anything is sent or believed. Without the key a program learns the version of the guest and can keep `pc-run` from getting through, nothing else.
+- Programs that run under your own account on the PC, or as administrator, can read the key.
+- Members of the group Hyper-V Administrators can stop, change and look into every virtual machine of the PC. Who may write into the `folder` of one of the `neighbours` can keep the guest off with new files there.
+- A job decides its own exit code and output. What `--get` brings back was written by the job: look at it before you run it.
+- The secret search knows common patterns only. It can miss a secret, see [Known gaps](#known-gaps).
+- The approval by origin protects against mistakes, not against a program on your Linux machine that changes the origin.
 
 ## What goes
 
@@ -57,7 +87,7 @@ The jobs do follow that file: its `prepare` runs before each job and its `env` s
 
 `pc-run --forget NAME` takes the approval back, and the layer with the files of main on both machines. The work disk of the guest and its boot CD stay on the PC until the guest starts the next time. The file from before stays beside `environments.json` and still has the entry.
 
-Packages are put together on your Linux machine, in a throwaway container without a folder, a secret or the Docker socket of that machine. It has the network of that machine: it reaches the internet, your local network, what the Linux machine itself offers on the network, its VPN, and in a cloud the address 169.254.169.254, which can hand out keys of the machine's role. [Rules for the firewall](docs/connect-a-project.md#the-network-of-the-container), not tried by us, are meant to close all but the internet. Docker also puts the proxy settings of `~/.docker/config.json` into the container, with the password if one is in them. Install scripts are turned off, npm takes no package from git, and pnpm runs no pnpmfile that the entry does not name; still, count on code of packages running there.
+Packages are put together on your Linux machine, in a throwaway container without a folder, a secret or the Docker socket of that machine. It has the network of that machine: it reaches the internet, your local network, what the Linux machine itself offers on the network, its VPN, and in a cloud the address 169.254.169.254, which can hand out keys of the machine's role. [Rules for the firewall](docs/connect-a-project.md#the-network-while-packages-are-built), not tried by us, are meant to close all but the internet. Docker also puts the proxy settings of `~/.docker/config.json` into the container, with the password if one is in them. Install scripts are turned off, npm takes no package from git, and pnpm runs no pnpmfile that the entry does not name; still, count on code of packages running there.
 
 Building packages and sending them is a question of its own. A program that runs under your account can type `yes` into a terminal of its own, just as it can change the file: the approval protects against mistakes and against a repository, not against such a program.
 

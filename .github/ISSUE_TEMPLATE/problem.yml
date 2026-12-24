@@ -1,0 +1,40 @@
+name: Something does not work
+description: Что-то не работает. English or Russian, as you like.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Please take out names, addresses, keys and tokens before you send. / Уберите имена, адреса, ключи и токены."
+  - type: textarea
+    id: happened
+    attributes:
+      label: What did you do, and what happened?
+      description: The command, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: check
+    attributes:
+      label: Output of pc-run --check
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: lines
+    attributes:
+      label: The lines that begin with "pc-run:"
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version of pc-run
+      description: The release, or the output of "git log -1 --format=%h" in your clone.
+    validations:
+      required: true
+  - type: input
+    id: systems
+    attributes:
+      label: Windows and Linux
+      placeholder: Windows 11 Pro 24H2, Ubuntu 24.04
+    validations:
+      required: true

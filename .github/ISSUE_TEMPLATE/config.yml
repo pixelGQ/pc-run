@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A security problem
+    url: https://github.com/pixelGQ/pc-run/security/advisories/new
+    about: Report it privately, not in an issue.
+  - name: A message you do not understand
+    url: https://github.com/pixelGQ/pc-run/blob/main/docs/troubleshooting.md
+    about: Most messages are explained here. / Большинство сообщений объяснены в docs/ru/troubleshooting.md.
