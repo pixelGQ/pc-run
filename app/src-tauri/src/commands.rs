@@ -9,6 +9,7 @@ use queue_core::now;
 use queue_core::settings::Language;
 use queue_core::source::made_up::Scene;
 use serde::Serialize;
+use std::io::ErrorKind;
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, State};
 
@@ -84,11 +85,15 @@ pub fn autostart(program: State<'_, Program>, on: bool) -> Answer {
 }
 
 #[tauri::command(async)]
-pub fn language(app: AppHandle, program: State<'_, Program>, name: String) -> Answer {
-    let language = Language::named(&name).ok_or(Failed)?;
-    program.desk().choose(language).map_err(|_| Failed)?;
+pub fn language(app: AppHandle, program: State<'_, Program>, name: String) -> Result<View, &'static str> {
+    const OTHER: &str = "other";
+    let language = Language::named(&name).ok_or(OTHER)?;
+    program.desk().choose(language).map_err(|error| match error.kind() {
+        ErrorKind::ReadOnlyFilesystem => "read_only",
+        _ => OTHER,
+    })?;
     tray::show(&app);
-    answer(&program)
+    answer(&program).map_err(|_| OTHER)
 }
 
 /// Answers when the next look has found the new folder, or after three seconds.

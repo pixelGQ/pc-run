@@ -22,6 +22,8 @@ const PATIENCE: Duration = Duration::from_secs(3);
 const MAX_FRAME: usize = 256 * 1024;
 /// The lines hold whole seconds since the start, so the start wanders a little from reading to reading.
 const SAME_START: Seconds = 5;
+/// Whoever begins again says how long he has waited in all, so the arrival stays the same but for the time on the way.
+const SAME_ARRIVAL: Seconds = 20;
 /// A job that had to begin again comes back into the line within this time, also when the whole machine starts anew.
 const COMES_BACK: Seconds = 120;
 
@@ -33,8 +35,11 @@ pub struct Greeting {
     known_at: Seconds,
     /// Those that are not there any more, and since when.
     gone: Vec<(Known, Seconds)>,
-    /// What was told about ends, as it was understood the first time.
-    ended: BTreeMap<String, Ended>,
+    /// The job behind each number that the machine gave, now and at the answer before: one that begins again gets a new number.
+    names: BTreeMap<String, String>,
+    names_before: BTreeMap<String, String>,
+    /// What was told about ends, by the machine's number and as it was understood the first time. None: that job began again.
+    ended: BTreeMap<String, Option<Ended>>,
     number: u64,
 }
 
@@ -99,6 +104,8 @@ impl Greeting {
             known: Vec::new(),
             known_at: 0,
             gone: Vec::new(),
+            names: BTreeMap::new(),
+            names_before: BTreeMap::new(),
             ended: BTreeMap::new(),
             number: 0,
         }
@@ -124,6 +131,19 @@ impl Greeting {
         }
     }
 
+    /// The jobs of the last answer, unless that was too long ago. An answer that was missed in between says nothing.
+    fn recall(&mut self, now: Seconds) -> Vec<Known> {
+        let is_recent = |at: Seconds| (0..=COMES_BACK).contains(&(now - at));
+        self.gone.retain(|(_, at)| is_recent(*at));
+        let known = std::mem::take(&mut self.known);
+        if is_recent(std::mem::replace(&mut self.known_at, now)) { known } else { Vec::new() }
+    }
+
+    fn remember(&mut self, running: &[Job], waiting: &[Job]) {
+        let keep = |jobs: &[Job], runs| jobs.iter().cloned().map(|job| Known { job, runs }).collect::<Vec<_>>();
+        self.known = [keep(running, true), keep(waiting, false)].concat();
+    }
+
     /// Lines have no numbers, so a job is known again by its words and its times.
     fn read_lines(&mut self, hello: &Value, now: Seconds) -> Option<(Vec<Job>, Vec<Job>)> {
         let lines = |name: &str| -> Option<Vec<Job>> {
@@ -132,13 +152,7 @@ impl Greeting {
             Some(lines.map(|line| self.job(&split(line), now)).collect())
         };
         let (mut running, mut waiting) = (lines("running")?, lines("queued")?);
-        let is_recent = |at: Seconds| (0..=COMES_BACK).contains(&(now - at));
-        self.gone.retain(|(_, at)| is_recent(*at));
-        // An answer that was missed in between says nothing: the jobs of the one before are still these.
-        let mut known = std::mem::take(&mut self.known);
-        if !is_recent(std::mem::replace(&mut self.known_at, now)) {
-            known.clear();
-        }
+        let mut known = self.recall(now);
         let near = |a: Option<Seconds>, b: Option<Seconds>| match (a, b) {
             (Some(a), Some(b)) => (a - b).abs() <= SAME_START,
             (a, b) => a == b,
@@ -174,16 +188,15 @@ impl Greeting {
             self.number += 1;
             job.id = self.number.to_string();
         }
-        let keep = |jobs: &[Job], runs| jobs.iter().cloned().map(|job| Known { job, runs }).collect::<Vec<_>>();
-        self.known = [keep(&running, true), keep(&waiting, false)].concat();
+        self.remember(&running, &waiting);
         Some((running, waiting))
     }
 
     /// None when the machine does not send them.
-    fn read_entries(&self, hello: &Value, boot: &str, now: Seconds) -> Option<(Vec<Job>, Vec<Job>)> {
+    fn read_entries(&mut self, hello: &Value, boot: &str, now: Seconds) -> Option<(Vec<Job>, Vec<Job>)> {
         let (mut running, mut waiting) = (Vec::new(), Vec::new());
-        for entry in hello.get("jobs")?.as_array()?.iter().take(2 * MAX_JOBS) {
-            let Ok(entry) = Entry::deserialize(entry) else { continue };
+        hello.get("jobs")?.as_array()?;
+        for entry in entries::<Entry>(hello, "jobs").take(2 * MAX_JOBS) {
             let heard = Heard {
                 owner: &entry.owner,
                 way: entry.way,
@@ -211,19 +224,61 @@ impl Greeting {
         }
         running.truncate(MAX_JOBS);
         waiting.truncate(MAX_JOBS);
+        self.name(hello, boot, &mut running, &mut waiting, now);
         Some((running, waiting))
     }
 
-    fn ends(&mut self, hello: &Value, boot: &str, now: Seconds) -> Vec<Ended> {
-        let list = hello.get("ended").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-        let mut before = std::mem::take(&mut self.ended);
-        for entry in list.iter().take(MAX_JOBS) {
-            let Ok(entry) = EndedEntry::deserialize(entry) else { continue };
-            let id = format!("{boot}-{}", entry.n);
-            let ended = before.remove(&id).unwrap_or_else(|| self.end(&id, &entry, now));
-            self.ended.insert(id, ended);
+    /// Finds the job behind each new number: the one with the same words and the same arrival that is not there any more, unless
+    /// the machine says that it ended for good. So a job that is cut off, or whose machine starts anew, stays one job.
+    fn name(&mut self, hello: &Value, boot: &str, running: &mut [Job], waiting: &mut [Job], now: Seconds) {
+        let known = self.recall(now);
+        self.names_before = std::mem::take(&mut self.names);
+        let before = &self.names_before;
+        let over: Vec<&String> = entries::<EndedEntry>(hello, "ended")
+            .filter(|entry| !entry.may_begin_again())
+            .filter_map(|entry| before.get(&format!("{boot}-{}", entry.n)))
+            .collect();
+        let there: Vec<&String> = running.iter().chain(waiting.iter()).filter_map(|job| before.get(&job.id)).collect();
+        let left = |one: &Known| !there.contains(&&one.job.id) && !over.contains(&&one.job.id);
+        self.gone.extend(known.into_iter().filter(left).map(|one| (one, now)));
+        let arrival = |job: &Job, runs: bool| if runs { job.came } else { job.since };
+        for (jobs, runs) in [(&mut *running, true), (&mut *waiting, false)] {
+            for job in jobs {
+                let back = |(one, _): &(Known, Seconds)| {
+                    let times = arrival(&one.job, one.runs).zip(arrival(job, runs));
+                    is_same(&one.job, job) && times.is_some_and(|(a, b)| (a - b).abs() <= SAME_ARRIVAL)
+                };
+                let id = self.names_before.get(&job.id).cloned().or_else(|| {
+                    let place = self.gone.iter().position(back)?;
+                    Some(self.gone.remove(place).0.job.id)
+                });
+                let number = job.id.clone();
+                job.id = id.unwrap_or_else(|| number.clone());
+                self.names.insert(number, job.id.clone());
+            }
         }
-        self.ended.values().cloned().collect()
+        self.remember(running, waiting);
+    }
+
+    /// The ends that are for good. A job that was cut off mostly begins again by itself, so its end is only told when it has not come
+    /// back in time.
+    fn ends(&mut self, hello: &Value, boot: &str, now: Seconds) -> Vec<Ended> {
+        let mut before = std::mem::take(&mut self.ended);
+        for entry in entries::<EndedEntry>(hello, "ended").take(MAX_JOBS) {
+            let number = format!("{boot}-{}", entry.n);
+            let id = self.names.get(&number).or(self.names_before.get(&number)).unwrap_or(&number);
+            let ended = before.remove(&number).unwrap_or_else(|| Some(self.end(id, &entry, now)));
+            self.ended.insert(number, ended);
+        }
+        // The machine's list is short: one that waits here can have left it already.
+        let waits = |ended: &Ended| may_begin_again(ended) && (0..=2 * COMES_BACK).contains(&(now - ended.at));
+        self.ended.extend(before.into_iter().filter(|(_, ended)| ended.as_ref().is_some_and(waits)));
+        for ended in self.ended.values_mut() {
+            let is_back = |id: &str| self.known.iter().any(|one| one.job.id == id);
+            *ended = ended.take().filter(|ended| !(may_begin_again(ended) && is_back(&ended.id)));
+        }
+        let is_sure = |ended: &&Ended| !may_begin_again(ended) || now - ended.at > COMES_BACK;
+        self.ended.values().flatten().filter(is_sure).cloned().collect()
     }
 
     fn end(&self, id: &str, entry: &EndedEntry, now: Seconds) -> Ended {
@@ -250,6 +305,27 @@ impl Greeting {
             started,
         }
     }
+}
+
+/// The entries of a list that have the agreed form.
+fn entries<'a, T: Deserialize<'a>>(hello: &'a Value, name: &str) -> impl Iterator<Item = T> + use<'a, T> {
+    let list = hello.get(name).and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+    list.iter().filter_map(|entry| T::deserialize(entry).ok())
+}
+
+impl EndedEntry {
+    fn may_begin_again(&self) -> bool {
+        self.end == "none" && is_cut(lost(&self.why))
+    }
+}
+
+fn may_begin_again(ended: &Ended) -> bool {
+    ended.lost.is_some_and(is_cut)
+}
+
+/// Not its own fault: whoever sent it sends it again.
+fn is_cut(lost: Lost) -> bool {
+    matches!(lost, Lost::Memory | Lost::TakenBack)
 }
 
 fn is_same(a: &Job, b: &Job) -> bool {
@@ -550,6 +626,7 @@ mod tests {
                 {"n":3,"owner":"tree","ran_s":5,"ago_s":1,"end":"none","why":"taken-back"},{"n":1,"ago_s":2,"end":"odd"}]}"#,
             ),
             frame(r#"{"boot":"k","jobs":[],"ended":[{"n":2,"owner":"tree","ran_s":100,"ago_s":61,"end":"passed"}]}"#),
+            frame(r#"{"boot":"k","jobs":[],"ended":[]}"#),
         ]);
         let facts = machine.read(1000);
         let (run, wait) = (&facts.running[0], &facts.waiting[0]);
@@ -559,15 +636,15 @@ mod tests {
         // It came before the pause, which its age leaves out.
         assert_eq!((wait.since, wait.paused, run.paused), (Some(957), 40, 5));
         let ends: Vec<_> = facts.ended.iter().map(|end| (&*end.id, end.result, end.lost, end.at)).collect();
-        let expected = [
-            ("k-1", Outcome::Unknown, None, 998),
-            ("k-2", Outcome::Passed, None, 950),
-            ("k-3", Outcome::NoResult, Some(Lost::TakenBack), 999),
-        ];
+        let expected = [("k-1", Outcome::Unknown, None, 998), ("k-2", Outcome::Passed, None, 950)];
         assert_eq!(ends, expected);
         assert_eq!((facts.ended[1].started, facts.ended[1].came), (Some(850), Some(820)));
         // The end stays as it was understood first, though its age wanders.
         assert_eq!(machine.read(1012).ended, [facts.ended[1].clone()]);
+        // The PC took back the room of the third one, and it has not come again.
+        let ends = machine.read(1125).ended;
+        let ends: Vec<_> = ends.iter().map(|end| (&*end.id, end.result, end.lost, end.at)).collect();
+        assert_eq!(ends, [("k-3", Outcome::NoResult, Some(Lost::TakenBack), 999)]);
     }
 
     #[test]

@@ -168,11 +168,16 @@ impl Settings {
     }
 }
 
-/// The text of a settings file and what it says; None when there is none that can be used.
-pub(crate) fn load(path: &Path) -> Option<(String, Value)> {
-    let text = read(path).ok()?;
-    let file = object(&text)?;
-    Some((text, file))
+/// The text of a settings file and what it says; None when there is none or it is no JSON. An error when nobody can tell now, as
+/// another program holds it.
+pub(crate) fn load(path: &Path) -> io::Result<Option<(String, Value)>> {
+    match read(path) {
+        Ok(text) => Ok(object(&text).map(|file| (text, file))),
+        Err(error) => match error.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::InvalidData | io::ErrorKind::FileTooLarge => Ok(None),
+            _ => Err(error),
+        },
+    }
 }
 
 pub(crate) fn object(text: &str) -> Option<Value> {

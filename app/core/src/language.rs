@@ -1,5 +1,6 @@
 //! The chosen language. It is one value in the owner's settings file, and everything else in there stays as it is, byte for byte.
-//! While that file is missing or cannot be read, the choice stands in a small file of the program's own beside it.
+//! While that file is missing or no JSON, the choice stands in a small file of the program's own beside it. One that is only held by
+//! another program, or that is read-only, is no reason for that: then the choice fails.
 
 use crate::files;
 use crate::settings::{self, Language, Settings};
@@ -26,23 +27,27 @@ impl LanguageStore {
         Self::Files { own: settings.with_file_name("language.json"), settings }
     }
 
-    /// The settings file counts as soon as it can be read, whoever wrote it.
-    pub fn read(&self) -> Language {
-        match self {
-            Self::Files { settings, own } => match settings::load(settings) {
+    /// The settings file counts as soon as it is right, whoever wrote it. An error: nobody can tell now.
+    pub fn read(&self) -> io::Result<Language> {
+        Ok(match self {
+            Self::Files { settings, own } => match settings::load(settings)? {
                 Some((text, _)) => Settings::parse(&text).language,
                 None => Settings::load(own).language,
             },
             Self::Memory(language) => *language,
-        }
+        })
     }
 
+    /// The kind `ReadOnlyFilesystem` also stands for a settings file that its owner has made read-only.
     pub fn write(&mut self, language: Language) -> io::Result<()> {
         match self {
-            Self::Files { settings, own } => match settings::load(settings) {
+            Self::Files { settings, own } => match settings::load(settings)? {
                 Some((text, file)) => {
                     let changed = with_language(&text, file, language).ok_or(io::ErrorKind::InvalidData)?;
                     if changed != text {
+                        if fs::metadata(&*settings)?.permissions().readonly() {
+                            return Err(io::ErrorKind::ReadOnlyFilesystem.into());
+                        }
                         files::replace(settings, &changed)?;
                     }
                     // Not read any more; it only must not come back when the settings file is broken one day.

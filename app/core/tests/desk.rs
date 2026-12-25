@@ -133,12 +133,45 @@ fn without_a_readable_settings_file_the_language_stands_beside_it() {
         assert_eq!(desk.settings.language, Language::Russian);
         // The file is there and right again: it counts, and the other one goes with the next choice.
         fs::write(&file, r#"{"language":"en"}"#).unwrap();
-        assert_eq!(LanguageStore::beside(file.clone()).read(), Language::English);
+        assert_eq!(LanguageStore::beside(file.clone()).read().unwrap(), Language::English);
         desk.choose(Language::Auto).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), r#"{"language":"auto"}"#);
         assert!(!file.with_file_name("language.json").exists());
         assert!(Settings::load(&file).problems.is_empty());
     }
+}
+
+#[test]
+fn a_settings_file_that_cannot_be_read_now_keeps_the_language() {
+    let folder = Folder::new("desk-language-held");
+    let file = folder.0.join("settings.json");
+    fs::write(&file, r#"{"language":"ru"}"#).unwrap();
+    let mut watcher = watcher(&file);
+    let mut desk = Desk::new(LanguageStore::beside(file.clone()));
+    // Any trouble but "not there" and "no JSON" will do; on Windows it is mostly another program that holds the file.
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert!(desk.choose(Language::English).is_err());
+    desk.take(watcher.look(NOW), NOW);
+    assert_eq!(desk.settings.language, Language::Russian);
+    assert!(!file.with_file_name("language.json").exists());
+}
+
+#[test]
+fn a_read_only_settings_file_is_not_replaced() {
+    let folder = Folder::new("desk-language-read-only");
+    let file = folder.0.join("settings.json");
+    fs::write(&file, r#"{"language":"ru"}"#).unwrap();
+    let mut permissions = fs::metadata(&file).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&file, permissions).unwrap();
+    let mut desk = Desk::new(LanguageStore::beside(file.clone()));
+    assert_eq!(desk.choose(Language::English).unwrap_err().kind(), std::io::ErrorKind::ReadOnlyFilesystem);
+    assert_eq!(desk.settings.language, Language::Russian);
+    assert_eq!(fs::read_to_string(&file).unwrap(), r#"{"language":"ru"}"#);
+    assert!(fs::metadata(&file).unwrap().permissions().readonly());
+    // What stands there already needs no writing.
+    desk.choose(Language::Russian).unwrap();
 }
 
 #[test]

@@ -61,7 +61,7 @@ fn picture(settings: &Settings, name: &str, scene: &Value) -> Value {
 
 enum Reader {
     Queue,
-    Greeting(Relay),
+    Greeting(Box<Relay>),
     Other,
 }
 
@@ -69,7 +69,7 @@ impl Reader {
     fn new(source: &Connector) -> Self {
         match &source.kind {
             Kind::Queue { .. } => Self::Queue,
-            Kind::Greeting(machine) => Self::Greeting(Relay::new(machine)),
+            Kind::Greeting(machine) => Self::Greeting(Box::new(Relay::new(machine))),
             Kind::Status { .. } => Self::Other,
         }
     }

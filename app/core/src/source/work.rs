@@ -22,7 +22,7 @@ pub enum Kind {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Work {
     pub kind: Kind,
-    /// The script's file or the program; empty for the kinds that say enough, and when there is none.
+    /// The script's file. Of a command there is no name: nobody can surely tell a program from a part of a value.
     pub name: String,
 }
 
@@ -43,7 +43,6 @@ const BESIDES: &str = "echo printf export set unset mkdir rm cp mv ls cat head t
     pwd test [ pushd";
 /// What can stand in front of a command, and what is none.
 const BEFORE: &str = "do then else if while time sudo env exec bash sh";
-const SHELL: &str = "for case esac done fi";
 const SCRIPTS: [&str; 9] = [".sh", ".py", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".ps1"];
 
 fn among(list: &str, word: &str) -> bool {
@@ -53,9 +52,7 @@ fn among(list: &str, word: &str) -> bool {
 impl Work {
     /// Whatever could be a value and not a name is left out: a command can hold a password anywhere.
     pub fn of(command: &str) -> Self {
-        let escapes = command.contains('\\');
         let command = without_values(command);
-        let command = in_a_shell(&command);
         let parts: Vec<Vec<&str>> = command.split([';', '|', '&', '(', ')', '`']).filter_map(words).collect();
         if let Some(kind) = parts.iter().flatten().find_map(|word| kind(word)) {
             return Self { kind, name: String::new() };
@@ -64,16 +61,7 @@ impl Work {
         if let Some(script) = parts.iter().flatten().filter_map(|word| name(word)).find(is_file) {
             return Self { kind: Kind::Script, name: text::clean(script, NAME) };
         }
-        let programs = parts.iter().filter_map(|words| words.first()).filter(|word| !among(SHELL, word));
-        let named = |word: &str| word.starts_with(|char: char| char.is_ascii_alphabetic() || "./~".contains(char));
-        // Behind a quote or a variable nobody can tell a program from the rest of a value.
-        let is_plain = |word: &&str| {
-            let before = &command[..word.as_ptr().addr() - command.as_ptr().addr()];
-            !escapes && !before.contains(['\'', '"', '$'])
-        };
-        let program = programs.into_iter().find(|word| named(word)).filter(|word| is_plain(word));
-        let name = program.and_then(|word| name(word)).map(|name| text::clean(name, NAME));
-        Self { kind: Kind::Command, name: name.unwrap_or_default() }
+        Self { kind: Kind::Command, name: String::new() }
     }
 }
 
@@ -101,20 +89,15 @@ fn without_values(command: &str) -> String {
     left + rest
 }
 
-/// What `bash -c '...'` runs.
-fn in_a_shell(command: &str) -> &str {
-    let mut words = command.split_ascii_whitespace();
-    let is_shell = matches!(words.next(), Some("bash" | "sh"))
-        && words.next().is_some_and(|option| option.starts_with('-') && option.ends_with('c'))
-        && words.next().is_some_and(|word| word.starts_with(['\'', '"']));
-    command.split_once(['\'', '"']).filter(|_| is_shell).map_or(command, |(_, inside)| inside)
-}
-
 /// One simple command without its options and variables. None for one that only brings something along.
 fn words(command: &str) -> Option<Vec<&str>> {
+    let around = |char: char| "'\"{}!".contains(char);
     let mut words = command
-        .split(|char: char| char.is_whitespace() || "'\"{}!".contains(char))
-        .filter(|word| !word.is_empty() && !word.starts_with(['-', '<', '>', '$']) && !assigns(word))
+        .split_whitespace()
+        // The whole word, before it is taken apart: a value can hold these signs too.
+        .filter(|word| !assigns(word.trim_start_matches(around)))
+        .flat_map(|word| word.split(around))
+        .filter(|word| !word.is_empty() && !word.starts_with(['-', '<', '>', '$']))
         .skip_while(|word| among(BEFORE, word))
         .peekable();
     // A line break after it can have become a space: what follows the folder is the next command.
@@ -126,11 +109,11 @@ fn words(command: &str) -> Option<Vec<&str>> {
     (!brings).then(|| words.collect())
 }
 
-/// `NAME=value`
+/// `NAME=value` or `NAME+=value`
 fn assigns(word: &str) -> bool {
-    word.split_once('=').is_some_and(|(name, _)| {
-        !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-    })
+    word.split_once('=')
+        .map(|(name, _)| name.strip_suffix('+').unwrap_or(name))
+        .is_some_and(|name| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'))
 }
 
 /// By the parts of a path or name: `apps/shop/tests/cart.py` and `npm run test:unit` are tests, `test-tools` is not.
@@ -184,8 +167,8 @@ mod tests {
             ("rc=0; python3 -I -B tools/release.py -", Kind::Script, "release.py"),
             ("echo \"node $(node -p process.versions.node)\"; cd apps/", Kind::Command, ""),
             ("for v in ${!SHOP_@}; do case $v in *_X) unset $v;; esac", Kind::Command, ""),
-            ("if ./node_modules/.bin/thing; then", Kind::Command, "thing"),
-            ("bash -c '(cd apps/shop && ./node_modules/.bin/thing --fast", Kind::Command, "thing"),
+            ("if ./node_modules/.bin/thing; then", Kind::Command, ""),
+            ("bash -c '(cd apps/shop && ./node_modules/.bin/thing --fast", Kind::Command, ""),
             ("echo /Td6WFoAAATm1rRGAgAhARwAAAAQz1jM4FJDF2", Kind::Command, ""),
             ("cd", Kind::Command, ""),
             ("", Kind::Command, ""),
@@ -199,30 +182,26 @@ mod tests {
 
     #[test]
     fn a_value_is_no_name() {
-        for (command, name) in [
-            ("API_KEY=\"hunter2\" ./deploy prod", "deploy"),
-            ("API_KEY='hunter2' ./deploy prod", "deploy"),
-            ("API_KEY=hunter2 ./deploy prod", "deploy"),
-            ("API_KEY='a'\"hunter2\" ./deploy", "deploy"),
-            ("export API_KEY=\"hunter2\"; ./deploy", "deploy"),
-            ("export API_KEY=\"a;hunter2 b\"; ./deploy", "deploy"),
-            ("env API_KEY='a hunter2' ./deploy", "deploy"),
-            ("bash -c 'API_KEY=\"hunter2\" ./deploy", "deploy"),
-            ("API_KEY=\"a hunter2", ""),
-            ("API_KEY=\"a \\\"b hunter2\" ./deploy", ""),
-            ("API_KEY=a\\ hunter2 ./deploy", ""),
-            ("API_KEY=x\"a hunter2\" ./deploy", ""),
-            ("API_KEY=$(cat a) hunter2", ""),
-            ("echo \"a; hunter2 b\"", ""),
-            ("bash -c ./deploy 'hunter2'", "deploy"),
-            ("./deploy hunter2 --key hunter2 --key=\"hunter2\"", "deploy"),
-            ("curl https://user:hunter2@example.org/x", "curl"),
-            ("https://user:hunter2@example.org", ""),
-            ("curl https://user:secret@example.sh", "curl"),
+        for command in [
+            "API_KEY=\"hunter2\" ./deploy prod",
+            "API_KEY=a!hunter2 ./deploy",
+            "API_KEY=a{hunter2 ./deploy",
+            "API_KEY+=ab/hunter2 ./deploy",
+            "API_KEY=a!hunter2.py ./deploy",
+            "API_KEY+=ab/hunter2.py ./deploy",
+            "bash -c 'API_KEY=a!hunter2.py ./deploy",
+            "API_KEY='a'\"hunter2.py\" ./deploy",
+            "export API_KEY=\"a;hunter2.py b\"; ./deploy",
+            "./deploy --key=\"hunter2.py\" --key=hunter2.py",
+            "hunter2",
+            "curl https://user:hunter2@example.org/x",
+            "curl https://user:secret@example.sh",
         ] {
-            assert_eq!(Work::of(command), Work { kind: Kind::Command, name: name.into() }, "{command}");
+            assert_eq!(Work::of(command), Work { kind: Kind::Command, name: String::new() }, "{command}");
         }
         let script = Work { kind: Kind::Script, name: "release.py".into() };
-        assert_eq!(Work::of("API_KEY=\"hunter2.py\" python3 tools/release.py"), script);
+        for value in ["\"hunter2.py\"", "a!hunter2.py", "hunter2"] {
+            assert_eq!(Work::of(&format!("API_KEY={value} python3 tools/release.py")), script);
+        }
     }
 }

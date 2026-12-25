@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 const END: &str = ".jsonl";
 /// Longer lines are nobody's.
 const MAX_LINE: usize = 4096;
+/// So many old days go when a new one begins. More than one, to catch up; few, because a wrong clock makes all days old.
+const GO_AT_A_TIME: usize = 2;
 
 pub struct Journal {
     folder: PathBuf,
@@ -82,9 +84,9 @@ impl Journal {
     fn forget_old_days(&self, today: &str) {
         let kept = i64::try_from(self.days).unwrap_or(i64::MAX);
         let is_old = |day: &String| number(today) - number(day) >= kept;
-        for day in self.days().unwrap_or_default().iter().filter(|day| is_old(day)) {
-            let _ = fs::remove_file(self.folder.join(format!("{day}{END}")));
-        }
+        let days = self.days().unwrap_or_default();
+        let went = |day: &&String| fs::remove_file(self.folder.join(format!("{day}{END}"))).is_ok();
+        days.iter().filter(|day| is_old(day)).filter(went).take(GO_AT_A_TIME).for_each(drop);
     }
 }
 
@@ -172,6 +174,20 @@ mod tests {
         }
         assert_eq!(journal.days().unwrap(), ["2026-01-04", "2026-01-05", "2026-01-06"]);
         assert!(folder.0.join("notes.txt").exists());
+    }
+
+    #[test]
+    fn a_wrong_clock_does_not_delete_the_history() {
+        let folder = Folder::new("clock");
+        let journal = Journal::new(folder.0.clone(), 30, 10_000);
+        for day in 1..=25 {
+            assert!(journal.add(&format!("2026-01-{day:02}"), &[at(day)]).unwrap());
+        }
+        for _ in 0..3 {
+            assert!(journal.add("2026-07-25", &[at(1)]).unwrap());
+        }
+        assert_eq!(journal.days().unwrap().len(), 23 + 1);
+        assert_eq!(journal.read("2026-01-25"), [at(25)]);
     }
 
     #[test]

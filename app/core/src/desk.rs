@@ -114,7 +114,7 @@ pub struct Desk {
 impl Desk {
     /// The language is known from the first moment on, before anybody has looked.
     pub fn new(language: LanguageStore) -> Self {
-        let settings = Settings { language: language.read(), ..Settings::default() };
+        let settings = Settings { language: language.read().unwrap_or_default(), ..Settings::default() };
         Self { settings, picture: Picture::default(), pause: PauseStore::Memory(None), language }
     }
 
@@ -129,7 +129,8 @@ impl Desk {
         if look.settings.pause_file != self.settings.pause_file {
             self.pause = look.settings.pause_file.clone().map_or(PauseStore::Memory(None), PauseStore::File);
         }
-        self.settings = Settings { language: self.language.read(), ..look.settings };
+        let language = self.language.read().unwrap_or(self.settings.language);
+        self.settings = Settings { language, ..look.settings };
         self.picture = look.picture;
         self.picture.set_pause(self.pause.read(now));
     }
@@ -154,7 +155,7 @@ impl Desk {
 
     pub fn choose(&mut self, language: Language) -> io::Result<()> {
         self.language.write(language)?;
-        self.settings.language = self.language.read();
+        self.settings.language = language;
         Ok(())
     }
 }

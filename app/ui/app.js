@@ -424,8 +424,8 @@ async function ask(control, command, input, problem) {
   try {
     receive(await invoke(command, input));
     return true;
-  } catch {
-    line.textContent = problem();
+  } catch (error) {
+    line.textContent = problem(error);
     fit();
     return false;
   } finally {
@@ -462,7 +462,7 @@ $("#autostart").addEventListener("change", async event => {
   input.focus();
 });
 $("#languages").addEventListener("change", async event => {
-  await ask(event.currentTarget, "language", { name: chosen("language") }, () => t.languageFailed);
+  await ask(event.currentTarget, "language", { name: chosen("language") }, error => error === "read_only" ? t.languageReadOnly : t.languageFailed);
   const now = $(`[name=language][value=${view.language_choice}]`);
   now.checked = true;
   now.focus();

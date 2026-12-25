@@ -30,5 +30,9 @@ A machine that also sends these is read by them, and the lines are left aside:
 - `ended`: the last ones, `[{"n":6,"owner":"shop-cart","title":"npm test","waited_s":30,"ran_s":100,"ago_s":5,"end":"none","why":"memory"}]`.
   `end` is `passed`, `failed`, `stopped` or `none`; `why` is for `none`: `memory`, `disk`, `time`, `client`, `packages` or `taken-back`.
 
+A job that is cut off or whose machine starts anew comes again with a new `n`. It is known by its owner, its title and its arrival, which is now without
+`age_s`, `waited_s` and `pause_s`, so whoever sends it again also says how long it has waited in all. An end with `memory` or `taken-back` counts
+only when the job has not come back after two minutes.
+
 Unknown keys are ignored, and an entry that is not of this form is passed over. A command can hold a password, so it is neither shown nor written:
-the window says the kind of work, such as "Tests", and the name of a script or program where that is surely no value.
+the window says the kind of work, such as "Tests", and the file's name of a script.

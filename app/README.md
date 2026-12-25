@@ -31,8 +31,9 @@ Two more keys of a `greeting`: `memory_mb`, what the machine takes while it is o
 (leave it out when the machine also has a place in a `queue`, or it counts twice), and `owners`, such as
 `{ "blog-": "blog" }`: jobs whose owner's name begins so belong to that project instead of `project`.
 
-A wrong value is left out and named in the settings view; the rest stays in use. While the file is missing or cannot be read at
-all, a language chosen in the settings view stands in `language.json` beside it; as soon as the settings file can be read, it counts.
+A wrong value is left out and named in the settings view; the rest stays in use. While the file is missing or no
+JSON, a language chosen in the settings view stands in `language.json` beside it; as soon as the settings file is right, it counts. A settings
+file that is read-only or held by another program is left alone, and the view says that the language stays as it was.
 
 ## The pause file
 
@@ -48,7 +49,7 @@ The program writes the file whole and moves it into place, and removes it when t
 ## Install and remove
 
 Run the installer; it is for the current user only and not signed, so SmartScreen asks once (More info, Run anyway).
-Silently: `"Test Queue_0.3.1_x64-setup.exe" /S`. To remove everything, the settings included:
+Silently: `"Test Queue_0.4.1_x64-setup.exe" /S`. To remove everything, the settings included:
 
 ```bat
 "%LOCALAPPDATA%\Test Queue\uninstall.exe" /S /DELETEAPPDATA

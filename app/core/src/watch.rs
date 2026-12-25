@@ -26,6 +26,8 @@ const ROW: Seconds = 60;
 const EARLIER: Seconds = 15;
 /// What a job with a machine of its own usually takes, from so many of the last ones.
 const USUAL_OF: usize = 9;
+/// Times from a source wander a little. A job whose start is later than this has begun again between two looks.
+const SAME_START: Seconds = 5;
 /// Reading back the history at the start.
 const DAYS_BACK: Seconds = 2;
 /// The latest ones are enough, and whatever a source says, the memory has an end.
@@ -288,7 +290,11 @@ impl Watch {
                     continue;
                 }
                 let Some(track) = self.follow(key, job) else { continue };
-                if runs && track.started.is_none() {
+                let is_later = |start: Seconds| job.since.is_some_and(|since| since - start > SAME_START);
+                if runs && track.started.is_some_and(is_later) {
+                    track.again += 1;
+                    track.started = job.since;
+                } else if runs && track.started.is_none() {
                     let start = job.since.unwrap_or(now);
                     // It was not in the line at the last look, so it came and started since then.
                     let at_once = seen.is_some_and(|seen| start >= seen).then_some(start);
