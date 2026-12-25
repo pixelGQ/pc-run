@@ -24,6 +24,8 @@ const MAX_FRAME: usize = 256 * 1024;
 const SAME_START: Seconds = 5;
 /// Whoever begins again says how long he has waited in all, so the arrival stays the same but for the time on the way.
 const SAME_ARRIVAL: Seconds = 20;
+/// The same when the machine had to start first: that and the sending come on top.
+const ARRIVAL_AFTER_A_START: Seconds = 90;
 /// A job that had to begin again comes back into the line within this time, also when the whole machine starts anew.
 const COMES_BACK: Seconds = 120;
 
@@ -36,8 +38,8 @@ pub struct Greeting {
     /// Those that are not there any more, and since when.
     gone: Vec<(Known, Seconds)>,
     /// The job behind each number that the machine gave, now and at the answer before: one that begins again gets a new number.
-    names: BTreeMap<String, String>,
-    names_before: BTreeMap<String, String>,
+    names: BTreeMap<String, Known>,
+    names_before: BTreeMap<String, Known>,
     /// What was told about ends, by the machine's number and as it was understood the first time. None: that job began again.
     ended: BTreeMap<String, Option<Ended>>,
     number: u64,
@@ -47,6 +49,14 @@ pub struct Greeting {
 struct Known {
     job: Job,
     runs: bool,
+    /// The start of the machine at which it was seen.
+    boot: String,
+}
+
+impl Known {
+    fn arrived(&self) -> Option<Seconds> {
+        if self.runs { self.job.came } else { self.job.since }
+    }
 }
 
 /// A line taken apart, or an entry of `jobs`.
@@ -140,7 +150,8 @@ impl Greeting {
     }
 
     fn remember(&mut self, running: &[Job], waiting: &[Job]) {
-        let keep = |jobs: &[Job], runs| jobs.iter().cloned().map(|job| Known { job, runs }).collect::<Vec<_>>();
+        let one = |job: &Job, runs| Known { job: job.clone(), runs, boot: String::new() };
+        let keep = |jobs: &[Job], runs| jobs.iter().map(|job| one(job, runs)).collect::<Vec<_>>();
         self.known = [keep(running, true), keep(waiting, false)].concat();
     }
 
@@ -237,27 +248,40 @@ impl Greeting {
         let over: Vec<&String> = entries::<EndedEntry>(hello, "ended")
             .filter(|entry| !entry.may_begin_again())
             .filter_map(|entry| before.get(&format!("{boot}-{}", entry.n)))
+            .map(|one| &one.job.id)
             .collect();
-        let there: Vec<&String> = running.iter().chain(waiting.iter()).filter_map(|job| before.get(&job.id)).collect();
+        let there = running.iter().chain(waiting.iter()).filter_map(|job| before.get(&job.id));
+        let there: Vec<&String> = there.map(|one| &one.job.id).collect();
         let left = |one: &Known| !there.contains(&&one.job.id) && !over.contains(&&one.job.id);
         self.gone.extend(known.into_iter().filter(left).map(|one| (one, now)));
-        let arrival = |job: &Job, runs: bool| if runs { job.came } else { job.since };
         for (jobs, runs) in [(&mut *running, true), (&mut *waiting, false)] {
             for job in jobs {
-                let back = |(one, _): &(Known, Seconds)| {
-                    let times = arrival(&one.job, one.runs).zip(arrival(job, runs));
-                    is_same(&one.job, job) && times.is_some_and(|(a, b)| (a - b).abs() <= SAME_ARRIVAL)
-                };
-                let id = self.names_before.get(&job.id).cloned().or_else(|| {
-                    let place = self.gone.iter().position(back)?;
-                    Some(self.gone.remove(place).0.job.id)
-                });
                 let number = job.id.clone();
-                job.id = id.unwrap_or_else(|| number.clone());
-                self.names.insert(number, job.id.clone());
+                if let Some(before) = self.names_before.get(&number) {
+                    job.id.clone_from(&before.job.id);
+                    // The same number is the same try: its times stay, also when a clock was set or the PC slept.
+                    if before.runs == runs {
+                        (job.since, job.came) = (before.job.since, before.job.came);
+                    }
+                } else if let Some(place) = self.place_of(job, runs, boot) {
+                    job.id = self.gone.remove(place).0.job.id;
+                }
+                self.names.insert(number, Known { job: job.clone(), runs, boot: boot.into() });
             }
         }
-        self.remember(running, waiting);
+        self.known = self.names.values().cloned().collect();
+    }
+
+    /// Where among those that are gone the one stands that has come back as this job: the nearest by its arrival.
+    fn place_of(&self, job: &Job, runs: bool, boot: &str) -> Option<usize> {
+        let arrived = if runs { job.came } else { job.since }?;
+        let gone = self.gone.iter().enumerate().filter(|(_, (one, _))| is_same(&one.job, job));
+        let later = gone.filter_map(|(place, (one, _))| {
+            let later = arrived - one.arrived()?;
+            let most = if one.boot == boot { SAME_ARRIVAL } else { ARRIVAL_AFTER_A_START };
+            (-SAME_ARRIVAL..=most).contains(&later).then_some((later.abs(), place))
+        });
+        later.min().map(|(_, place)| place)
     }
 
     /// The ends that are for good. A job that was cut off mostly begins again by itself, so its end is only told when it has not come
@@ -266,7 +290,8 @@ impl Greeting {
         let mut before = std::mem::take(&mut self.ended);
         for entry in entries::<EndedEntry>(hello, "ended").take(MAX_JOBS) {
             let number = format!("{boot}-{}", entry.n);
-            let id = self.names.get(&number).or(self.names_before.get(&number)).unwrap_or(&number);
+            let known = self.names.get(&number).or(self.names_before.get(&number));
+            let id = known.map_or(&number, |one| &one.job.id);
             let ended = before.remove(&number).unwrap_or_else(|| Some(self.end(id, &entry, now)));
             self.ended.insert(number, ended);
         }
@@ -589,6 +614,35 @@ mod tests {
         // After a long silence nobody can tell.
         machine.read(1030);
         assert!(!ids(&jobs).contains(&machine.read(1300).running[0].id));
+    }
+
+    #[test]
+    fn a_machine_that_starts_anew_gives_its_jobs_more_time() {
+        let waits = |boot: &str, waited: &[i64]| {
+            let one = |(n, waited): (usize, &i64)| {
+                format!(r#"{{"n":{n},"owner":"a","title":"t","state":"waiting","age_s":{waited}}}"#)
+            };
+            let jobs: Vec<_> = waited.iter().enumerate().map(one).collect();
+            frame(&format!(r#"{{"boot":"{boot}","jobs":[{}]}}"#, jobs.join(",")))
+        };
+        // The second try says 40 s less than have gone by.
+        for (boot, late, is_known) in
+            [("x", 40, true), ("x", 90, true), ("x", 91, false), ("k", 20, true), ("k", 40, false)]
+        {
+            let empty = frame(&format!(r#"{{"boot":"{boot}","jobs":[]}}"#));
+            let again = waits(boot, &[160 - late]);
+            let again = String::from_utf8_lossy(&again[5..]).replace(r#""n":0"#, r#""n":7"#);
+            let mut machine = relay(vec![waits("k", &[100]), Vec::new(), empty, frame(&again)]);
+            let first = machine.read(1000).waiting[0].id.clone();
+            machine.read(1010);
+            machine.read(1050);
+            assert_eq!(machine.read(1060).waiting[0].id == first, is_known, "{boot} {late}");
+        }
+        // Of two with the same words each finds itself, by the nearest arrival.
+        let mut machine = relay(vec![waits("k", &[100, 40]), waits("x", &[75, 135])]);
+        let ids = |jobs: Vec<Job>| jobs.into_iter().map(|job| job.id).collect::<Vec<_>>();
+        assert_eq!(ids(machine.read(1000).waiting), ["k-0", "k-1"]);
+        assert_eq!(ids(machine.read(1040).waiting), ["k-1", "k-0"]);
     }
 
     #[test]

@@ -55,7 +55,8 @@ pub struct Watch {
     tracks: Vec<Track>,
     /// Over and written, back to yesterday.
     records: Vec<Record>,
-    /// Ends that were told and are known already.
+    /// Ends that are known already, told or written without a word. An end that is told late, after a machine was off for long, must
+    /// not become a second job.
     told: BTreeSet<Key>,
     /// So many new jobs each source may still bring.
     room_for_new: BTreeMap<String, f64>,
@@ -455,7 +456,9 @@ impl Watch {
     fn settle(&mut self, now: Seconds) -> Vec<Line> {
         let settled =
             |track: &mut Track| track.over.is_some_and(|over| over.told || !(0..SETTLED).contains(&(now - over.at)));
-        let over: Vec<Record> = self.tracks.extract_if(.., settled).map(|track| track.record(now)).collect();
+        let over: Vec<Track> = self.tracks.extract_if(.., settled).collect();
+        self.told.extend(over.iter().map(|track| track.key.clone()));
+        let over: Vec<Record> = over.iter().map(|track| track.record(now)).collect();
         // Enough for the usual length of checks; the sum of the day and of the last hour need less.
         let from = self.zone.midnight(now) - DAYS_BACK * 24 * 3600;
         self.records.retain(|record| record.ended >= from);

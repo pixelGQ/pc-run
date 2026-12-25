@@ -9,7 +9,7 @@ use queue_core::source::{Answer, Source};
 use queue_core::watch::{Around, Watch};
 use queue_engine::history::{End, Line, Lost, Record};
 use queue_engine::journal::Journal;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -35,6 +35,62 @@ fn relay(answers: Vec<Value>) -> Machine {
         }
     });
     Machine { port, project: "shop".into(), owners: vec![("blog-".into(), "blog".into())], memory_mb: None }
+}
+
+/// The history after these answers, one for each time.
+fn history(name: &str, looks: Vec<(i64, Value)>) -> Vec<Record> {
+    let (times, answers): (Vec<_>, Vec<_>) = looks.into_iter().unzip();
+    let machine = relay(answers);
+    let connector = Connector { name: "Machine".into(), kind: Kind::Greeting(machine.clone()) };
+    let folder = Folder::new(name);
+    let journal = || Journal::new(folder.0.join("history"), 30, 100_000);
+    let (mut reader, mut watch) = (Greeting::new(machine), Watch::new(journal(), START, Zone(0)));
+    for at in times {
+        let mut sources = [(connector.clone(), reader.read(START + at))];
+        watch.see(START + at, Zone(0), &mut sources, Around::default());
+    }
+    let job = |line| if let Line::Job(record) = line { Some(record) } else { None };
+    journal().read("2026-12-23").into_iter().filter_map(job).collect()
+}
+
+fn runs(n: u64, age: i64) -> Value {
+    json!({"n": n, "owner": "a", "title": "npm test", "state": "running", "age_s": age, "waited_s": 5})
+}
+
+#[test]
+fn a_cut_job_is_written_once_when_the_machine_stays_off() {
+    let cut = |ago: i64| json!([{"n": 1, "owner": "a", "title": "npm test", "ran_s": 30, "waited_s": 5, "ago_s": ago, "end": "none", "why": "taken-back"}]);
+    let mut looks = vec![
+        (0, json!({"boot": "k", "jobs": [runs(1, 20)], "ended": []})),
+        (10, json!({"boot": "k", "jobs": [], "ended": cut(1)})),
+    ];
+    looks.extend((2..30).map(|n| (n * 10, Value::Null)));
+    looks.extend((30..60).map(|n| (n * 10, json!({"boot": "k", "jobs": [], "ended": cut(n * 10 - 9)}))));
+    let records = history("cut-once", looks);
+    assert_eq!(records.iter().map(|one| one.end).collect::<Vec<_>>(), [End::Unknown]);
+}
+
+#[test]
+fn a_cut_job_that_does_not_come_back_has_no_result() {
+    // Looks are not exactly ten seconds apart.
+    for step in [7, 10, 13, 29, 60] {
+        let cut = |ago: i64| json!([{"n": 1, "owner": "a", "title": "npm test", "ran_s": 30, "ago_s": ago, "end": "none", "why": "memory"}]);
+        let mut looks = vec![(0, json!({"boot": "k", "jobs": [runs(1, 20)], "ended": []}))];
+        looks.extend((1..60).map(|n| (n * step, json!({"boot": "k", "jobs": [], "ended": cut(n * step - 1)}))));
+        let records = history(&format!("cut-{step}"), looks);
+        assert_eq!(records.iter().map(|one| one.lost).collect::<Vec<_>>(), [Some(Lost::Memory)], "{step}");
+    }
+}
+
+#[test]
+fn a_clock_that_jumps_is_no_new_beginning() {
+    // Set ahead by half a minute, and asleep for an hour: the job itself ran ten seconds longer each time.
+    let look = |at, age| (at, json!({"boot": "k", "jobs": [runs(1, age)], "ended": []}));
+    let mut looks = vec![look(0, 20), look(10, 30), look(50, 40), look(3650, 50), look(3660, 60)];
+    looks.push((3670, json!({"boot": "k", "jobs": [], "ended": [{"n": 1, "ago_s": 1, "end": "passed"}]})));
+    let records = history("clock", looks);
+    let said: Vec<_> = records.iter().map(|one| (one.again, one.started, one.end)).collect();
+    assert_eq!(said, [(0, Some(START - 20), End::Passed)]);
 }
 
 #[test]
