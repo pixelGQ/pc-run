@@ -13,6 +13,7 @@ let view = null;      // the last answer of the program
 let received = 0;     // when it came, on the clock of the page
 let t = null;         // the words in the language of the view
 let shown = "";       // what the page was drawn from
+let shownMemory = ""; // the same for the memory, which changes at every look
 let all = false;      // whether all waiting jobs are shown
 let height = 0;       // what the window was asked to be
 
@@ -162,15 +163,23 @@ function runningTime(job) {
 
 function waitingTime(job) {
   const when = make("div", "when");
-  if (!view.picture.pause) when.append(make("span", "", t.place(job.turn)));
-  if (job.since !== null) when.append(make("span", job.late ? "bad" : "", t.waits(length(now() - job.since))));
+  // In a pause nothing starts, and nobody waits too long.
+  const { pause } = view.picture;
+  if (!pause) when.append(make("span", "", job.starts_in === null ? t.place(job.turn) : t.startsIn(length(roundUp(job.starts_in)))));
+  if (job.since !== null) {
+    const waits = length(now() - job.since);
+    when.append(job.late && !pause ? make("span", "bad", t.waitsLong(waits)) : make("span", "", t.waits(waits)));
+  }
   return when;
 }
 
-/* What it waits for, and about when it starts. In a pause the heading says it for all. */
-function reason({ why, starts_in }) {
-  if (view.picture.pause) return "";
-  return [why && t.why[why], starts_in !== null && t.startsIn(Math.ceil(starts_in / 60))].filter(Boolean).join(", ");
+/* What it waits for. In a pause the heading says it for all. */
+function reason({ why }) {
+  return why && !view.picture.pause ? t.why[why] : "";
+}
+
+function roundUp(seconds) {
+  return Math.ceil(seconds / 60) * 60;
 }
 
 function length(seconds) {
@@ -232,12 +241,11 @@ function showMemory(memory) {
 }
 
 function showQueue() {
-  const { sources, running, waiting, last, pause, memory, can_pause } = view.picture;
+  const { sources, running, waiting, last, pause, can_pause } = view.picture;
   const quiet = !running.length && !waiting.length;
   const names = answer => sources.filter(one => one.answer === answer).map(one => one.name).join(", ");
   const silent = sources.filter(one => one.answer === "failed");
   put("#queue-title", headline(silent));
-  showMemory(memory);
 
   const notes = [];
   if (names("failed")) notes.push(t.noAnswer(names("failed")));
@@ -260,7 +268,8 @@ function showQueue() {
   const few = !all && waiting.length > FIRST + 1;
   list("#waiting", (pause ? t.later : t.wait)(waiting.length), few ? waiting.slice(0, FIRST) : waiting, waitingTime, start, reason);
   $("#more").hidden = waiting.length <= FIRST + 1;
-  put("#more", few ? t.more(waiting.length - FIRST) : t.less);
+  $("#more").setAttribute("aria-expanded", String(all));
+  put("#more", few ? t.more(waiting.length - FIRST, pause ? 0 : waiting.slice(FIRST).filter(job => job.late).length) : t.less);
   const lost = last.filter(job => job.result === "lost");
   list("#last", quiet ? t.last : t.lost, (quiet ? last : lost).slice(0, 3), lastTime, start);
   showToday();
@@ -271,7 +280,7 @@ function showQueue() {
 /* The day so far: who used the PC, how long they waited, and what ended without a result */
 function showToday() {
   const { today } = view.picture;
-  $("#today").hidden = !today || !today.projects.length;
+  $("#today").hidden = !today || !today.projects.some(one => one.runs);
   if ($("#today").hidden) return;
   put("#today h2", today.since === null ? t.today : t.todaySince(clock(today.since)));
   const parts = today.projects.filter(one => one.percent > 0).map(one => {
@@ -286,11 +295,14 @@ function showToday() {
     const when = make("div", "when");
     when.append(make("div", "", t.percent(one.percent)), make("span", "", t.ran(one.runs)));
     const [usual, longest] = [one.usual_wait, one.longest_wait].map(wait => wait === null ? null : length(wait));
-    const waits = usual !== null ? t.waited(usual, longest) : longest !== null ? t.waitedOnly(longest) : "";
-    return row({ project: one.project, title: known(one.project).name, detail: waits, reason: "" }, when, "");
+    const waits = longest === null ? "" : usual === null ? t.waitedOnly(longest) : usual === longest ? t.waitedSame(usual) : t.waited(usual, longest);
+    const line = row({ project: one.project, title: known(one.project).name, detail: "", reason: "" }, when, "", waits);
+    line.querySelector(".tile").setAttribute("aria-hidden", "true"); // the name stands beside it
+    return line;
   }));
   const count = today.lost.reduce((sum, [, count]) => sum + count, 0);
-  const causes = today.lost.map(([cause, count]) => `${t.cause[cause]} ${count}`).join(", ");
+  const list = today.lost.map(([cause, count]) => `${t.cause[cause]}: ${count}`).join(", ");
+  const causes = list.charAt(0).toUpperCase() + list.slice(1);
   const notes = [];
   if (count) notes.push(t.noResult(count, causes));
   if (today.unknown) notes.push(t.noWord(today.unknown));
@@ -357,14 +369,25 @@ function showWords() {
 
 /* Drawn again only when something changed, or a minute has passed. The clocks of the running jobs go every second. */
 function draw() {
-  const { now: _, ...picture } = view.picture;
+  const { now: _, memory, ...picture } = view.picture;
+  // Times that change at every look count in the minutes that are shown, or the lists would never stand still.
+  const minutes = seconds => seconds === null ? null : Math.floor(seconds / 60);
+  picture.waiting = picture.waiting.map(job => ({ ...job, starts_in: job.starts_in === null ? null : roundUp(job.starts_in) }));
+  picture.today &&= { ...picture.today, projects: picture.today.projects.map(one =>
+    ({ ...one, usual_wait: minutes(one.usual_wait), longest_wait: minutes(one.longest_wait) })) };
   const state = JSON.stringify([{ ...view, picture }, Math.floor(now() / 60)]);
-  if (state !== shown) {
+  const changed = state !== shown;
+  if (changed) {
     shown = state;
     if (t !== TEXTS[view.language]) showWords();
     showQueue();
     showFree();
     showSettings();
+  }
+  const amounts = JSON.stringify(memory);
+  if (changed || amounts !== shownMemory) {
+    shownMemory = amounts;
+    showMemory(memory);
   }
   for (const time of $$("[data-since]")) time.textContent = age(Number(time.dataset.since));
   fit();

@@ -384,6 +384,36 @@
       "expect": {"start": "b"}
     },
     {
+      "name": "after a pause a large one does not keep its room at once",
+      "because": "a has waited 760 s, but 700 of them in a pause: others still pass",
+      "pc": {"processors": 5.0},
+      "late_is_due": true,
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300, "processors": 1.4},
+        {"id": "r2", "project": "a", "tree": "a2", "for_s": 300, "processors": 1.4}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a8", "waits_s": 760, "pause_s": 700, "processors": 3.3, "usual_s": 400, "no_room_s": 121},
+        {"id": "b", "project": "a", "tree": "a9", "waits_s": 5, "usual_s": 300}
+      ],
+      "expect": {"start": "b"}
+    },
+    {
+      "name": "its own worktree does not pass a late one",
+      "because": "b on trial would be the second place of a8, and a would have to wait for that too",
+      "pc": {"processors": 5.0},
+      "late_is_due": true,
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300, "processors": 1.4},
+        {"id": "r2", "project": "a", "tree": "a2", "for_s": 300, "processors": 1.4}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a8", "waits_s": 700, "processors": 3.3, "usual_s": 400, "no_room_s": 60},
+        {"id": "b", "project": "a", "tree": "a8", "waits_s": 5}
+      ],
+      "expect": {"start": null, "why": {"a": "processors"}}
+    },
+    {
       "name": "one quick one may always run beside long ones",
       "because": "also when the processors are used up",
       "pc": {"processors": 3.0},
@@ -447,6 +477,51 @@
         {"id": "f", "project": "a", "tree": "a2", "waits_s": 5, "way": "first"}
       ],
       "expect": {"start": "f", "order": ["f", "a"]}
+    },
+    {
+      "name": "nobody takes the memory that an urgent one waits for",
+      "because": "u needs 2300 MB and 1500 are left; b would fit and could stay for long",
+      "pc": {"memory_mb": 3000},
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300, "mb": 1500}
+      ],
+      "waiting": [
+        {"id": "u", "project": "a", "tree": "a3", "waits_s": 5, "way": "urgent", "mb": 2300},
+        {"id": "b", "project": "a", "tree": "a9", "waits_s": 50},
+        {"id": "c", "project": "a", "tree": "a8", "waits_s": 50, "usual_s": 300}
+      ],
+      "expect": {"start": null, "why": {"u": "memory"}}
+    },
+    {
+      "name": "nobody takes the memory that one before a merge waits for",
+      "because": "as for an urgent one",
+      "pc": {"memory_mb": 3000},
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300, "mb": 1500}
+      ],
+      "waiting": [
+        {"id": "f", "project": "a", "tree": "a3", "waits_s": 5, "way": "first", "mb": 2300},
+        {"id": "b", "project": "a", "tree": "a9", "waits_s": 50},
+        {"id": "c", "project": "a", "tree": "a8", "waits_s": 50, "usual_s": 300}
+      ],
+      "expect": {"start": null, "why": {"f": "memory"}}
+    },
+    {
+      "name": "the check before a merge may try a quick place",
+      "because": "the six places for long ones are taken, but a processor is free",
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300},
+        {"id": "r2", "project": "a", "tree": "a2", "for_s": 300},
+        {"id": "r3", "project": "a", "tree": "a3", "for_s": 300},
+        {"id": "r4", "project": "a", "tree": "a4", "for_s": 300},
+        {"id": "r5", "project": "a", "tree": "a5", "for_s": 300},
+        {"id": "r6", "project": "a", "tree": "a6", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "f", "project": "a", "tree": "a9", "waits_s": 5, "way": "first"},
+        {"id": "b", "project": "a", "tree": "a8", "waits_s": 50}
+      ],
+      "expect": {"start": "f", "on_trial": true}
     },
     {
       "name": "a full check and a small job, both can start",

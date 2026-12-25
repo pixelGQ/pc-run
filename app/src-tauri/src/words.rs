@@ -51,5 +51,10 @@ pub fn hint(language: &str, picture: &Picture) -> String {
         (_, Icon::Running) => format!("{running} running, {waiting} waiting"),
         (_, Icon::Idle) => format!("nothing runs, {waiting} waiting"),
     };
-    format!("Test Queue: {state}")
+    let long = picture.waiting.iter().filter(|job| job.late).count();
+    match language {
+        _ if long == 0 || picture.icon == Icon::Paused => format!("Test Queue: {state}"),
+        RUSSIAN => format!("Test Queue: {state}, долго ждут: {long}"),
+        _ => format!("Test Queue: {state}, long wait: {long}"),
+    }
 }

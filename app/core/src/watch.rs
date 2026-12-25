@@ -467,12 +467,14 @@ impl Watch {
                 _ => by_rules.or(Some(Why::Turn)),
             };
             job.starts_in = starts.get(&job.id).copied().filter(|later| *later > 0);
-            let waits = state.waiting.iter().find(|ticket| ticket.id == job.id);
-            job.late = waits.is_some_and(|ticket| self.limits.is_late(ticket));
+            let waits = state.waiting.iter().find(|ticket| ticket.id == job.id).cloned();
             if let Some(track) = self.tracks.iter_mut().find(|track| track.key.0 == place && track.key.1 == job.id) {
                 track.job.turn = Some(number as u32 + 1);
                 let waited = step.min(now - track.came.unwrap_or(now)).max(0);
                 *track.waited_for.entry(job.why.unwrap_or(Why::Turn)).or_default() += waited;
+                // For people: the owner's own pause is nobody's long wait, whatever the rules make of it.
+                let pause_s = job.paused.max(track.waited_for.get(&Why::Paused).copied().unwrap_or(0));
+                job.late = waits.is_some_and(|ticket| self.limits.has_waited_long(&Ticket { pause_s, ..ticket }));
             }
         }
         self.before.insert(place, Before { state, small });

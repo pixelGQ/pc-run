@@ -186,10 +186,16 @@ impl Limits {
         (self.is_known_quick(job) || job.on_trial) && job.for_s < self.quick_s
     }
 
-    pub fn is_late(&self, job: &Ticket) -> bool {
+    /// Longer than its limit, without the time in a pause.
+    pub fn has_waited_long(&self, job: &Ticket) -> bool {
         let limit = if job.kind.is_small() { self.late_small_s } else { self.late_check_s };
+        job.waits_s - job.pause_s > limit
+    }
+
+    /// Whether every second start is for it, once it is the oldest.
+    pub fn is_late(&self, job: &Ticket) -> bool {
         // Who waited through a pause has waited long enough, among the small ones.
-        job.kind.is_small() && job.pause_s > 0 || job.waits_s - job.pause_s > limit
+        job.kind.is_small() && job.pause_s > 0 || self.has_waited_long(job)
     }
 }
 
@@ -456,16 +462,24 @@ impl State {
         if let Some(job) = line.iter().filter(|job| self.limits.is_known_quick(job)).find(can) {
             return start(job);
         }
-        // What a late one waits for is not given away for long: memory not at all, processors and places only for a while.
-        let late = self.limits.is_late(first);
-        if late && (fits || first.no_room_s >= self.limits.room_is_kept_after_s) {
+        // What an urgent one or one for a merge waits for goes to nobody else.
+        if !first.way.is_ordinary() {
+            let tries = self.may_try(first) && self.has_room(first);
+            return tries.then(|| Start { id: first.id.clone(), on_trial: true });
+        }
+        // What one that has waited long lacks is not given away for long: memory not at all, processors and places only for a
+        // while. A pause does not count here: after it everybody is late, and each large one would keep its room at once.
+        let long = self.limits.has_waited_long(first);
+        if long && (fits || first.no_room_s >= self.limits.room_is_kept_after_s) {
             line.iter().skip(1).for_each(|job| _ = why.insert(job.id.clone(), Why::Kept));
             return None;
         }
-        if let Some(job) = line.iter().find(|job| self.may_try(job) && self.has_room(job)) {
+        // A second place for its own worktree would only keep it waiting.
+        let own = |job: &Ticket| long && job.project == first.project && job.tree == first.tree;
+        if let Some(job) = line.iter().find(|job| !own(job) && self.may_try(job) && self.has_room(job)) {
             return Some(Start { id: job.id.clone(), on_trial: true });
         }
-        if late { None } else { line.iter().find(can).and_then(|job| start(job)) }
+        if long { None } else { line.iter().find(can).and_then(|job| start(job)) }
     }
 
     /// What one that does not fit is short of.

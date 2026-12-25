@@ -229,6 +229,28 @@ fn one_that_starts_at_once_has_not_waited() {
 }
 
 #[test]
+fn a_pause_is_no_long_wait() {
+    let mut one = Try::new("pause", vec![queue(), machine()]);
+    one.around.paused = true;
+    let facts = |paused| {
+        let told = Job { paused, ..small("1", "shop", "a", NOW - 1000) };
+        vec![
+            on(vec![], vec![check("1", "shop", NOW - 10)]),
+            on(vec![], vec![told, small("2", "shop", "b", NOW - 1000)]),
+        ]
+    };
+    for at in (0..=1200).step_by(10) {
+        one.look(at, facts(1200));
+    }
+    one.around.paused = false;
+    let (waiting, _) = one.look(1210, facts(1200));
+    // The check came just before the pause; the two others waited a quarter of an hour without one.
+    assert_eq!([waiting[0][0].late, waiting[1][0].late, waiting[1][1].late], [false, true, true]);
+    let (waiting, _) = one.look(1220, facts(2000));
+    assert!(!waiting[1][0].late);
+}
+
+#[test]
 fn a_sleeping_pc_is_nobodys_wait() {
     let mut one = Try::new("sleep", vec![queue()]);
     let facts = || vec![on(vec![check("1", "shop", NOW - 10)], vec![check("2", "blog", NOW - 5)])];

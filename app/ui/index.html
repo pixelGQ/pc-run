@@ -19,7 +19,7 @@
     <h1 id="queue-title" tabindex="-1" aria-live="polite"></h1>
     <button class="round" id="open-settings"><svg aria-hidden="true"><use href="#gear"/></svg></button>
   </header>
-  <div class="scroll"><div class="inner">
+  <div class="scroll" role="region" aria-labelledby="queue-title"><div class="inner">
     <div id="memory">
       <div class="strip" aria-hidden="true"></div>
       <p></p>
@@ -54,7 +54,7 @@
     <h1 id="free-title"></h1>
     <button class="round back"><svg aria-hidden="true"><use href="#cross"/></svg></button>
   </header>
-  <div class="scroll"><div class="inner">
+  <div class="scroll" role="region" aria-labelledby="free-title"><div class="inner">
     <p class="lead" id="free-lead"></p>
     <fieldset class="times">
       <legend class="unseen" id="free-time"></legend>
@@ -76,7 +76,7 @@
     <h1 id="settings-title"></h1>
     <button class="round back"><svg aria-hidden="true"><use href="#cross"/></svg></button>
   </header>
-  <div class="scroll"><div class="inner">
+  <div class="scroll" role="region" aria-labelledby="settings-title"><div class="inner">
     <label class="switch"><span id="autostart-text"></span><input type="checkbox" role="switch" id="autostart"></label>
     <p class="error" role="alert"></p>
     <h2 id="sources-title"></h2>
