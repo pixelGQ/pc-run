@@ -2,6 +2,20 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a minor version may change settings; it is then said here, with what to do.
 
+## 0.2.0 - 2026-12-26
+
+More names stay on your machine. Update: `git pull`, `./install.sh`, then `pc-run --setup` and `pc-run --refresh`. The system image stays.
+
+- **Files that may hold people's data stay**, also when they are committed: `*.csv`, `*.db` with what belongs to it (`*.db-wal`), `*.sqlite*`, `*.dump`, `*.wav`, `*.mp3`, `*.m4a`, each also packed with gz, bz2, xz or zst. They are listed as `(may hold data)`.
+- **SQL is source and goes, but not a dump:** it stays when it is packed, when its name has `dump`, `backup`, `export` or `snapshot` at its start or end, or when it holds rows, as `COPY ... FROM stdin` with a row after it or 100 and more inserted ones. A dump of the tables alone goes, unless its name says dump.
+- `token.json`, in small letters, `cookies*.txt` and `*cookies.txt` stay as `(looks secret)`.
+- **Capital letters no longer count in `keep`:** `*.txt` also holds back `NOTES.TXT`. In `send` they still count.
+- `--look` and `--connect` name more recordings: `*.ogg`, `*.opus`, `*.flac`, `*.aac`, `*.webm`, `*.mp4`. These go.
+- **The work disk that all jobs share has 32 GB** from the next `--refresh` on, or 12 as before when under 100 GB are free on the PC. A command that fails while it is full ends with 75 and says so, and one that fills its own 6 GB is told that. A job's disk holds twice as many files.
+- When more than eight files stay, the line before a job says how many, and how many of them because they may hold data.
+
+**What to do.** When your tests need such a committed file, read it and write a pattern for its name into `"send"` of the entry, for example `"send": ["fixtures/*.csv"]`; a file with rows needs its exact path. `pc-run --look --verbose` shows what stays before you start a job. Entries with `"trust_main": true` send these files as before. If a job says that a layer or the boot CD is older than the rules: `pc-run --layer NAME`, then `pc-run --refresh`.
+
 ## 0.1.1 - 2026-12-26
 
 Security repairs, and others for commands that hung and builds that broke off. Update: `git pull`, `./install.sh`, then `pc-run --setup` and `pc-run --refresh`. The system image and your settings stay.

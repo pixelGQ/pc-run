@@ -79,6 +79,13 @@ class Refused(Exception):
         self.code = code
 
 
+class DiskFull(Refused):
+    """The work disk that all jobs share was full while a job ran that ended red. That says nothing about its command."""
+
+    def __init__(self, text):
+        super().__init__(text, 75)
+
+
 class Gone(Exception):
     """The client closed the connection."""
 
@@ -591,9 +598,9 @@ class Layer:
         self.folder.mkdir(parents=True)
         with open(self.disk, "wb") as out:
             out.truncate(limit)
-        subprocess.run(["mkfs.ext4", "-q", "-m", "0", "-i", "8192", "-E", "lazy_itable_init=1,lazy_journal_init=1,nodiscard",
+        subprocess.run(["mkfs.ext4", "-q", "-m", "0", "-i", "4096", "-E", "lazy_itable_init=1,lazy_journal_init=1,nodiscard",
                         "-O", "^has_journal", str(self.disk)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        mount("-o", "loop,noatime,nodev,nosuid", str(self.disk), str(self.folder))
+        mount("-o", "loop,noatime,nodev,nosuid,noinit_itable", str(self.disk), str(self.folder))
 
     def build(self, folder, lower):
         for name in ("upper", "overlay", "home", "tmp", "results"):
@@ -658,17 +665,39 @@ def sandbox(layer, unit, command, env, folder, minutes, memory, store, work="wor
                    *("%s=%s" % pair for pair in values.items()), "bash", "--noprofile", "--norc", "-o", "pipefail", "-c", command]
 
 
-class Meter(threading.Thread):
-    """The job's highest memory and whether the kernel stopped something for memory."""
+# A disk is full at two ends: of bytes, and of files, whose number is fixed when it is formatted. So room on it is a pair of (MB, files).
+FULL = 200, 10_000  # with less at any moment a job may have failed for that
 
-    def __init__(self, unit):
+
+def disk_room(folder):
+    try:
+        disk = os.statvfs(folder)
+    except OSError:  # it is not there, or not any more
+        return float("inf"), float("inf")
+    return disk.f_bavail * disk.f_frsize // 1024**2, disk.f_favail
+
+
+def short_of(room):
+    """In words at which end there was too little, or nothing."""
+    return "%d MB were free" % room[0] if room[0] < FULL[0] else "it had room for %d more files" % room[1] if room[1] < FULL[1] else ""
+
+
+class Meter(threading.Thread):
+    """The job's highest memory, whether the kernel stopped something for memory, and the least room on the job's own disk (own)
+    and on the work disk behind all of them (room)."""
+
+    def __init__(self, unit, folder=None):
         super().__init__(daemon=True)
+        self.folder = folder
+        self.own, self.room = disk_room(folder) if folder else (float("inf"), float("inf")), disk_room(DISK)
         self.group = Path("/sys/fs/cgroup/%s/%s.service" % (SLICE, unit))
         self.peak = self.killed = self.cpu = 0
         self.done = threading.Event()
 
     def run(self):
         while not self.done.wait(0.25):
+            self.own = tuple(map(min, self.own, disk_room(self.folder))) if self.folder else self.own
+            self.room = tuple(map(min, self.room, disk_room(DISK)))
             try:
                 # Without the file cache, which the kernel takes back when somebody needs the memory.
                 used = dict(line.split() for line in (self.group / "memory.stat").read_text().splitlines())
@@ -681,11 +710,11 @@ class Meter(threading.Thread):
                 pass
 
 
-def stream(argv, unit, minutes, peer=None, limit=0):
+def stream(argv, unit, minutes, peer=None, limit=0, folder=None):
     """Run argv; output to the client as it comes. Returns (exit code, meter, note)."""
     child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              start_new_session=True)
-    meter = Meter(unit)
+    meter = Meter(unit, folder)
     meter.start()
     sent, lost, tail = [0], threading.Event(), []
 
@@ -725,6 +754,8 @@ def stream(argv, unit, minutes, peer=None, limit=0):
     elif meter.killed:
         note = "a process was stopped: the job used all of its memory"
         code = code or 137
+    if code and not note and short_of(meter.own):
+        note = "the job's own disk of %d GB was full: at one moment %s" % (JOB_DISK // 1024**3, short_of(meter.own))
     return code if code >= 0 else 128 - code, meter, note, b"".join(tail)
 
 
@@ -1076,15 +1107,17 @@ class Guest:
             if work != "work":
                 self.work_folder(layer, work)
             script = checkout_script(store, job["tree"], job["head"], job["base"])
-            code, _, _, output = stream(sandbox(layer, unit + "-checkout", script, {}, ".", 2, memory, store, work),
-                                        unit + "-checkout", 2)
+            code, meter, _, output = stream(sandbox(layer, unit + "-checkout", script, {}, ".", 2, memory, store, work),
+                                            unit + "-checkout", 2)
+            self.blame_disk(code, meter)
             if code:
                 raise Refused("checkout failed: " + output.decode("utf8", "replace")[-600:], 75)
             times["checkout"] = time.monotonic() - clock
             clock = time.monotonic()
             if prepare:
-                code, _, note, output = stream(sandbox(layer, unit + "-prepare", prepare, env, ".", 10, memory, store, work, binds),
-                                               unit + "-prepare", 10)
+                code, meter, note, output = stream(sandbox(layer, unit + "-prepare", prepare, env, ".", 10, memory, store, work, binds),
+                                                   unit + "-prepare", 10, folder=layer.folder)
+                self.blame_disk(code, meter)
                 if code:
                     peer.send(b"E", output + b"\npc-run: the prepare step failed\n")
                     peer.send(b"X", {"code": code, "note": "prepare failed" + (", " + note if note else ""), "times": times})
@@ -1100,7 +1133,8 @@ class Guest:
             clock = time.monotonic()
             code, meter, note, _ = stream(sandbox(layer, unit, command, env, job["folder"], job["minutes"], memory, store,
                                                   work, binds),
-                                          unit, job["minutes"], peer, self.settings["max_output"])
+                                          unit, job["minutes"], peer, self.settings["max_output"], layer.folder)
+            self.blame_disk(code, meter, begun=True)
             times["command"] = time.monotonic() - clock
             clock = time.monotonic()
             peer.send(b"C", {"code": code})  # known from here on, whatever becomes of the files
@@ -1118,6 +1152,16 @@ class Guest:
         finally:
             layer.drop()
 
+    @staticmethod
+    def blame_disk(code, meter, begun=False):
+        """A red end while the disk of all jobs was full gets no verdict: others may have filled it. Before the command has begun it is as
+        with any guest that has no room now: the client may try again."""
+        if code and short_of(meter.room):
+            if not begun:
+                raise Refused("the work disk that all jobs share was full before this command could begin (at one moment %s)" % short_of(meter.room), 75)
+            raise DiskFull("the work disk that all jobs share was full while this command ran (at one moment %s), so its red end, exit %d, says "
+                           "nothing about it. Run it again" % (short_of(meter.room), code))
+
     def handle(self, sock):
         peer = Peer(sock)
         try:
@@ -1130,7 +1174,7 @@ class Guest:
             self.serve(peer, role)
         except Refused as error:
             try:
-                peer.send(b"X", {"code": error.code, "refused": str(error)[:2000]})
+                peer.send(b"X", {"code": error.code, "refused": str(error)[:2000], **({"disk": True} if isinstance(error, DiskFull) else {})})
             except Gone:
                 pass
         except Gone:

@@ -110,8 +110,8 @@ The variable `PC_RUN_LAYER_MEMORY` (default `700m`) limits the memory of a layer
 | --- | --- | --- |
 | `repositories` | `[]` | list of `owner/name` (GitHub) or `host/owner/name` that may use this environment |
 | `trust_main` | `false` | `true`: read for secrets only what differs from main |
-| `keep` | `[]` | file patterns that never go to the PC |
-| `send` | `[]` | file patterns that may go although the name looks secret; an exact path also passes the content check |
+| `keep` | `[]` | file patterns that never go to the PC; capital letters do not count |
+| `send` | `[]` | patterns of committed files that may go although the name looks secret or like data; capital letters count; an exact path also passes the content check |
 | `env` | `{}` | variables for every job |
 | `prepare` | `""` | command before each job |
 | `pictures` | `""` | command before the job's command when `--pictures` is used |

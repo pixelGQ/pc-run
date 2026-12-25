@@ -21,6 +21,8 @@ $memoryReserve = [int64]'@MEMORY_FREE@' * 1GB
 $commitLess = $memoryReserve - [int64]'@COMMIT_FREE@' * 1GB
 # On the disk: what the neighbours want to find, and as much as our two disks can grow to.
 $diskReserve = [int64]'@DISK_FREE@' * 1GB
+# The largest work disk that launch.sh on this boot CD takes, or 0 when the CD is from before there were two sizes.
+$workLargest = if ('@WORK@' -cmatch '\A\d+\z') { [int64]'@WORK@' * 1GB } else { 0 }  # a pc-run from before an update, still in the queue, fills nothing in
 # Other VMs that go first. One with a folder announces its start by a new file there, and then wants to find this much
 # memory. Only file names are read. The relay gets the same list.
 $neighbourList = '@NEIGHBOURS@'
@@ -378,7 +380,9 @@ function Start-Guest {
         return @{ status = 'disk'; free = [math]::Round($room / 1GB); need = $diskReserve / 1GB }
     }
     $null = New-VHD -Path $boot -ParentPath $image -Differencing
-    $null = New-VHD -Path $work -SizeBytes 12GB -Dynamic
+    # Large when that leaves the reserve nearly whole. Both sizes are known to launch.sh; it takes from the PC only what is written.
+    $workSize = if ($workLargest -gt 12GB -and $room -ge $diskReserve + $workLargest - 12GB) { $workLargest } else { 12GB }
+    $null = New-VHD -Path $work -SizeBytes $workSize -Dynamic
     Add-VMHardDiskDrive -VM $vm -ControllerType SCSI -ControllerNumber 0 -ControllerLocation 0 -Path $boot
     Add-VMHardDiskDrive -VM $vm -ControllerType SCSI -ControllerNumber 0 -ControllerLocation 1 -Path $work
     Add-LayerDisks $vm

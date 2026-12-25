@@ -5,11 +5,13 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 trap 'systemctl poweroff --force' EXIT
 exec >/dev/kmsg 2>&1
 
-# The work disk is the only empty disk of exactly this size; anything else stays untouched.
+# The work disk is the only empty disk of exactly one of these sizes, 32 and 12 GB, see host.ps1; anything else stays untouched. One with
+# something on it can be the image itself.
 disk=
 while read -r name size type; do
-    [[ $name =~ ^sd[a-z]$ && $size == 12884901888 && $type == disk ]] || continue
-    [[ -z $(blkid -p "/dev/$name") && -z $disk ]] || exit 1
+    [[ $name =~ ^sd[a-z]$ && $size =~ ^(34359738368|12884901888)$ && $type == disk ]] || continue
+    [[ -z $(blkid -p "/dev/$name") ]] || continue
+    [[ -z $disk ]] || exit 1
     disk=/dev/$name
 done < <(lsblk --bytes --nodeps --noheadings --raw --output NAME,SIZE,TYPE)
 [[ -n $disk ]] || exit 1

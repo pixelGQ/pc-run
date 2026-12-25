@@ -34,6 +34,7 @@
 | `PowerShell began on the PC, but the script … did not arrive` | `scp` put the file somewhere else than into `.pc-run` of your account. The likely case is an OpenSSH before 9.0 on Linux together with a PowerShell profile on the PC that changes the folder: update OpenSSH, or take the `cd` out of the profile |
 | `the PC did not answer in 90 s (setup); it goes on there by itself` | Wait a minute, then the same command again |
 | `another command has been starting or changing the virtual machine on the PC for over 40 s` | Wait: the command itself tries again for 10 minutes. A step that hangs on the PC is ended by the next command once it is 15 minutes old |
+| `the work disk that all jobs share was full while this command ran` | Run it again. If it comes again: `pc-run --off` when nobody needs the running jobs, the disk is new after that |
 | `the PC is full: … GB of memory free, the guest needs 9` | Close something on the PC, or wait: `pc-run --wait 30 -- …` |
 | `no free slot, place 3 of 5` | Others are first; it goes on by itself. `pc-run --status` shows who |
 | `the guest is not set up on the PC (pc-run --setup)` | `pc-run --setup` |
@@ -72,7 +73,8 @@
 | --- | --- |
 | `ENOTFOUND`, `EAI_AGAIN`, `Could not resolve host` | The command wants the internet, and there is none. Packages belong into the layer; tests that call a server cannot run there |
 | a file is missing, or tests are skipped | It stayed on Linux. The first lines of the job name it: `not sent, git does not know it: sample.json` needs `git add -N sample.json` |
-| `… (looks secret)` for a harmless committed file | Read it, then write its exact path into `"send"` of the entry, by hand |
+| `… (looks secret)` or `… (may hold data)` for a harmless committed file, such as a table for a test | Read it, then write a pattern for its name, such as `fixtures/*.csv`, into `"send"` of the entry, by hand |
+| `… (holds …)` or `… (the same as …)` for a harmless committed file | The same with its exact path. Nobody then searches that file for keys |
 | `command not found` | The virtual machine has little installed: bash, git, Python 3.12, Node 24. Is the folder of the program in `PATH` of the entry, and did you `--refresh`? Else [a recipe of your own](connect-a-project.md#a-recipe-of-your-own) |
 | a commit id or an old commit is not there | The job sees one commit on top of main, not your whole history |
 | slower than expected | `--verbose` prints the time of each step, `--status` who else runs. More processors: [Reference](reference.md#configjson) |

@@ -11,6 +11,7 @@ from pathlib import Path
 import pty
 import re
 import select
+import shlex
 import shutil
 import socket
 import subprocess
@@ -318,12 +319,12 @@ class SnapshotTest(RepositoryCase):
         self.assertFalse(there & {"data/b.json", "tests/words.txt"})
         self.write(".env.new", "KEY=1")
         self.write("copy.txt", "KEY=1")
-        self.write("export.csv", "gh" + "p_" + "a1" * 18)
-        git(self.repo, "add", "-N", "tests/words.txt", ".env.new", "copy.txt", "export.csv")
+        self.write("export.tsv", "gh" + "p_" + "a1" * 18)
+        git(self.repo, "add", "-N", "tests/words.txt", ".env.new", "copy.txt", "export.tsv")
         shot = self.take()
         self.assertEqual(shot.unknown, ["data/b.json"])
         self.assertEqual(shot.git("cat-file", "blob", shot.tree + ":tests/words.txt"), b"one")
-        self.assertEqual(shot.left_out, {".env.new (looks secret)", "copy.txt (the same as .env.new)", "export.csv (holds a token)"})
+        self.assertEqual(shot.left_out, {".env.new (looks secret)", "copy.txt (the same as .env.new)", "export.tsv (holds a token)"})
 
     def test_a_name_with_a_line_end_makes_no_line_of_its_own(self):
         with contextlib.redirect_stderr(err := io.StringIO()):
@@ -548,10 +549,12 @@ class SnapshotTest(RepositoryCase):
         """A stranger's repository is searched before the approval, and one file of 60 MB ended that with a MemoryError."""
         address = b"postgres" + b"://app:Zk3pq9x@"
         for name, text in (("UTF-16", ("INSERT a line\r\n" * 280_000).encode("utf-16-le")), ("big endian", ("a line\r\n" * 500_000).encode("utf-16-be")),
+                           ("rows of one INSERT", b"INSERT INTO a VALUES (1" + b"),(" * 2_700_000), ("many inserts", b"INSERT a\n" * 900_000),
                            ("a long host", address + b"a." * 4_000_000 + b"!"), ("a host of one part", address + b"a" * 8_000_000 + b".test")):
             tracemalloc.start()
             try:
                 client.secret_in(text)
+                client.rows_in(text)
                 self.assertLess(tracemalloc.get_traced_memory()[1], 5 * len(text), name)  # was 30 to 75 times as much
             finally:
                 tracemalloc.stop()
@@ -1063,6 +1066,55 @@ class DiskTest(Case):
         self.assertEqual(list((self.root / "7").iterdir()), [])
         self.assertIn("lower, JOB_DISK)", (HERE / "agent.py").read_text())
 
+    def test_a_red_end_on_a_full_disk_is_no_verdict(self):
+        for code, room in ((0, (0, 0)), (1, (300, 20_000))):
+            self.assertIsNone(agent.Guest.blame_disk(code, types.SimpleNamespace(room=room)))
+        for room, words in (((100, 10**6), "100 MB were free"), ((9000, 0), "it had room for 0 more files")):
+            with self.assertRaises(agent.DiskFull) as raised:
+                agent.Guest.blame_disk(1, types.SimpleNamespace(room=room), begun=True)
+            self.assertIn(words + "), so its red end, exit 1,", str(raised.exception))
+            with self.assertRaisesRegex(agent.Refused, "before this command could begin") as early:  # so a client with --wait tries again
+                agent.Guest.blame_disk(1, types.SimpleNamespace(room=room))
+            self.assertNotIsInstance(early.exception, agent.DiskFull)
+        text = (HERE / "agent.py").read_text()
+        self.assertEqual((text.count("self.blame_disk(code, meter)"), text.count("self.blame_disk(code, meter, begun=True)")), (2, 1))  # checkout and preparation, command
+        end = {"code": raised.exception.code, "refused": str(raised.exception), "disk": True}
+        with unittest.mock.patch.object(client, "say") as say:  # it is not sent again: it may be one of those that fill the disk
+            self.assertEqual(client.finish(end, None, None, None, {}, 0, {"started": 1, "outdated": True}), 75)
+        say.assert_called_once_with(str(raised.exception))
+
+    def test_a_boot_cd_gets_only_a_work_disk_that_its_launch_sh_takes(self):
+        """After an update without --refresh the CD is the old one: it knows 12 GB only and turned the guest off."""
+        self.assertIn("$workSize = if ($workLargest -gt 12GB -and $room -ge $diskReserve + $workLargest - 12GB) { $workLargest } else { 12GB }", (HERE / "host.ps1").read_text())
+        self.assertIn("$workLargest = if ('@WORK@' -cmatch '\\A\\d+\\z') { [int64]'@WORK@' * 1GB } else { 0 }", (HERE / "host.ps1").read_text())
+        large, version = client.WORK_DISK, "0" * 16
+        for facts, work in (({}, 0), ({"version": version}, 0), ({"version": version, "work": large}, large), ({"version": "1" * 16, "work": large}, 0)):
+            with unittest.mock.patch.multiple(client, seed_facts=lambda: {"layers": {}, **facts}, say=lambda *_: None, copy=lambda *_: None,
+                                              host=unittest.mock.Mock(side_effect=[{"status": "seed"}, {"status": "running"}])):
+                client.start_guest([], version)
+                self.assertEqual([call.kwargs["work"] for call in client.host.call_args_list], [work] * 2)
+
+    def test_launch_sh_takes_the_one_empty_disk_of_a_known_size(self):
+        text = (HERE / "launch.sh").read_text()
+        choice = text[text.index("disk=\n"):text.index("mkfs.ext4")]
+        small, large, other = 12 * 1024**3, client.WORK_DISK * 1024**3, 50 * 1024**3
+        for disks, taken in (([("sda", other, 1), ("sdb", large, 0)], "/dev/sdb"), ([("sda", other, 1), ("sdb", small, 0), ("sdc", 2**30, 0)], "/dev/sdb"),
+                             ([("sda", large, 1), ("sdb", large, 0)], "/dev/sdb"), ([("sda", large, 0), ("sdb", small, 1)], "/dev/sda"),  # the image has that size too
+                             ([("sda", other, 0)], ""), ([("sda", large, 1)], ""), ([("sda", large, 0), ("sdb", small, 0)], "")):
+            listed = "".join("%s %d disk\n" % disk[:2] for disk in disks)
+            full = "|".join("/dev/" + name for name, _, used in disks if used) or "none"
+            done = subprocess.run(["bash", "-c", "lsblk() { printf %%s %s; }; blkid() { case $2 in %s) echo TYPE=ext4;; esac; }\n%s\necho $disk" % (shlex.quote(listed), full, choice)],
+                                  capture_output=True, text=True)
+            self.assertEqual((done.stdout.strip(), done.returncode), (taken, 0 if taken else 1), (disks, done.stderr))
+
+    def test_a_job_that_fills_its_own_disk_hears_it(self):
+        rooms = {"own": iter([(9000, 10**6), (50, 10**6)]), str(agent.DISK): iter([])}
+        with unittest.mock.patch.object(agent, "disk_room", lambda folder: next(rooms[str(folder)], (8000, 10**6))):
+            code, meter, note, _ = agent.stream(["sh", "-c", "sleep 1; exit 3"], "none", 1, folder="own")
+            self.assertEqual((code, meter.own[0], meter.room[0]), (3, 50, 8000))
+            self.assertEqual(note, "the job's own disk of 6 GB was full: at one moment 50 MB were free")
+            self.assertEqual(agent.stream(["sh", "-c", "sleep 1; exit 3"], "none", 1, folder="own")[2], "")
+
     def test_folders_of_any_depth_go_away_and_do_not_come_back_as_results(self):
         (self.root / "job/results").mkdir(parents=True)
         self.deep(self.root / "job/results", 3000)
@@ -1518,6 +1570,133 @@ class StrictTest(RepositoryCase):
         self.assertIn("old.py (holds a token)", shot.left_out)
         self.assertNotIn("old.py", self.files(shot, shot.tree))
 
+    def test_what_may_hold_data_stays_until_the_entry_frees_it(self):
+        names = ("a.db", "a.sqlite", "a.sqlite3-wal", "x/A.CSV", "prod.dump", "talk.wav", "talk.mp3", "talk.m4a", "people.csv.gz", "all.sql.gz", "db/backup-1.sql", "Export.SQL", "prod_dump_2026-12-25.sql", "mysqldump.sql",
+                 "prod_dump_20261225T101500Z.sql", "db_backups.sql", "prod-dump.psql", "dump.sql.txt", "all.pgsql.gz",
+                 "app.db-wal", "app.db-shm", "app.db-journal", "app.db3")
+        go = ("db.py", "sql.md", "csv.js", "schema.sqlite.ts", "sounds.json", "db/1.sql", "db/add_export_table.sql", "tokens.json", "tokenizer.json", "tokenizer_config.json", "Token.json", "token-list.json")
+        for name in (*names, *go, "token.json", "cookies.txt", "cookies-2.txt", "site_cookies.txt"):
+            self.write(name, "what is in " + name)
+        self.write("copy.txt", "what is in a.db")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "data")
+        self.write("new.sql", "create table a (b int);")
+        shot = self.take()
+        self.assertLessEqual({name + " (may hold data)" for name in names} | {name + " (looks secret)" for name in ("token.json", "cookies.txt", "cookies-2.txt", "site_cookies.txt")}
+                             | {"copy.txt (the same as a.db)"}, shot.left_out)
+        for tree in (shot.tree, shot.head):
+            files = self.files(shot, tree)
+            self.assertFalse({*names, "copy.txt", "token.json", "cookies.txt"} & files)
+            self.assertLessEqual(set(go), files)
+        self.assertIn("new.sql", self.files(shot, shot.tree))
+        free = self.files(shot := self.take(send=["x/*"]), shot.tree)
+        self.assertTrue("x/A.CSV" in free and "a.db" not in free)
+        self.assertLessEqual({*names, "token.json"}, self.files(shot := self.take(strict=False), shot.tree))  # with trust_main as before
+
+    def test_sql_with_rows_stays_and_a_schema_goes(self):
+        schema = "CREATE TABLE a (b integer, c text);\nALTER TABLE ONLY a ADD CONSTRAINT a_pkey PRIMARY KEY (b), ADD CHECK ((b > 0), (b < 9));\n"
+        insert = "INSERT INTO a VALUES (%d, 'x');\n"
+        held = {"copied.sql": schema + "COPY public.a (b, c) FROM stdin;\n1\tx\n\\.\n", "Many.SQL": schema + "".join(insert % number for number in range(100)),
+                "one.sql": "insert into a values " + ", ".join("(%d, 'x')" % number for number in range(100)) + ";\n",
+                **{"copied" + end: "COPY public.a (b, c) FROM stdin;\n1\tx\n\\.\n" for end in (".psql", ".pgsql", ".mysql", ".sql.txt")},
+                "wide.sql": "COPY public.a (%s) FROM stdin;\n1\tx\n\\.\n" % ", ".join("column_%d" % number for number in range(2000)),
+                "spaced.sql": schema + "  copy public.a (b, c) from stdin;\n1\tx\n\\.\n"}
+        for number, line in enumerate(("INSERT [dbo].[T] VALUES (%d);", "INSERT OR REPLACE INTO a VALUES (%d);", "INSERT OR IGNORE INTO a VALUES (%d);", "REPLACE INTO a VALUES (%d);",
+                                       "INSERT LOW_PRIORITY INTO a VALUES (%d);", "INSERT DELAYED IGNORE INTO a VALUES (%d);", "\tINSERT INTO a VALUES (%d);")):
+            held["way-%d.sql" % number] = schema + "\n".join(line % row for row in range(300)) + "\n"
+        go = {"schema.sql": schema, "empty.sql": schema + "COPY public.a (b, c) FROM stdin;\n\\.\n", "seed.sql": schema + "".join(insert % number for number in range(99)),
+              "words.md": held["copied.sql"] + "and more"}
+        for name, text in {**held, **go}.items():
+            self.write(name, text)
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "sql")
+        for _ in range(2):  # as it is read, and as it is remembered
+            shot = self.take()
+            self.assertEqual({entry for entry in shot.left_out if "rows" in entry}, {name + " (holds rows of a database)" for name in held})
+            for tree in (shot.tree, shot.head):
+                self.assertEqual({*held, *go} & self.files(shot, tree), set(go))
+        self.assertIn("one.sql", self.files(shot := self.take(send=["one.sql"]), shot.tree))
+        self.assertNotIn("one.sql", self.files(shot := self.take(send=["*.sql"]), shot.tree))
+        self.assertLessEqual(set(held), self.files(shot := self.take(strict=False), shot.tree))
+
+    def test_a_job_may_bring_a_table_where_none_is_that_it_did_not_see(self):
+        self.write("known.csv", "x")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "a table")
+        with open(self.repo / ".gitignore", "a") as ignore:
+            ignore.write("mine.csv\n")
+        self.write("mine.csv", "y")
+        shot = self.take()
+        self.assertEqual(shot.no_way_back("out/report.csv"), "")
+        for name in ("known.csv", "mine.csv"):
+            self.assertIn("did not get the file here", shot.no_way_back(name))
+        self.assertIn("looks secret", shot.no_way_back("token.json"))
+        # A second run into the same folder of --pictures.
+        pictures, stage = self.root / "pictures", self.root / "stage"
+        for folder in (pictures, stage):
+            folder.mkdir()
+            (folder / "sound.wav").write_text("x")
+        client.look_at_places(stage, pictures, None, None)
+        for folder in (pictures, stage):
+            (folder / "token.json").write_text("x")
+        with self.assertRaisesRegex(ValueError, "token.json is here already and its name looks secret"):
+            client.look_at_places(stage, pictures, None, None)
+
+    def test_a_folder_of_tables_costs_no_job_a_second(self):
+        """Read are neither those that git knows as they are nor, of the others, more than MAX_DATA in all."""
+        for name in ("same.csv", "changed.csv"):
+            self.write(name, "x of " + name)
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "tables")
+        with open(self.repo / ".gitignore", "a") as ignore:
+            ignore.write("data/\nold.key\n")
+        self.write("changed.csv", "changed here")
+        self.write("old.key", "")
+        os.truncate(self.repo / "old.key", client.MAX_UNTRACKED + 1)
+        for number in range(30):
+            self.write("data/%d.csv" % number, "")
+            os.truncate(self.repo / ("data/%d.csv" % number), 2**20 + number)
+        self.write("copy.txt", "x of same.csv")
+        self.write("copy2.txt", "changed here")
+        git(self.repo, "add", "copy.txt", "copy2.txt")
+        read, ids_of = [], client.ids_of
+        with unittest.mock.patch.object(client, "ids_of", lambda path: read.append(Path(path).name) or ids_of(path)):
+            shot = self.take()
+        self.assertLessEqual({"old.key", "changed.csv", "0.csv"}, set(read))
+        self.assertNotIn("same.csv", read)
+        self.assertEqual(sum(name.endswith(".csv") for name in read), 20)  # 19 of 1 MB, and the small one
+        self.assertLessEqual({"copy.txt (the same as same.csv)", "copy2.txt (the same as changed.csv)"}, shot.left_out)
+
+    def test_the_line_before_a_job_says_how_many_stay_and_how_to_see_them(self):
+        few = {"%d.key (looks secret)" % number for number in range(8)}
+        self.assertEqual(client.in_all(few), "")
+        many = few | {"%d.csv (may hold data)" % number for number in range(30)} | {"a.sql (holds rows of a database)"}
+        self.assertEqual(client.in_all(many), ". That is 39 files, 31 of them because they may hold data; all of them: pc-run --look --verbose")
+        self.assertEqual(client.in_all(many, True), "")
+        way = lambda *entries: client.way_to_free(types.SimpleNamespace(left_out=set(entries)), "web")
+        self.assertIn('write a pattern for its name, such as "fixtures/*.csv" into "send" of web', way("a.csv (may hold data)", "NOTES.md (the environment keeps it)"))
+        self.assertIn('write its exact path into "send" of web', way("a.py (holds a token)"))
+        self.assertIn('"fixtures/*.csv", or its exact path when it holds something or is the same as another into "send"', way("a.csv (may hold data)", "a.py (holds a token)"))
+        self.assertEqual(way("NOTES.md (the environment keeps it)"), "")
+
+    def test_a_boot_cd_made_by_other_rules_is_an_older_one(self):
+        known = client.environments()
+        ids = lambda: client.environment_ids(client.guest_settings(known, ""), None)
+        before = ids()
+        with unittest.mock.patch.object(client, "DATA", re.compile("nothing")):
+            after = ids()
+        self.assertEqual({name for name in before if before[name] != after[name]}, {name for name, item in known.items() if item.get("base")})
+        self.assertTrue(any(item.get("base") for item in known.values()))
+
+    def test_capital_letters_do_not_count_in_keep(self):
+        for name in ("Data/People.TXT", "data/more.txt", "other/a.txt"):
+            self.write(name, "x of " + name)
+        git(self.repo, "add", "-A")
+        for pattern in ("data/*.txt", "DATA/*.Txt"):
+            shot = self.take(keep=[pattern])
+            self.assertEqual({name for name in ("Data/People.TXT", "data/more.txt", "other/a.txt") if name in self.files(shot, shot.tree)}, {"other/a.txt"})
+        self.assertIn("Data/People.TXT", self.files(shot := self.take(keep=[], send=["data/*"]), shot.tree))
+
     def watch_reads(self):
         """A PATH whose git writes down each command and each object it is asked for. A filter of the repositories does
         the same with each file that git reads in a worktree."""
@@ -1764,7 +1943,7 @@ class StrictTest(RepositoryCase):
                     working_in(self.repo), self.assertRaises(client.Refused) as refused:
                 client.build_layer("app", revision)
             self.assertIn(words, str(refused.exception))
-            self.assertIn('its exact path into "send" of app', said.call_args_list[0].args[0])
+            self.assertIn('into "send" of app', said.call_args_list[0].args[0])
 
     def test_no_name_of_a_tree_leads_out_of_the_containers_folder(self):
         tree = lambda name: types.SimpleNamespace(git=lambda *words: b"100644 blob %s\t%s\0" % (b"a" * 40, name) if words[0] == "ls-tree" else b"x")
@@ -2009,7 +2188,7 @@ class ProjectCase(RepositoryCase):
     def setUp(self):
         super().setUp()
         self.token = "gh" + "p_" + "d5" * 18
-        self.write("data/people.csv", "name\n" * 300)
+        self.write("data/people.xlsx", "name\n" * 300)
         self.write("src/a.py", "a\n")
         self.write("old.py", "old\n")
         self.write(".env.prod", "x")
@@ -2073,9 +2252,9 @@ class LookTest(ProjectCase):
         git(self.repo, "config", "filter.a=b.clean", "touch '%s'; cat" % mark)
         git(self.repo, "config", "filter.a=b.required", "true")
         git(self.repo, "config", "filter.long.process", "touch '%s'" % mark)
-        self.write(".git/info/attributes", "*.py filter=a=b\n*.csv filter=long\n")
+        self.write(".git/info/attributes", "*.py filter=a=b\n*.xlsx filter=long\n")
         self.write("src/a.py", "changed\n")
-        self.write("data/people.csv", "changed\n")
+        self.write("data/people.xlsx", "changed\n")
         self.configure({"plain": {"repositories": []}})
         for words in (["--look"], ["--connect"]):
             seen = self.pc_run(*words)
@@ -2146,8 +2325,8 @@ class LookTest(ProjectCase):
             self.assertIn("octo/web is approved: environment web" if approved else "octo/web is not approved", seen)
             goes, stays = seen.split("STAYS here")
             look = goes.split("LOOK AT THESE")[1] if "LOOK AT THESE" in goes else ""
-            self.assertEqual("data/people.csv (a table, 1.5 KB)" in look, not approved, seen)
-            self.assertEqual("data/people.csv (the environment keeps it)" in stays, approved)
+            self.assertEqual("data/people.xlsx (a table, 1.5 KB)" in look, not approved, seen)
+            self.assertEqual("data/people.xlsx (the environment keeps it)" in stays, approved)
             self.assertIn("src/a.py (", goes)
             self.assertRegex(goes, "in one of those two commits, so they go:\n  old.py")
             self.assertRegex(goes, "names are those of source code:\n  new.py")
@@ -2161,7 +2340,7 @@ class LookTest(ProjectCase):
     def test_without_verbose_it_stays_short(self):
         for number in range(40):
             self.write("many/%d.py" % number, "x%d" % number)
-            self.write("%d.csv" % number, "y%d" % number)
+            self.write("%d.xlsx" % number, "y%d" % number)
         git(self.repo, "add", "-A")
         seen = self.pc_run("--look")
         self.assertRegex(seen, r"\n +40  .* many/\n")
@@ -2202,13 +2381,13 @@ class LookTest(ProjectCase):
         self.assertRegex(self.pc_run("--look"), "LOOK AT THESE before(.*\n)+?  notes.md \\(big, 2.0 MB\\)")
         git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
         git(self.repo, "reset", "-q", "--hard", before)
-        self.write("later.csv", "name;town")
+        self.write("later.xlsx", "name;town")
         self.write("src/a.py", "a" * 2**20)
-        git(self.repo, "add", "later.csv", "src/a.py")
+        git(self.repo, "add", "later.xlsx", "src/a.py")
         git(self.repo, "commit", "-qm", "on main only")
         git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
         git(self.repo, "reset", "-q", "--hard", before)
-        only_main = "LOOK AT THESE too, they go only this way:\n  src/a.py \\(big, 1.0 MB\\)\n  later.csv \\(a table, 0.0 KB\\)\n(?!  )"
+        only_main = "LOOK AT THESE too, they go only this way:\n  src/a.py \\(big, 1.0 MB\\)\n  later.xlsx \\(a table, 0.0 KB\\)\n(?!  )"
         for environments in ({}, {"web": {"repositories": ["octo/web"], "layer": {"inputs": ["src/a.py"]}}}, {"web": {"repositories": ["octo/web"], "base": True}},
                              {"web": {"repositories": ["octo/web"], "base": True, "trust_main": True}}):
             self.configure(environments)
@@ -2216,7 +2395,7 @@ class LookTest(ProjectCase):
         project = {"environment": "", "send": [], "keep": [], "strict": True, "layer": None}
         with contextlib.redirect_stdout(out := io.StringIO()):  # as --connect shows it before the packages are built
             client.tell_layer(self.repo, tempfile.mkdtemp(dir=self.root), project, client.Verdicts(False), None, types.SimpleNamespace(revision=None, verbose=False))
-        self.assertIn("  later.csv (a table", out.getvalue())
+        self.assertIn("  later.xlsx (a table", out.getvalue())
 
     def test_a_layer_made_with_other_rules_is_named(self):
         """A stricter "keep" does not reach the disk that is on the PC."""
@@ -2265,7 +2444,7 @@ class LookTest(ProjectCase):
 
     def test_what_a_person_should_look_at(self):
         for name, size, kind in (("a.csv", 1, "a table"), ("x/A.CSV.gz", 1, "a table"), ("db.sqlite3", 1, "a database"), ("app.db-wal", 1, "a database"), ("a.db-journal", 1, "a database"), ("a.db3", 1, "a database"), ("a.sqlite-shm", 1, "a database"), ("prod.dump", 1, "a dump or a backup"),
-                                 ("migrations/1.sql", 900, ""), ("migrations/2.sql", 200_000, "a dump or a backup"), ("users-export.json", 1, "a dump or a backup"), ("a.sql.gz", 1, "a dump or a backup"),
+                                 ("migrations/1.sql", 900, ""), ("migrations/2.sql", 200_000, "a dump or a backup"), ("users-export.json", 1, "a dump or a backup"), ("a.sql.gz", 1, "a dump or a backup"), ("call.opus", 1, "mail or a recording"), ("a.mp4", 1, "mail or a recording"),
                                  ("dump.py", 1, ""), ("a.har", 1, "mail or a recording"), ("a.tar.gz", 1, "an archive, which is not opened"), ("logo.png", 2**20, "big"), ("logo.png", 9, "")):
             self.assertEqual(client.notable(name, size), kind, name)
 
@@ -2332,7 +2511,7 @@ class ConnectTest(ProjectCase):
         seen = self.typed("--connect", answers=[("Enter for no more:", "nothing/*"), ("Enter for no more:", "data/*"), ("Enter for no more:", ""),
                                                 ("anything else ends this:", "1"), ("Type yes to write it", "yes")])
         self.assertIn("No file that goes fits that", seen)
-        self.assertIn("data/people.csv (a table", seen)
+        self.assertIn("data/people.xlsx (a table", seen)
         self.assertNotIn("together with", seen)  # with patterns nothing is joined
         self.assertIn("npm ci", seen)  # the recipe itself
         self.assertIn("reaches the internet, your local network, and what this machine itself offers", seen)
@@ -2356,6 +2535,17 @@ class ConnectTest(ProjectCase):
         seen = self.typed("--connect", answers=[("Enter for no more:", "customers/*"), ("Enter for no more:", ""), ("anything else ends this:", "")])
         self.assertRegex(seen, "Stays now:\n  customers/list.md")
         self.assertIn("customers/list.md (the environment keeps it)", seen)
+
+    def test_what_may_hold_data_is_shown_with_the_way_to_free_it(self):
+        self.write("prices.csv", "name;price")
+        self.write("Customers.xlsx", "name;town")
+        git(self.repo, "add", "-A")
+        seen = self.typed("--connect", answers=[("Enter for no more:", "customers.*"), ("Enter for no more:", ""), ("anything else ends this:", "")])
+        goes, stays = seen.split("STAYS here", 1)
+        self.assertNotIn("prices.csv", goes.split("LOOK AT THESE")[-1])
+        self.assertIn("  prices.csv (may hold data)", stays)
+        self.assertIn('write a pattern for its name, such as "fixtures/*.csv" into "send" of the entry', stays)
+        self.assertRegex(seen, "Stays now:\n  Customers.xlsx")
 
     def test_only_the_word_yes_counts_and_nothing_typed_before_the_question(self):
         before = self.file.read_bytes()
@@ -3733,7 +3923,9 @@ echo "${@: -1}" >target; [ -e lost ] || cp "${@: -2:1}" "folder/$(basename "${@:
         for text in (b"-eyJ", b"_eyJaaaaaaaaaaaaaaaaaaaa", b"-----BEGIN ", b"://a:", b"tskey-a ", b"\n", b" ", b"\0a"):
             for _, pattern in client.CONTENT:
                 self.assertIsNone(pattern.search(text * (1_000_000 // len(text))), text)
-        self.assertLess(time.monotonic() - begun, 20)
+        for text in (b"\n", b" \n", b"copy the file to the folder\n", b"copy the file from the folder ", b"COPY a FROM\n", b"COPY a FROM stdin ", b"INSERT ", b"insert a\n", b") ,", b")\n"):
+            self.assertEqual(client.rows_in(text * (3_000_000 // len(text))), text == b"insert a\n", text)
+        self.assertLess(time.monotonic() - begun, 30)
         tracemalloc.start()
         self.addCleanup(tracemalloc.stop)
         for text in (b"eyJ" + b"abcdefg1" * 500_000, b"-eyJ" * 1_000_000, b".eyJabcdefghijklmnopq" * 200_000):  # the first is as a source map in a line
@@ -4147,7 +4339,7 @@ class HostTest(Case):
         self.assertIn("' 7 11 8 2 \"' + $neighbourList", text)
         names = set(re.findall("@([A-Z_]+)@", (HERE / "host.ps1").read_text()))
         self.assertEqual(names, {"MODE", "SEED", "UPLOAD", "RELAY", "PORT", "LAYERS", "DIGEST", "FORGET", "VM", "FOLDER", "IMAGE", "PROCESSORS", "MEMORY",
-                                 "MEMORY_MOST", "MEMORY_FREE", "COMMIT_FREE", "DISK_FREE", "NEIGHBOURS"})
+                                 "MEMORY_MOST", "MEMORY_FREE", "COMMIT_FREE", "DISK_FREE", "NEIGHBOURS", "WORK"})
 
     def test_a_broken_upload_of_a_layer_does_not_stay_on_the_pc(self):
         asked = []
@@ -4312,6 +4504,7 @@ class RefreshTest(RepositoryCase):
         self.assertEqual((settings["key"], settings["processors"]), (key, 4))
         self.assertEqual([(self.root / name).stat().st_mode & 0o077 for name in ("seed", "seed/key")], [0, 0])
         self.assertNotIn(key, json.dumps(facts))
+        self.assertEqual(facts["work"], client.WORK_DISK)
         other = self.refresh({"plain": {}}, self.root, guest_port=6001)[1]
         self.assertEqual((self.root / "seed/key").read_text(), key)
         self.assertNotEqual(other["version"], facts["version"])

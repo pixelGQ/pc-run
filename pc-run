@@ -103,6 +103,7 @@ END = ("$d = [IO.Path]::Combine([Environment]::GetFolderPath('UserProfile'), '.p
 # there by itself when pc-run gives up: half a --setup would leave a virtual machine that nobody knows.
 MAY_END = {"status", "check", "layers", "up"}
 BEGIN_SECONDS = 15, 45  # until a script has to begin: over the shared connection, and then over one of its own
+WORK_DISK = 32  # GB: the largest work disk that launch.sh of this version takes. A boot CD without this number takes only one of 12
 UP_SECONDS = 150  # a start waits for another one, for a new relay and for memory that Windows gives back; what is slower is ended there
 PLACE_MINUTES = 20  # so long a command that had a place in the queue tries again without --wait
 SSH = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=5", "-o", "ForwardAgent=no",
@@ -116,7 +117,20 @@ SECRET = re.compile(
     r"kubeconfig(\..+)?|wg[0-9]+\.conf|(id|.*keypair.*)\.json|settings\.local\.json|service-account.*\.json", re.I | re.S)
 TEMPLATE = re.compile(r".+([._-](example|sample|template)|\.(dist|pub))", re.I)
 # More names that stay here unless the environment trusts its main: here a template is no exception.
-STRICT = re.compile(r"(\.env.*|\.npmrc|\.netrc|\.git-credentials|id_(rsa|dsa|ecdsa|ed25519).*|.*\.(pem|key|p12|pfx|jks|kdbx|ovpn))", re.I | re.S)
+STRICT = re.compile(r"(\.env.*|\.npmrc|\.netrc|\.git-credentials|id_(rsa|dsa|ecdsa|ed25519).*|.*\.(pem|key|p12|pfx|jks|kdbx|ovpn)|"
+                    r"(?-i:token\.json)|(cookies.*|.*cookies)\.txt)", re.I | re.S)
+# The same for tables, databases, dumps and recordings, also packed: they can hold people's data, which no pattern finds. SQL is source; it
+# counts only packed, with the name of a dump (DUMPED), or with rows in it (rows_in).
+DATA = re.compile(r".*\.(sqlite[^.]*|db(3|-wal|-shm|-journal)?|dump|csv|wav|mp3|m4a)(\.(gz|bz2|xz|zst))?|.*\.(p|pg|my)?sql\.(gz|bz2|xz|zst)", re.I | re.S)
+SQL = r"\.((p|pg|my)?sql|sql\.txt)"
+DUMPED = re.compile(r"((dump|backup|export|snapshot).*|.*(dump|backup|export|snapshot)s?[\d_.:TZ-]*)" + SQL, re.I | re.S)  # at the start or the end, but for a date
+# Of both: a line is read once, and not once for each place in it, or a file made for it would keep the search busy for hours.
+COPIED_ROWS = re.compile(rb"^[ \t]*COPY\s[^;\n]*\sFROM\s+stdin\b[^;\n]{0,500};[ \t]*\r?\n(?!\\\.)[^\r\n]", re.I | re.M)
+INSERTED = re.compile(rb"^[ \t]*(?:INSERT|REPLACE)[ \t]+[\w\[\"`]", re.I | re.M)
+NEXT_ROW = re.compile(rb"\)\s*,\s*\(")
+MANY_ROWS = 100  # so many inserted ones are a dump; fewer can be what a new database begins with
+MAX_DATA = 20 * 1024**2  # of tables and recordings that git does not know as they are: so much in all is read for each job, to know copies
+LOOKS_SECRET, HOLDS_DATA, ROWS = "looks secret", "may hold data", "rows of a database"
 # Folders for keys. The source code of a feature called "secrets" is not one.
 SECRET_FOLDERS = {"secrets", ".secrets", ".ssh", ".aws", ".gnupg", ".kube"}
 SOURCE = re.compile(r".+\.([cm]?[jt]sx?|py|rs|go|sh|sql|css|html|md)", re.I)
@@ -440,6 +454,37 @@ def is_secret(path, strict=True):
     return bool(SECRET.fullmatch(name)) or in_secret_folder(path) and not SOURCE.fullmatch(name)
 
 
+def is_data(path):
+    name = path.rsplit("/", 1)[-1]
+    return bool(DATA.fullmatch(name) or DUMPED.fullmatch(name))
+
+
+def is_sql(path):
+    return bool(re.search(SQL + r"\Z", path, re.I))
+
+
+def rows_in(data):
+    """Whether the text of a database holds rows and not only tables. The rows of one INSERT stand between ) and (."""
+    for text in readings(data):
+        if COPIED_ROWS.search(text):
+            return True
+        if first := INSERTED.search(text):  # what stands before it defines tables, and has such signs too
+            found = (pattern.finditer(text, first.start()) for pattern in (INSERTED, NEXT_ROW))
+            if sum(1 for _ in itertools.islice(itertools.chain(*found), MANY_ROWS)) == MANY_ROWS:  # not a list of all: it can be long
+                return True
+    return False
+
+
+def why_held(path, strict=True):
+    """Why a file stays by its name alone, or nothing."""
+    return LOOKS_SECRET if is_secret(path, strict) else HOLDS_DATA if strict and is_data(path) else ""
+
+
+def fits(path, pattern):
+    """For "keep": capital letters do not count, or Customers.CSV would go where *.csv is to stay."""
+    return fnmatch.fnmatchcase(path.lower(), pattern.lower())
+
+
 def in_secret_folder(path):
     return any(folder.lower() in SECRET_FOLDERS for folder in path.split("/")[:-1])
 
@@ -486,7 +531,7 @@ class Verdicts:
     def __init__(self, write=True):
         self.write = write
         patterns = hashlib.sha256(repr([(kind, pattern.pattern, pattern.flags) for kind, pattern in CONTENT]
-                                       + [(encoding, run.pattern) for run, encoding in WIDE] + [MAX_FILE, "ids compared"]).encode())
+                                       + [(encoding, run.pattern) for run, encoding in WIDE] + [MAX_FILE, "ids compared", COPIED_ROWS.pattern, INSERTED.pattern, NEXT_ROW.pattern, MANY_ROWS]).encode())
         self.path = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "pc-run" / ("read-" + patterns.hexdigest()[:16])
         self.known = {}
         try:
@@ -648,7 +693,7 @@ class Snapshot:
 
     def kept(self, name):
         """Files the environment never sends, whatever its "send" says."""
-        return any(fnmatch.fnmatchcase(name, pattern) for pattern in self.keep)
+        return any(fits(name, pattern) for pattern in self.keep)
 
     def reason(self, name, item=""):
         """Why a file stays here, or nothing. The environment may free committed ones that look secret and are harmless: by
@@ -657,13 +702,14 @@ class Snapshot:
             return "the environment keeps it"
         if kind := secret_in_name(name):
             return "its name holds " + kind
-        if is_secret(name, self.strict) and not any(fnmatch.fnmatchcase(name, pattern) for pattern in self.send):
-            return "looks secret"
+        if (held := why_held(name, self.strict)) and not any(fnmatch.fnmatchcase(name, pattern) for pattern in self.send):
+            return held
         if name in self.send:
             return ""
         if item in self.originals:
             return "the same as " + name_of(self.originals[item])
-        return "holds " + self.held_back[item] if item in self.held_back else ""
+        kind = self.held_back.get(item, "")
+        return "holds " + kind if kind and (kind != ROWS or is_sql(name)) else ""
 
     def stays_here(self, name, item=""):
         reason = self.reason(name, item)
@@ -693,8 +739,11 @@ class Snapshot:
         ignored: the paths of --get that git ignores themselves; what lies there is made by commands."""
         if name in self.unknown:
             return "git does not know the file here, so the job did not get it (git add -N, or ignore it)"
-        if reason := self.reason(name) or ("the job did not get the file here" if name in self.names else ""):
-            return reason
+        reason = self.reason(name)
+        if reason == HOLDS_DATA:  # a table can be a result; what follows asks whether one is here that the job did not get
+            reason = ""
+        if reason or name in self.names:
+            return reason or "the job did not get the file here"
         place, kinds = self.top / name, self.kinds()
         if not os.path.lexists(place) or place.is_dir() and not place.is_symlink() or name in kinds:
             return ""
@@ -723,9 +772,10 @@ class Snapshot:
         """The same for the files as they are now, whatever git knows of them: changed, staged and changed again, untracked
         or ignored. They are only hashed, here; the ids are not kept. main: its trees. What it holds as a template or at a
         path that the environment frees is no copy of the file somebody made from it. Of what only "keep" names, large files
-        are passed over: a new copy of one is too large to travel, and a folder of data would cost minutes for every job."""
+        are passed over: a new copy of one is too large to travel, and a folder of data would cost minutes for every job. Of what only may hold
+        data git's own ids count, and few of the files that it does not know as they are."""
         harmless = {item for tree in main for name, _, item in self.listing(tree) if not self.reason(name)
-                    and (is_secret(name, self.strict) or TEMPLATE.fullmatch(name.rsplit("/", 1)[-1]))}
+                    and (why_held(name, self.strict) or TEMPLATE.fullmatch(name.rsplit("/", 1)[-1]))}
         # The same for new source in a folder for secrets that somebody copied there from the project.
         ours = {item for tree in main for name, _, item in self.listing(tree) if not self.reason(name)}
         tracked = set(self.git("ls-files", "-z").decode("utf8", "surrogateescape").split("\0"))
@@ -740,7 +790,8 @@ class Snapshot:
                 if (self.top / path).is_symlink() and (self.reason(path) or in_secret_folder(path + "/") and (
                         hidden(path) or os.path.basename(path).lower() in SECRET_FOLDERS)):
                     names += self.behind(path, tracked)
-        for name in sorted(names):
+        data = {name for name in names if self.reason(name) == HOLDS_DATA}
+        for name in sorted(set(names) - data | self.few(data, tracked)):
             path = self.top / name
             try:
                 info = os.stat(path)  # of a link's target: that is what a copy holds
@@ -757,6 +808,22 @@ class Snapshot:
                 pass
             except OSError:
                 self.leave_out(name, "not a readable file, so a copy of it is not recognised")
+
+    def few(self, names, tracked):
+        """Those of the tables and recordings that are read: not the ones that git knows as they are, for it has their ids, and of
+        the others the smallest, as many as fit into MAX_DATA. An ignored folder of them would cost each job seconds."""
+        changed = set(self.git("diff-files", "--name-only", "-z", "--ignore-submodules").decode("utf8", "surrogateescape").split("\0")) if names & tracked else set()
+        sizes = []
+        for name in names - (tracked - changed):
+            with contextlib.suppress(OSError):
+                sizes.append((os.stat(self.top / name).st_size, name))
+        found, total = set(), 0
+        for size, name in sorted(sizes):
+            total += size
+            if total > MAX_DATA:
+                break
+            found.add(name)
+        return found
 
     def behind(self, link, tracked):
         """The files below a link to a folder for secrets, such as .aws: they are originals as if they lay here. Not those
@@ -787,8 +854,8 @@ class Snapshot:
         elif in_secret_folder(name) and SOURCE.fullmatch(name):
             self.leave_out(name, "in a folder for secrets, and git does not know it")
             self.others.append(name)
-        elif is_secret(name, self.strict):  # what the environment frees is committed
-            self.leave_out(name, "looks secret")
+        elif held := why_held(name, self.strict):  # what the environment frees is committed
+            self.leave_out(name, held)
             self.others.append(name)
         elif not SOURCE.fullmatch(name):
             self.unknown.append(name)
@@ -841,7 +908,7 @@ class Snapshot:
                     else:
                         data = reader.stdout.read(size)
                         digest.update(data)
-                        kind = secret_in(data)
+                        kind = secret_in(data) or (ROWS if self.strict and rows_in(data) else "")
                     reader.stdout.read(1)
                     # Git does not compare them when it reads. A verdict holds for every project, so it is only for what really has this id.
                     if digest.hexdigest() != item:
@@ -1141,13 +1208,13 @@ def powershell(options, script, timeout, values=None, may_end=True):
     return None
 
 
-def host(options, mode, seed="", upload="none", layers=(), digest="", forget="", timeout=90):
+def host(options, mode, seed="", upload="none", layers=(), digest="", forget="", work=0, timeout=90):
     """Run host.ps1 on the PC in one mode and return its one-line answer."""
     known = config()
     values = {"MODE": mode, "SEED": seed, "UPLOAD": upload, "RELAY": known["relay_port"], "PORT": known["guest_port"], "LAYERS": ",".join(layers),
               "DIGEST": digest, "FORGET": forget, "VM": known["vm"], "FOLDER": known["folder"], "IMAGE": known["image"], "PROCESSORS": known["processors"],
               "MEMORY": known["memory_gb"], "MEMORY_MOST": known["memory_most_gb"], "MEMORY_FREE": known["memory_free_gb"],
-              "COMMIT_FREE": known["commit_free_gb"], "DISK_FREE": known["disk_free_gb"], "NEIGHBOURS": neighbour_list()}
+              "COMMIT_FREE": known["commit_free_gb"], "DISK_FREE": known["disk_free_gb"], "NEIGHBOURS": neighbour_list(), "WORK": work}
     try:
         done = powershell(options, (HERE / "host.ps1").read_text(encoding="ascii"), timeout, values, mode in MAY_END)
     except subprocess.TimeoutExpired:
@@ -1181,15 +1248,17 @@ STARTING = "another command has been starting or changing the virtual machine on
 
 
 def start_guest(options, version):
-    layers = [item["name"] for item in seed_facts()["layers"].values()]
-    answer = host(options, "up", version, layers=layers, timeout=UP_SECONDS)
+    facts = seed_facts()
+    layers = [item["name"] for item in facts["layers"].values()]
+    work = facts.get("work", 0) if facts.get("version") == version else 0  # a --refresh may have ended since the caller read the version
+    answer = host(options, "up", version, layers=layers, work=work, timeout=UP_SECONDS)
     if answer["status"] in ("seed", "running") and answer.get("started", True):
         say("the guest on the PC sleeps, starting it")
     if answer["status"] == "seed":
         upload = "%s-%d" % (version, os.getpid())
         copy(options, SEED / "key", "upload-%s.key" % upload)  # for the relay; the same one is on the boot CD
         copy(options, SEED / "seed.iso", "upload-%s.iso" % upload)
-        answer = host(options, "up", version, upload, layers, timeout=UP_SECONDS)
+        answer = host(options, "up", version, upload, layers, work=work, timeout=UP_SECONDS)
     if answer["status"] == "running":
         return
     raise NotUsed({
@@ -1884,6 +1953,9 @@ def finish(end, results, options, top, job, clock, tries):
     if "refused" in end:
         if end.get("again"):  # an agent from before, soon to be renewed
             raise Lost
+        if end.get("disk"):  # the command did run, and may be one of those that fill it: not again by itself
+            say(end["refused"])
+            return UNAVAILABLE
         if tries.get("outdated"):  # it has the older main and packages: only the next guest's refusal counts
             tries["refused"] = True
             raise NotUsed("the guest will be renewed, and this one refuses: " + end["refused"], full=True)
@@ -1969,7 +2041,7 @@ def run(options, command):
         warm.start()
         snapshot = snapshot_of(top, temp, project)
         if snapshot.left_out:
-            say("not sent: " + some(sorted(snapshot.left_out), options.verbose) + way_to_free(snapshot, project["environment"]))
+            say("not sent: " + some(sorted(snapshot.left_out), options.verbose) + in_all(snapshot.left_out, options.verbose) + way_to_free(snapshot, project["environment"]))
         if new := [name for name in snapshot.new if name not in snapshot.names]:
             say("new files that go too: " + some(list(map(name_of, new)), options.verbose))
         say_unknown(snapshot.unknown, options.verbose)
@@ -2114,11 +2186,23 @@ def some(names, every=False):
     return ", ".join(map(one_line, names if every else names[:8])) + (" and %d more (--verbose names all)" % (len(names) - 8) if len(names) > 8 and not every else "")
 
 
+def in_all(entries, every=False):
+    """How many there are when not all are named, for a table that a test needs may stand behind eight others."""
+    if every or len(entries) <= 8:
+        return ""
+    data = sum(entry.endswith(("(%s)" % HOLDS_DATA, "(holds %s)" % ROWS)) for entry in entries)
+    return ". That is %d files%s; all of them: pc-run --look --verbose" % (len(entries), ", %d of them because they may hold data" % data if data else "")
+
+
 def way_to_free(snapshot, environment):
     """How a committed file that is held back by a rule and is harmless may go, when there is one."""
-    if any(entry.endswith("(looks secret)") or " (holds " in entry or " (the same as " in entry for entry in snapshot.left_out):
-        return '. If one of them is committed and harmless: read it, then its exact path into "send" of %s in %s' % (environment, CONFIG / "environments.json")
-    return ""
+    by_name = any(entry.endswith(("(%s)" % LOOKS_SECRET, "(%s)" % HOLDS_DATA)) for entry in snapshot.left_out)
+    by_content = any(" (holds " in entry or " (the same as " in entry for entry in snapshot.left_out)
+    if not by_name and not by_content:
+        return ""
+    way = " or ".join(['a pattern for its name, such as "fixtures/*.csv",'] * by_name + ["its exact path" + " when it holds something or is the same as another" * by_name] * by_content)
+    return '. If one of them is committed and harmless: read it, then write %s into "send" of %s in %s%s' % (
+        way.removesuffix(","), environment or "the entry", CONFIG / "environments.json", ". What is there by its exact path is not searched for keys" * by_content)
 
 
 def say_unknown(names, every=False):
@@ -2197,11 +2281,17 @@ def guest_key():
     return path.read_text()
 
 
+def rules_of_names():
+    """One number for the rules of this version by which files stay: a CD that was made by others can hold files that stay now."""
+    return hashlib.sha256(repr([(pattern.pattern, pattern.flags) for pattern in (SECRET, TEMPLATE, STRICT, DATA, DUMPED, SOURCE, COPIED_ROWS, INSERTED, NEXT_ROW)]
+                               + [SQL, MANY_ROWS, sorted(SECRET_FOLDERS)]).encode()).hexdigest()[:16]
+
+
 def guest_settings(known, key):
     """What the agent in the guest reads at its start. Which repository may use an environment, and what of it stays, is none of its business."""
     # Of a base it gets one number for them: the boot CD holds main as they left it, so other rules need another CD.
     known = {name: {**{part: value for part, value in item.items() if part in GUEST_KEYS}, **({"rules": hashlib.sha256(json.dumps(
-        [item.get("keep", []), item.get("send", []), item.get("trust_main", False)]).encode()).hexdigest()[:16]} if item.get("base") else {})}
+        [item.get("keep", []), item.get("send", []), item.get("trust_main", False), rules_of_names()]).encode()).hexdigest()[:16]} if item.get("base") else {})}
         for name, item in known.items()}
     layers = {path.stem: {part: value for part, value in built.items() if part not in ("rules", "repository")}
               for path in sorted(LAYERS.glob("*.json")) if path.stem in known and (built := built_layer(path.stem))}
@@ -2278,7 +2368,8 @@ def refresh():
         seed_iso.create_image(seed, Path(temp) / "seed.iso", tuple(sorted(path.name for path in seed.iterdir())))
         shutil.copyfile(Path(temp) / "seed.iso", SEED / "seed.iso.new")
         os.replace(SEED / "seed.iso.new", SEED / "seed.iso")
-        (SEED / "seed.json").write_text(json.dumps({"version": version, "commit": commit, "image": image, "layers": layers, "ids": ids, "settings": content}) + "\n")
+        (SEED / "seed.json").write_text(json.dumps({"version": version, "commit": commit, "image": image, "layers": layers, "ids": ids, "settings": content,
+                                                    "work": WORK_DISK}) + "\n")
     say("seed %s%s, %d MB" % (version, " from main " + commit[:9] if commit else "", (SEED / "seed.iso").stat().st_size // 1024**2))
 
 
@@ -2337,7 +2428,7 @@ def build_layer(name, revision):
         files = given_files(snapshot, tree, read, patches=(project["layer"]["recipe"] or name) in RECIPES, left=(left := []))
         if left:
             say("of a folder that the entry names this recipe gets only the .patch and .diff files. %d more do not go into the build, and packages that need them will be missing. "
-                "Name each one that is needed in \"reads\" of %s in %s: %s" % (len(left), name, CONFIG / "environments.json", some(sorted(map(name_of, left)))))
+                "Name each one that is needed in \"reads\" of %s in %s: %s" % (len(left), name, CONFIG / "environments.json", ", ".join(map(name_of, sorted(left)[:8])) + (" and more" if len(left) > 8 else "")))
         say("beside the packages the layer holds all %d files of %s, and they go to the PC with it" % (
             len(files_of(snapshot, tree)), commit[:9] if revision == commit else "%s %s" % (revision or "main", commit[:9])))
         try:
@@ -2576,7 +2667,7 @@ BIG = 1024**2
 # What a person should see before a repository may go. The search for keys finds no customer in a table.
 NOTABLE = [(kind, re.compile(r".+\.(?:%s)(?:\.(?:gz|bz2|xz|zst))?" % endings, re.I | re.S)) for kind, endings in (
     ("a table", "csv|tsv|xlsx?|xlsm|xlsb|ods|parquet|feather|avro"), ("a database", "db(?:3|-wal|-shm|-journal)?|sqlite3?(?:-wal|-shm|-journal)?|mdb|accdb|rdb|realm|duckdb"),
-    ("a dump or a backup", "dump|dmp|bak|backup|pgdump|bson|ldif"), ("mail or a recording", "eml|mbox|msg|pst|har|pcap(?:ng)?|cast"),
+    ("a dump or a backup", "dump|dmp|bak|backup|pgdump|bson|ldif"), ("mail or a recording", "eml|mbox|msg|pst|har|pcap(?:ng)?|cast|ogg|opus|flac|aac|webm|mp4"),
     ("an archive, which is not opened", "zip|tar|tgz|tbz2|txz|7z|rar|gz|bz2|xz|zst"))]
 DUMP = re.compile(r".*(?:dump|backup|export|snapshot).*\.(?:sql|jsonl?|ndjson|xml|txt|ya?ml)(?:\.(?:gz|bz2|xz|zst))?|.+\.sql\.(?:gz|bz2|xz|zst)", re.I | re.S)
 
@@ -2584,7 +2675,7 @@ DUMP = re.compile(r".*(?:dump|backup|export|snapshot).*\.(?:sql|jsonl?|ndjson|xm
 def notable(path, size):
     """Why a person should look at a file that goes, or nothing: by its name and size only."""
     name = path.rsplit("/", 1)[-1]
-    kind = "a dump or a backup" if DUMP.fullmatch(name) or name.lower().endswith(".sql") and size > BIG // 10 else next(
+    kind = "a dump or a backup" if DUMP.fullmatch(name) or is_sql(name) and size > BIG // 10 else next(
         (kind for kind, pattern in NOTABLE if pattern.fullmatch(name)), "")
     return kind or ("big" if size >= BIG else "")
 
@@ -2671,7 +2762,7 @@ def tell_snapshot(snapshot, every):
     for title, names in (
             ("Not in your folder any more, but in one of those two commits, so they go", older),
             ("New files that git does not know; they go because their names are those of source code", set(now) - tracked),
-            ('Their names look secret, but "send" of the environment frees them', [name for name in going if is_secret(name, snapshot.strict)])):
+            ('Their names look secret or like data, but "send" of the environment frees them', [name for name in going if why_held(name, snapshot.strict)])):
         if names:
             tell(title + ":")
             tell_list(map(name_of, sorted(names)), every)
@@ -2682,8 +2773,8 @@ def tell_snapshot(snapshot, every):
     tell()
     tell("STAYS here: %d files" % (len(snapshot.left_out) + len(snapshot.unknown)))
     tell_list(sorted(snapshot.left_out), every, 20)
-    if way_to_free(snapshot, ""):
-        tell('  One that is committed and harmless can go: read it, then write its exact path into "send" of the entry, by hand.')
+    if way := way_to_free(snapshot, ""):
+        tell("  " + way.removeprefix(". ") + ", by hand.")
     if snapshot.unknown:
         tell("  and until git knows them (git add -N <file>), new files that are no source by their names:")
         tell_list(map(name_of, sorted(snapshot.unknown)), every)
@@ -2969,10 +3060,10 @@ def connect_project(options):
         # Main can have a file that no job of this branch sends, and a layer would.
         files = set(going) | tell_layer(top, next(folders), plain_project(), snapshot.verdicts, going, options)
         tell()
-        while typed and (pattern := ask("Must one of these files stay here? A pattern, as customers/* or *.csv; Enter for no more:")):
-            held = sorted(name for name in files if fnmatch.fnmatchcase(name, pattern))
+        while typed and (pattern := ask("Must one of these files stay here? A pattern, as customers/* or *.xlsx; Enter for no more:")):
+            held = sorted(name for name in files if fits(name, pattern))
             if not lines([pattern]) or not held:
-                tell("No file that goes fits that. The pattern is for the whole path, and capital letters count.")
+                tell("No file that goes fits that. The pattern is for the whole path.")
                 continue
             keep.append(pattern)
             tell("Stays now:")

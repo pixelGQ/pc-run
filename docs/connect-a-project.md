@@ -31,21 +31,22 @@ pc-run -- npm test   # 3. your tests, on the PC
 GOES with each job: 6 files, 40.0 KB with the versions of your last commit and of the place where your branch left main
 ...
 LOOK AT THESE before you let them go:
-  customers.csv (a table, 0.0 KB)
+  customers.xlsx (a table, 0.0 KB)
 ...
-STAYS here: 2 files
+STAYS here: 3 files
   .env.local (looks secret)
+  prices.csv (may hold data)
   and until git knows them (git add -N <file>), new files that are no source by their names:
   notes.txt
 ```
 
-`LOOK AT THESE` goes by names and sizes: tables, databases, dumps, archives, recordings and big files. What your notes say it cannot know. `--look --verbose` names every file.
+`LOOK AT THESE` goes by names and sizes: tables, databases, dumps, archives, recordings and big files. The most usual of them stay by themselves, as `(may hold data)`: when your tests need one, [name it in `"send"`](#by-hand-without-questions). What your notes say it cannot know. `--look --verbose` names every file.
 
 **2. `--connect`** asks you, at a terminal:
 
 | It asks | You answer |
 | --- | --- |
-| Must one of these files stay here? | A pattern such as `customers/*` or `*.csv`, and it shows what that holds back. Enter when there is nothing more |
+| Must one of these files stay here? | A pattern such as `customers/*` or `*.xlsx`, and it shows what that holds back. Enter when there is nothing more |
 | What does it need on the PC? | The number of the line that fits: packages by npm, pnpm, pip or uv, or no packages |
 | Type yes to write it | `yes`, after you have read the entry that it shows. Until then nothing is written |
 | Type yes to build the packages | `yes` builds them here in Docker and sends them to the PC, with all files of your main branch. It can take minutes. When your lock file is not on main yet, it takes your last commit |
@@ -64,8 +65,9 @@ Look at its end the first time. A test that misses a file may skip itself, and t
 | --- | --- |
 | files that git knows, as they are now, with your uncommitted changes | files that git ignores |
 | new source files (`.js`, `.ts`, `.py`, `.rs`, `.go`, `.sh`, `.sql`, `.css`, `.html`, `.md`) | any other new file, until you `git add` it, or `git add -N` it |
-| the same files as in your last commit, and as in the commit where your branch left main | names that look secret: `.env*` (also `.env.example`), `.npmrc`, `*.pem`, `*.key`, `credentials.json` and more |
+| the same files as in your last commit, and as in the commit where your branch left main | names that look secret: `.env*` (also `.env.example`), `.npmrc`, `*.pem`, `*.key`, `credentials.json`, `token.json`, `cookies*.txt` and more |
 | with packages: all files of main, once, when the packages are built | files with a private key or a known kind of token in them |
+| | names that may hold data: `*.csv`, `*.db` with what belongs to it (`*.db-wal`), `*.sqlite*`, `*.dump`, `*.wav`, `*.mp3`, `*.m4a`, also packed (`people.csv.gz`); of `*.sql` only dumps: by their name, packed, or with rows in them |
 | | copies of files that stay, and everything that you name in `"keep"` |
 
 Two surprises:
@@ -270,8 +272,8 @@ To take off `pc-run` as a whole: [Undo](install.md#undo).
 1. **`pc-run --look`**: decide what has to stay. Its first line also has the name of the repository.
 2. **Write the entry** into `~/.config/pc-run/environments.json`, after an example from above. From the moment it is there, a job can send files.
    - `"repositories"`: `owner/name` on GitHub, `gitlab.com/owner/name` or `git.example.org/owner/name` elsewhere.
-   - `"keep"`: patterns for the whole path from the root. `*` also matches `/`, and capital letters count: `customers/*` is everything below that folder, `*.csv` every such file, `data.csv` only the one in the root.
-   - `"send"`: a committed file that looks secret and is not, such as `.env.example`. Its exact path also turns off the search for keys in that file, so read it first. `--connect` never writes this.
+   - `"keep"`: patterns for the whole path from the root. `*` also matches `/`, and capital letters do not count: `customers/*` is everything below that folder, `*.xlsx` every such file, `data.xlsx` only the one in the root.
+   - `"send"`: patterns for committed files whose names look secret or like data and that are harmless, such as `*.env.example` or `fixtures/*.csv`; here capital letters count. An exact path, without `*`, also turns off the search for keys in that file, and is the only way for one that holds something or is a copy. Read the file first. `--connect` never writes this.
 3. **`pc-run --look`** again: it now counts with the entry.
 4. **`pc-run --layer shop`**, in the project, if it has packages. This sends main and the packages to the PC without asking; `not in the layer:` names what stayed.
 5. **`pc-run --refresh`**.
