@@ -6,7 +6,7 @@ const $ = selector => document.querySelector(selector);
 const $$ = selector => document.querySelectorAll(selector);
 const SVG = "http://www.w3.org/2000/svg";
 const POLL = 2000;
-const FIRST = 4;      // so many waiting jobs are shown until all are asked for
+const FIRST = 3;      // so many waiting jobs are shown until all are asked for
 const PROJECTS = 5;   // so many projects of a day
 
 let view = null;      // the last answer of the program
@@ -136,7 +136,7 @@ function row(job, when, start, third) {
   const whole = job.work && [job.reason, job.detail, job.title].filter(Boolean).join("\n");
   for (const [tag, text] of [["b", first], ["span", second], ["span", third]]) {
     if (!text) continue;
-    const element = make(tag, "", text);
+    const element = make(tag, text === third ? "why" : "", text);
     element.title = text !== third && whole || text;
     what.append(element);
   }

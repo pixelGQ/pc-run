@@ -57,6 +57,7 @@ li { display: flex; gap: 12px; align-items: center; padding: 8px 0; }
 #waiting .tile, #last .tile, #today .tile { opacity: .72; }
 .what { flex: 1; min-width: 0; }
 .what b, .what span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.what .why { white-space: normal; }
 b { font-weight: 600; }
 .what span, .when span, small { color: var(--mut); font-size: 12px; line-height: 16px; }
 .more { border: 0; background: none; padding: 4px 0; font-size: 12px; line-height: 16px; color: var(--acc); }

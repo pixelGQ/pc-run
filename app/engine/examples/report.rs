@@ -17,7 +17,10 @@ fn main() {
         for one in &sum.projects {
             let wait = |wait: Option<i64>| wait.map_or("?".into(), |wait| wait.to_string());
             let (usual, longest) = (wait(one.usual_wait), wait(one.longest_wait));
-            println!("  {:<12} {:>3} %  {:>4} runs, waits {usual} s, at most {longest} s", one.project, one.percent, one.runs);
+            println!(
+                "  {:<12} {:>3} %  {:>4} runs, waits {usual} s, at most {longest} s",
+                one.project, one.percent, one.runs
+            );
         }
         let mut reasons: BTreeMap<Why, i64> = BTreeMap::new();
         for (why, seconds) in records.iter().flat_map(|record| &record.waited_for) {
@@ -35,11 +38,14 @@ fn main() {
         for ((real, rules), count) in others {
             println!("    {count} times {real} started where the rules had one of {rules}");
         }
-        let early: Vec<i64> =
-            records.iter().filter_map(|record| Some(record.started? - record.rules_start?)).collect();
+        let early: Vec<i64> = records.iter().filter_map(|record| Some(record.started? - record.rules_start?)).collect();
         if !early.is_empty() {
             let sum: i64 = early.iter().sum();
-            println!("  {} would have started earlier by the rules, by {} s on average", early.len(), sum / early.len() as i64);
+            println!(
+                "  {} would have started earlier by the rules, by {} s on average",
+                early.len(),
+                sum / early.len() as i64
+            );
         }
     }
 }

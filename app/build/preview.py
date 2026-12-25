@@ -12,7 +12,7 @@ VERSION = tomllib.loads((TOP / "Cargo.toml").read_text())["workspace"]["package"
 scenes, folder = json.loads(Path(sys.argv[1]).read_text()), Path(sys.argv[2])
 folder.mkdir(parents=True, exist_ok=True)
 
-# name of the state: scene, what is clicked, changes of the view
+# name of the state: scene, what is clicked or, with a ^, brought into sight, changes of the view
 STATES = {
     "running": ("running", [], {}),
     "free": ("running", ["#open-free"], {}),
@@ -25,7 +25,9 @@ STATES = {
     "fresh": ("fresh", [], {}),
     "silent": ("silent", [], {}),
     "crowded": ("crowded", [], {}),
-    "all-waiting": ("running", ["#more"], {}),
+    "all-waiting": ("running", ["#more", "^#waiting"], {}),
+    "today": ("running", ["^#today"], {}),
+    "today-crowded": ("crowded", ["^#today"], {}),
     "welcome": ("welcome", [], {"settings_exist": False, "demo": False}),
     "welcome-broken": ("welcome", [], {"settings_exist": True, "demo": False, "problems": ["settings.json"]}),
     "settings": ("crowded", ["#open-settings"], {"problems": ["sources[2].folder", "projects[1].color"], "picture": {"history": {
@@ -50,7 +52,11 @@ window.__TAURI__ = { core: { async invoke(command, input) {
   throw new Error(command);
 } } };
 addEventListener("load", () => setTimeout(async () => {
-  for (const selector of clicks) { document.querySelector(selector).click(); await null; }
+  for (const selector of clicks) {
+    if (selector.startsWith("^")) setTimeout(() => document.querySelector(selector.slice(1)).scrollIntoView(), 700);
+    else document.querySelector(selector).click();
+    await null;
+  }
   document.activeElement.blur();
 }, 300));
 }"""
@@ -66,7 +72,7 @@ addEventListener("message", ({ data }) => { document.getElementById(data.name).s
 
 
 def merged(base, changes):
-    return {**base, **{key: merged(base[key], value) if isinstance(value, dict) else value for key, value in changes.items()}}
+    return {**base, **{key: merged(base[key] or {}, value) if isinstance(value, dict) else value for key, value in changes.items()}}
 
 
 page, css, script = ((UI / name).read_text() for name in ("index.html", "style.css", "app.js"))

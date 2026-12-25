@@ -219,6 +219,16 @@ fn a_booking_is_known_and_its_owner_pauses() {
 }
 
 #[test]
+fn one_that_starts_at_once_has_not_waited() {
+    let mut one = Try::new("at-once", vec![machine()]);
+    one.look(0, vec![on(vec![small("1", "shop", "a", NOW - 9)], vec![])]);
+    let (_, day) =
+        one.look(10, vec![on(vec![small("1", "shop", "a", NOW - 9), small("2", "blog", "b", NOW + 3)], vec![])]);
+    let waits: Vec<_> = day.projects.iter().map(|one| (&*one.project, one.usual_wait)).collect();
+    assert_eq!(waits, [("shop", None), ("blog", Some(0))]);
+}
+
+#[test]
 fn a_sleeping_pc_is_nobodys_wait() {
     let mut one = Try::new("sleep", vec![queue()]);
     let facts = || vec![on(vec![check("1", "shop", NOW - 10)], vec![check("2", "blog", NOW - 5)])];

@@ -28,6 +28,8 @@ pub struct Limits {
     pub trials: usize,
     /// A command that took less than this last time is quick.
     pub quick_s: Seconds,
+    /// A late one that finds no room for so long is only passed by quick ones: what ends then is for it.
+    pub room_is_kept_after_s: Seconds,
     /// What a command that was never seen counts for.
     pub processors_of_a_new_command: f64,
     pub mb_of_a_new_command: u64,
@@ -55,6 +57,7 @@ impl Default for Limits {
             places_of_a_tree: 2,
             trials: 2,
             quick_s: 60,
+            room_is_kept_after_s: 120,
             processors_of_a_new_command: 1.0,
             mb_of_a_new_command: 700,
             passes: 1,
@@ -185,7 +188,8 @@ impl Limits {
 
     pub fn is_late(&self, job: &Ticket) -> bool {
         let limit = if job.kind.is_small() { self.late_small_s } else { self.late_check_s };
-        job.waits_s - job.pause_s > limit
+        // Who waited through a pause has waited long enough, among the small ones.
+        job.kind.is_small() && job.pause_s > 0 || job.waits_s - job.pause_s > limit
     }
 }
 
@@ -225,19 +229,24 @@ pub fn decide(state: &State) -> Decision {
 /// that has to wait for the end of one whose length nobody knows.
 pub fn forecast(state: &State) -> BTreeMap<String, Seconds> {
     /// Enough for what a person looks at, and an end for the search.
-    const STEPS: usize = 200;
+    const STEPS: usize = 60;
     let (mut state, mut later, mut starts) = (state.clone(), 0, BTreeMap::new());
     for _ in 0..STEPS {
-        if let Some(start) = decide(&state).start {
+        let decision = decide(&state);
+        if let Some(start) = decision.start {
             starts.insert(start.id.clone(), later);
             state.start(&start);
             continue;
         }
+        let head = state.small_line().first().map(|job| job.id.clone());
         let left = |job: &Ticket| job.usual_s.map(|usual| usual - job.for_s).filter(|left| *left > 0);
         let Some(step) = state.running.iter().filter_map(left).min() else { break };
         state.running.retain(|job| left(job) != Some(step));
         state.running.iter_mut().for_each(|job| job.for_s += step);
         state.waiting.iter_mut().for_each(|job| job.waits_s += step);
+        if let Some(head) = state.waiting.iter_mut().find(|job| Some(&job.id) == head.as_ref()) {
+            head.no_room_s += step;
+        }
         later += step;
     }
     starts
@@ -447,13 +456,16 @@ impl State {
         if let Some(job) = line.iter().filter(|job| self.limits.is_known_quick(job)).find(can) {
             return start(job);
         }
-        // What a late one waits for is not given to one that may turn out to be long.
-        if fits && self.limits.is_late(first) {
+        // What a late one waits for is not given away for long: memory not at all, processors and places only for a while.
+        let late = self.limits.is_late(first);
+        if late && (fits || first.no_room_s >= self.limits.room_is_kept_after_s) {
             line.iter().skip(1).for_each(|job| _ = why.insert(job.id.clone(), Why::Kept));
             return None;
         }
-        let tries = line.iter().find(|job| self.may_try(job) && self.has_room(job));
-        tries.map(|job| Start { id: job.id.clone(), on_trial: true })
+        if let Some(job) = line.iter().find(|job| self.may_try(job) && self.has_room(job)) {
+            return Some(Start { id: job.id.clone(), on_trial: true });
+        }
+        if late { None } else { line.iter().find(can).and_then(|job| start(job)) }
     }
 
     /// What one that does not fit is short of.
@@ -468,9 +480,9 @@ impl State {
         late.reduce(|oldest, job| if job.waits_s > oldest.waits_s { job } else { oldest })
     }
 
-    /// The small jobs as they would start, as far as that is known now. An urgent one, one for a merge, those that waited through a
-    /// pause, then the job whose project used least lately, of those the one whose worktree used least, then the oldest. Every
-    /// second start is for the oldest late one.
+    /// The small jobs as they would start, as far as that is known now. An urgent one, one for a merge, then the job whose
+    /// project used least lately, of those the one whose worktree used least, then the oldest. Every second start is for the
+    /// oldest late one.
     fn small_line(&self) -> Vec<&Ticket> {
         let mut shares = Shares::new(self);
         let mut left: Vec<&Ticket> = self.waiting.iter().filter(|job| job.kind.is_small()).collect();
@@ -564,11 +576,10 @@ impl<'a> Shares<'a> {
         let class = |job: &Ticket| match job.way {
             Way::Urgent => 0,
             Way::First => 1,
-            Way::Ordinary if job.pause_s > 0 => 2,
-            Way::Ordinary => 3,
+            Way::Ordinary => 2,
         };
         let tree = |job: &Ticket| self.trees.get(&(&*job.project, &*job.tree)).copied().unwrap_or_default();
-        let share = if class(a) == 3 && class(b) == 3 {
+        let share = if class(a) == 2 && class(b) == 2 {
             self.project(a).total_cmp(&self.project(b)).then(tree(a).total_cmp(&tree(b)))
         } else {
             Ordering::Equal

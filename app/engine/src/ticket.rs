@@ -92,6 +92,8 @@ pub struct Ticket {
     pub for_s: Seconds,
     /// A new command that got a place for quick ones, to see whether it is one.
     pub on_trial: bool,
+    /// Since when it is the next one and finds no room.
+    pub no_room_s: Seconds,
     /// So many urgent ones went past it since room is kept for it.
     pub passed: u32,
 }
@@ -111,6 +113,7 @@ impl Default for Ticket {
             usual_s: None,
             for_s: 0,
             on_trial: false,
+            no_room_s: 0,
             passed: 0,
         }
     }

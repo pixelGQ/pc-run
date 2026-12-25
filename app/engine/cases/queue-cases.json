@@ -10,7 +10,7 @@
     "tree": "the worktree",
     "for_s": "since it started",
     "waits_s": "since it was sent, with the time in a pause",
-    "pause_s": "of that, in a pause or a booking",
+    "pause_s": "of that, in a pause or a booking; more than 0 counts as late",
     "usual_s": "what the same command took last time; null: never seen",
     "processors, mb": "what it is expected to use; of a running one, what it uses",
     "way": "urgent, first or nothing",
@@ -25,6 +25,7 @@
     "because": "for people",
     "used": "what ended jobs used of the PC in the last hour (last_s), in processor seconds; a running one counts too, with at least one processor",
     "late_is_due": "the last start passed over one that waits longer than late_small_s, so this one is for the oldest of them",
+    "no_room_s": "since when it is the next one and finds no room",
     "pc.free_mb": "for a machine of its own, without the owner's part",
     "pc.paused": "the owner has the PC",
     "passed": "so many urgent ones went past it since room is kept for it",
@@ -37,7 +38,8 @@
     "trials": 2,
     "quick_s": 60,
     "processors_of_a_new_command": 1.0,
-    "mb_of_a_new_command": 700
+    "mb_of_a_new_command": 700,
+    "room_is_kept_after_s": 120
   },
   "defaults": {
     "pc": {
@@ -93,7 +95,7 @@
     },
     {
       "name": "no third place while others wait",
-      "because": "w1 holds two places; that a is quick does not help it",
+      "because": "a1 holds two places; that a is quick does not help it",
       "running": [
         {"id": "r1", "project": "a", "tree": "a1", "for_s": 300},
         {"id": "r2", "project": "a", "tree": "a1", "for_s": 300}
@@ -201,8 +203,8 @@
       "expect": {"start": "z", "order": ["z", "a", "b"]}
     },
     {
-      "name": "who waited through a pause comes first",
-      "because": "its time in the pause is no waiting time, but it keeps its order before all who came later",
+      "name": "who waited through a pause counts as late",
+      "because": "every second start is for the oldest of them, however short the pause was",
       "running": [
         {"id": "r1", "project": "a", "tree": "a1", "for_s": 300}
       ],
@@ -211,7 +213,8 @@
         {"id": "b", "project": "a", "tree": "a2", "waits_s": 300, "pause_s": 300},
         {"id": "c", "project": "a", "tree": "a3", "waits_s": 299}
       ],
-      "expect": {"start": "a", "order": ["a", "b", "c"]}
+      "expect": {"start": "a"},
+      "late_is_due": true
     },
     {
       "name": "a new command tries a quick place",
@@ -322,6 +325,63 @@
         {"id": "a", "project": "a", "tree": "a9", "waits_s": 5}
       ],
       "expect": {"start": null, "why": {"a": "processors"}}
+    },
+    {
+      "name": "others pass a large one that finds no room",
+      "because": "a needs 3.3 of the 2.2 processors that are left; b fits and is long too",
+      "pc": {"processors": 5.0},
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300, "processors": 1.4},
+        {"id": "r2", "project": "a", "tree": "a2", "for_s": 300, "processors": 1.4}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a8", "waits_s": 300, "processors": 3.3, "usual_s": 400, "no_room_s": 200},
+        {"id": "b", "project": "a", "tree": "a9", "waits_s": 5, "usual_s": 300}
+      ],
+      "expect": {"start": "b", "order": ["a", "b"]}
+    },
+    {
+      "name": "one that has waited long is passed by a try for two minutes",
+      "because": "so the place does not stand empty while the running ones end",
+      "pc": {"processors": 5.0},
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300, "processors": 1.4},
+        {"id": "r2", "project": "a", "tree": "a2", "for_s": 300, "processors": 1.4}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a8", "waits_s": 700, "processors": 3.3, "usual_s": 400, "no_room_s": 60},
+        {"id": "b", "project": "a", "tree": "a9", "waits_s": 5}
+      ],
+      "expect": {"start": "b", "on_trial": true}
+    },
+    {
+      "name": "then its room is kept",
+      "because": "a has waited over ten minutes and found no room for two, so what ends now is for a",
+      "pc": {"processors": 5.0},
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300, "processors": 1.4},
+        {"id": "r2", "project": "a", "tree": "a2", "for_s": 300, "processors": 1.4}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a8", "waits_s": 760, "processors": 3.3, "usual_s": 400, "no_room_s": 121},
+        {"id": "b", "project": "a", "tree": "a9", "waits_s": 5},
+        {"id": "c", "project": "a", "tree": "a7", "waits_s": 5, "usual_s": 300}
+      ],
+      "expect": {"start": null, "why": {"a": "processors"}}
+    },
+    {
+      "name": "a quick one passes also then",
+      "because": "it is through within a minute and takes one processor",
+      "pc": {"processors": 5.0},
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300, "processors": 1.4},
+        {"id": "r2", "project": "a", "tree": "a2", "for_s": 300, "processors": 1.4}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a8", "waits_s": 760, "processors": 3.3, "usual_s": 400, "no_room_s": 121},
+        {"id": "b", "project": "a", "tree": "a9", "waits_s": 5, "usual_s": 20}
+      ],
+      "expect": {"start": "b"}
     },
     {
       "name": "one quick one may always run beside long ones",

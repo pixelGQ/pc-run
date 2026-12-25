@@ -80,6 +80,8 @@ struct Track {
     waited_for: BTreeMap<Why, Seconds>,
     rules: Option<Judged>,
     rules_start: Option<Seconds>,
+    /// Since when the rules see it as the next small one and find no room for it.
+    stuck: Option<Seconds>,
     over: Option<Over>,
 }
 
@@ -104,6 +106,7 @@ impl Track {
             waited_for: BTreeMap::new(),
             rules: None,
             rules_start: None,
+            stuck: None,
             over: None,
         }
     }
@@ -134,6 +137,7 @@ impl Track {
             processors: job.processors.unwrap_or(limits.processors_of_a_new_command),
             usual_s: job.expected.map(Seconds::from).or(usual),
             for_s: self.started.map_or(0, |started| (now - started).max(0)),
+            no_room_s: self.stuck.map_or(0, |stuck| (now - stuck).max(0)),
             ..Ticket::default()
         }
     }
@@ -218,6 +222,7 @@ impl Watch {
     pub fn see(&mut self, now: Seconds, zone: Zone, sources: &mut [(Connector, Facts)], around: Around) -> Day {
         let step = self.last.map_or(Seconds::MAX, |last| now - last);
         let blind = !(0..=BLIND).contains(&step);
+        let seen = self.last.filter(|_| !blind);
         let new_day = self.last.is_some_and(|last| zone.midnight(last) != zone.midnight(now));
         (self.last, self.zone) = (Some(now), zone);
         if new_day {
@@ -225,7 +230,7 @@ impl Watch {
         }
         for (connector, facts) in sources.iter().filter(|(_, facts)| facts.answer != Answer::Failed) {
             let place = connector.kind.place();
-            let started = self.take_in(&place, facts, now, blind);
+            let started = self.take_in(&place, facts, now, seen);
             let ruled = !matches!(connector.kind, SourceKind::Status { .. });
             self.tracks.iter_mut().filter(|track| track.key.0 == place).for_each(|track| track.ruled = ruled);
             self.count_checks(&place, &started);
@@ -249,8 +254,8 @@ impl Watch {
         self.day(now)
     }
 
-    /// Those that started since the last look.
-    fn take_in(&mut self, place: &str, facts: &Facts, now: Seconds, blind: bool) -> Vec<String> {
+    /// Those that started since the last look, which was at `seen` unless it is too long ago.
+    fn take_in(&mut self, place: &str, facts: &Facts, now: Seconds, seen: Option<Seconds>) -> Vec<String> {
         for ended in &facts.ended {
             self.take_end(place, ended);
         }
@@ -264,8 +269,11 @@ impl Watch {
                 }
                 let track = self.follow(key, job);
                 if runs && track.started.is_none() {
-                    track.started = Some(job.since.unwrap_or(now));
-                    track.came = track.came.or(job.came);
+                    let start = job.since.unwrap_or(now);
+                    // It was not in the line at the last look, so it came and started since then.
+                    let at_once = seen.is_some_and(|seen| start >= seen).then_some(start);
+                    track.started = Some(start);
+                    track.came = track.came.or(job.came).or(at_once);
                     started.push(job.id.clone());
                 } else if !runs {
                     if track.started.take().is_some() {
@@ -275,7 +283,7 @@ impl Watch {
                 }
             }
         }
-        self.miss(place, facts, now, blind);
+        self.miss(place, facts, now, seen.is_none());
         started
     }
 
@@ -433,8 +441,16 @@ impl Watch {
         let decision = decide(&state);
         let sure = !small
             || room.processors.is_some() && facts.running.iter().chain(&facts.waiting).all(|job| job.mb.is_some());
-        let starts = if sure { rules::forecast(&state) } else { BTreeMap::new() };
+        let ask = sure && !facts.waiting.is_empty();
+        let starts = if ask { rules::forecast(&state) } else { BTreeMap::new() };
         self.note_starts(&place, small, sure, &state, now);
+        if small {
+            let is_small = |id: &&String| state.waiting.iter().any(|job| job.id == **id && job.kind.is_small());
+            let head = decision.order.iter().find(is_small).filter(|_| decision.small.is_none());
+            for track in self.tracks.iter_mut().filter(|track| track.key.0 == place) {
+                track.stuck = (head == Some(&track.key.1)).then(|| track.stuck.unwrap_or(now));
+            }
+        }
         let short = around.memory.map(|memory| self.limits.without_owner(memory.free_mb));
         for (number, job) in facts.waiting.iter_mut().enumerate() {
             let by_rules = decision.why.get(&job.id).copied();
