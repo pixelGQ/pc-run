@@ -4,12 +4,18 @@ use queue_core::source::Answer;
 use queue_core::source::made_up::Scene;
 use serde_json::json;
 use std::fs;
+use std::path::Path;
 use std::time::Instant;
 
 mod common;
 use common::Folder;
 
 const NOW: i64 = 1_798_000_000;
+
+/// Its history lies beside the settings.
+fn watcher(file: &Path) -> Watcher {
+    Watcher::new(file.into(), file.with_file_name("history"))
+}
 
 fn job() -> &'static str {
     r#"{"protocol":1,"project":"shop","title":"All tests","state":"running","since":"2026-12-23T04:20:00Z"}"#
@@ -19,7 +25,7 @@ fn job() -> &'static str {
 fn the_first_start_leads_to_a_folder_that_works() {
     let folder = Folder::new("desk-first");
     let file = folder.0.join("own").join("settings.json");
-    let mut watcher = Watcher::new(file.clone());
+    let mut watcher = watcher(&file);
     let look = watcher.look(NOW);
     assert!(look.picture.sources.is_empty() && look.settings.problems.is_empty() && !look.picture.can_pause);
     assert!(look.picture.memory.is_some());
@@ -44,7 +50,7 @@ fn the_switch() {
     let write = |readers: bool| {
         fs::write(&file, json!({"pause_file": pause, "pause_readers_installed": readers}).to_string()).unwrap()
     };
-    let mut watcher = Watcher::new(file.clone());
+    let mut watcher = watcher(&file);
     let mut desk = Desk::new();
 
     write(false);
@@ -98,7 +104,7 @@ fn slow_sources_are_asked_side_by_side() {
         listeners.iter().map(|one| json!({"kind": "greeting", "port": one.local_addr().unwrap().port()})).collect();
     fs::write(&file, json!({"sources": sources}).to_string()).unwrap();
     let clock = Instant::now();
-    let picture = Watcher::new(file).look(NOW).picture;
+    let picture = watcher(&file).look(NOW).picture;
     assert!(picture.sources.len() == 4 && picture.sources.iter().all(|source| source.answer == Answer::Off));
     assert!(clock.elapsed().as_secs() < 6);
 }

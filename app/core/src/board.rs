@@ -3,7 +3,8 @@
 use crate::Seconds;
 use crate::pause::Pause;
 use crate::settings::{Connector, Project, Settings};
-use crate::source::{Answer, Ended, Facts, Job, Memory, Outcome, REMEMBERED, Share};
+use crate::source::{Answer, Ended, Facts, Job, Memory, REMEMBERED, Share};
+use queue_engine::history::Day;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,12 +29,22 @@ pub struct Picture {
     /// The latest first.
     pub last: Vec<Ended>,
     pub memory: Option<Shares>,
+    /// What was seen since midnight; None in a program that keeps no history.
+    pub today: Option<Day>,
+    pub history: Option<Kept>,
     pub pause: Option<Pause>,
     pub can_pause: bool,
     /// Empty: the settings name none yet.
     pub sources: Vec<Connected>,
     /// Those named in the lists above and known from the settings.
     pub projects: BTreeMap<String, Project>,
+}
+
+/// Where the history lies, and whether it could be written.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Kept {
+    pub folder: String,
+    pub works: bool,
 }
 
 /// One connector and how it answered.
@@ -72,6 +83,7 @@ impl Picture {
 pub struct Reading {
     pub sources: Vec<(Connector, Facts)>,
     pub memory: Facts,
+    pub today: Option<Day>,
 }
 
 /// Merges one reading after the other and notices which jobs have gone.
@@ -85,7 +97,7 @@ pub struct Board {
 impl Board {
     /// The picture has no pause yet; see `Picture::set_pause`.
     pub fn merge(&mut self, settings: &Settings, now: Seconds, reading: Reading) -> Picture {
-        let Reading { mut sources, memory } = reading;
+        let Reading { mut sources, memory, today } = reading;
         for (connector, facts) in &mut sources {
             mark(&connector.kind.place(), facts);
         }
@@ -94,7 +106,7 @@ impl Board {
             let gone = self.gone(connector.kind.place(), facts, now);
             self.last.extend(gone);
         }
-        let mut picture = Picture { now, can_pause: settings.can_pause(), ..Picture::default() };
+        let mut picture = Picture { now, can_pause: settings.can_pause(), today, ..Picture::default() };
         picture.memory = memory.memory.map(|memory| shares(memory, &sources));
         for (Connector { name, kind }, facts) in sources {
             let Facts { answer, unread, running, waiting, .. } = facts;
@@ -122,7 +134,7 @@ impl Board {
         let ran = self.ran.insert(place, facts.running.clone()).unwrap_or_default();
         let gone = ran.into_iter().filter(|job| !there(&job.id) && !told(&job.id)).map(|job| {
             let Job { id, project, title, work, detail, .. } = job;
-            Ended { id, project, title, work, detail, at: now, result: Outcome::Unknown }
+            Ended { id, project, title, work, detail, at: now, ..Ended::default() }
         });
         facts.ended.iter().cloned().chain(gone).collect()
     }
@@ -178,7 +190,12 @@ fn named(picture: &Picture, settings: &Settings) -> BTreeMap<String, Project> {
     let jobs = picture.running.iter().chain(&picture.waiting).map(|job| &job.project);
     let ended = picture.last.iter().map(|job| &job.project);
     let shares = picture.memory.iter().flat_map(|memory| &memory.tests).map(|share| &share.project);
-    jobs.chain(ended).chain(shares).filter_map(|key| Some((key.clone(), settings.projects.get(key)?.clone()))).collect()
+    let today = picture.today.iter().flat_map(|day| &day.projects).map(|one| &one.project);
+    jobs.chain(ended)
+        .chain(shares)
+        .chain(today)
+        .filter_map(|key| Some((key.clone(), settings.projects.get(key)?.clone())))
+        .collect()
 }
 
 #[cfg(test)]
@@ -186,6 +203,7 @@ mod tests {
     use super::*;
     use crate::demo;
     use crate::settings::Kind;
+    use crate::source::Outcome;
     use crate::source::Source;
     use crate::source::made_up::{MadeUp, Part, Scene};
 
@@ -203,7 +221,7 @@ mod tests {
 
     fn merge(board: &mut Board, now: Seconds, facts: Vec<Facts>) -> Picture {
         let sources = facts.into_iter().enumerate().map(|(n, facts)| (connector(["a", "b", "c"][n]), facts)).collect();
-        board.merge(&Settings::default(), now, Reading { sources, memory: Facts::only(Answer::Failed) })
+        board.merge(&Settings::default(), now, Reading { sources, memory: Facts::only(Answer::Failed), today: None })
     }
 
     fn ids(jobs: &[Job]) -> Vec<&str> {
@@ -253,10 +271,8 @@ mod tests {
     fn a_told_result_counts_and_only_the_latest_stay() {
         let mut board = Board::default();
         merge(&mut board, 100, vec![on(vec![job("1", 50)], vec![])]);
-        let ended = |id: &str, at, result| {
-            let text = String::new;
-            Ended { id: id.into(), project: "shop".into(), title: text(), work: None, detail: text(), at, result }
-        };
+        let ended =
+            |id: &str, at, result| Ended { id: id.into(), project: "shop".into(), at, result, ..Ended::default() };
         let told = |result| Facts {
             ended: (1..=8).map(|n| ended(&n.to_string(), n, result)).collect(),
             ..Facts::only(Answer::On)
@@ -307,6 +323,7 @@ mod tests {
         let reading = Reading {
             sources: sources.into_iter().zip(reading).collect(),
             memory: MadeUp::new(Scene::Running, Part::Memory, 0).read(0),
+            today: None,
         };
         let picture = Board::default().merge(&settings, 1000, reading);
         assert_eq!(picture.projects.keys().collect::<Vec<_>>(), ["blog", "shop"]);

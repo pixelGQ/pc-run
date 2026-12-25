@@ -3,6 +3,7 @@
 use super::{Answer, Ended, Facts, Job, Memory, Outcome, Share, Source};
 use crate::Seconds;
 use crate::pause::Pause;
+use queue_engine::ticket::Why;
 
 /// Everything the page can look like.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -72,13 +73,10 @@ impl MadeUp {
             id: format!("{project}/{title}/{detail}"),
             project: project.into(),
             title: title.into(),
-            work: None,
             detail: detail.into(),
-            reason: String::new(),
-            turn: None,
             since: Some(self.start - seconds),
             expected: Some(usual_minutes * 60),
-            limit: None,
+            ..Job::default()
         }
     }
 
@@ -87,10 +85,10 @@ impl MadeUp {
             id: format!("{project}/{title}/{minutes}"),
             project: project.into(),
             title: title.into(),
-            work: None,
             detail: detail.into(),
             at: self.start - minutes * 60,
             result,
+            ..Ended::default()
         }
     }
 
@@ -104,8 +102,16 @@ impl MadeUp {
                     self.job("blog", "Backend tests", "comments", 48, 2),
                 ];
                 facts.waiting = vec![
-                    self.job("blog", "All tests", "PR 683", 240, 6),
-                    self.job("notes", "Windows installer", "version 0.1.1", 60, 9),
+                    self.job("blog", "All tests", "PR 683", 960, 6).waits_for(Why::Check, Some(110), true),
+                    self.job("notes", "Windows installer", "version 0.1.1", 60, 9).waits_for(
+                        Why::Turn,
+                        Some(470),
+                        false,
+                    ),
+                    self.job("shop", "Type check", "left column", 100, 1).waits_for(Why::Processors, Some(15), false),
+                    self.job("maps", "Site build", "front page", 45, 1).waits_for(Why::Turn, None, false),
+                    self.job("blog", "Backend tests", "search", 30, 2).waits_for(Why::Tree, None, false),
+                    self.job("shop", "Pictures", "cart", 5, 1).waits_for(Why::Turn, None, false),
                 ];
                 facts.holds = vec![share("shop", 12_000), share("blog", 1400)];
             }
@@ -144,8 +150,8 @@ impl MadeUp {
                     },
                     Job { expected: None, since: None, ..self.job("maps", "Start unknown", "", 0, 0) },
                 ];
-                facts.waiting =
-                    (1..=12).map(|n| self.job("notes", &format!("Waiting job {n}"), "", n * 60, 3)).collect();
+                let job = |n| self.job("notes", &format!("Waiting job {n}"), long, n * 90, 3);
+                facts.waiting = (1..=12).map(|n| job(n).waits_for(Why::Kept, Some(n * 600), n > 6)).collect();
                 facts.ended = vec![
                     self.ended("blog", "Backend tests", "comments", 4, Outcome::Lost),
                     self.ended("shop", "All tests", "checkout, PR 204", 9, Outcome::Stopped),
@@ -176,6 +182,12 @@ impl MadeUp {
             Scene::Idle | Scene::Fresh | Scene::Silent | Scene::Welcome => 21_500,
         };
         Facts { memory: Some(Memory { total_mb: 32_600, free_mb }), ..Facts::only(Answer::On) }
+    }
+}
+
+impl Job {
+    fn waits_for(self, why: Why, starts_in: Option<Seconds>, late: bool) -> Self {
+        Self { why: Some(why), starts_in, late, ..self }
     }
 }
 

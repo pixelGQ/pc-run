@@ -1,0 +1,652 @@
+{
+  "protocol": 1,
+  "about": [
+    "The rule book of the queue: who runs, who waits, what the PC has free, and who starts next.",
+    "Any program that decides this has to give these answers, and asks itself in its tests.",
+    "A field that is missing has the value under defaults. Times are seconds ago (_s), memory is in megabytes. What expect leaves out is not promised."
+  ],
+  "fields": {
+    "kind": "small, or later check, build, booking",
+    "tree": "the worktree",
+    "for_s": "since it started",
+    "waits_s": "since it was sent, with the time in a pause",
+    "pause_s": "of that, in a pause or a booking",
+    "usual_s": "what the same command took last time; null: never seen",
+    "processors, mb": "what it is expected to use; of a running one, what it uses",
+    "way": "urgent, first or nothing",
+    "on_trial": "it got a quick place as a new command",
+    "pc.quick_places": "of the places, those that long jobs do not get",
+    "pc.processors": "for all jobs together now; beside a full check what that one leaves",
+    "expect.start": "the job that starts now; null: none",
+    "expect.order": "all who wait, as they would start",
+    "expect.why": "what a job waits for: place, processors, memory",
+    "limits": "in a case: other values for some of the numbers below",
+    "only": "in a case: the program that knows it, others skip it",
+    "because": "for people",
+    "used": "what ended jobs used of the PC in the last hour (last_s), in processor seconds; a running one counts too, with at least one processor",
+    "late_is_due": "the last start passed over one that waits longer than late_small_s, so this one is for the oldest of them",
+    "pc.free_mb": "for a machine of its own, without the owner's part",
+    "pc.paused": "the owner has the PC",
+    "passed": "so many urgent ones went past it since room is kept for it",
+    "checks_in_a_row, booking_ended_s, bookings_today_s, by_day": "what ran before, for the rules about full checks and bookings"
+  },
+  "limits": {
+    "late_small_s": 600,
+    "last_s": 3600,
+    "places_of_a_tree": 2,
+    "trials": 2,
+    "quick_s": 60,
+    "processors_of_a_new_command": 1.0,
+    "mb_of_a_new_command": 700
+  },
+  "defaults": {
+    "pc": {
+      "places": 8,
+      "quick_places": 2,
+      "processors": 13,
+      "memory_mb": 12000
+    },
+    "job": {
+      "kind": "small",
+      "usual_s": null,
+      "processors": 1.0,
+      "mb": 700,
+      "way": "",
+      "pause_s": 0,
+      "on_trial": false
+    }
+  },
+  "cases": [
+    {
+      "name": "alone, a job always starts",
+      "because": "nobody else would make room for it",
+      "pc": {"processors": 1.5, "memory_mb": 2000},
+      "running": [],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a1", "waits_s": 5, "processors": 4, "mb": 2300}
+      ],
+      "expect": {"start": "a"}
+    },
+    {
+      "name": "the oldest first",
+      "because": "the same project, no worktree runs anything",
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a9", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a1", "waits_s": 5},
+        {"id": "b", "project": "a", "tree": "a2", "waits_s": 9}
+      ],
+      "expect": {"start": "b", "order": ["b", "a"]}
+    },
+    {
+      "name": "the worktree that used less",
+      "because": "a1 has used the PC for 300 s, although its job waits longer",
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a1", "waits_s": 90},
+        {"id": "b", "project": "a", "tree": "a2", "waits_s": 9}
+      ],
+      "expect": {"start": "b", "order": ["b", "a"]}
+    },
+    {
+      "name": "no third place while others wait",
+      "because": "w1 holds two places; that a is quick does not help it",
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300},
+        {"id": "r2", "project": "a", "tree": "a1", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a1", "waits_s": 90, "usual_s": 5},
+        {"id": "b", "project": "a", "tree": "a2", "waits_s": 9}
+      ],
+      "expect": {"start": "b", "order": ["b", "a"]}
+    },
+    {
+      "name": "no third place, also not beside one that finds no room",
+      "because": "b waits for memory, and a would only make its worktree's share larger",
+      "pc": {"memory_mb": 3000},
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300},
+        {"id": "r2", "project": "a", "tree": "a1", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a1", "waits_s": 90, "usual_s": 5},
+        {"id": "b", "project": "a", "tree": "a2", "waits_s": 9, "mb": 2300}
+      ],
+      "expect": {"start": null, "why": {"b": "memory"}}
+    },
+    {
+      "name": "a third place when nobody else waits",
+      "because": "an empty place helps nobody",
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300},
+        {"id": "r2", "project": "a", "tree": "a1", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a1", "waits_s": 5}
+      ],
+      "expect": {"start": "a"}
+    },
+    {
+      "name": "no third place for one that has waited long",
+      "because": "over ten minutes, but others wait too, and its worktree has its two",
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300},
+        {"id": "r2", "project": "a", "tree": "a1", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a1", "waits_s": 900},
+        {"id": "b", "project": "a", "tree": "a2", "waits_s": 9}
+      ],
+      "expect": {"start": "b", "order": ["b", "a"]},
+      "late_is_due": true
+    },
+    {
+      "name": "a small project gets in at once",
+      "because": "of b nothing ran in the last hour",
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a2", "for_s": 300},
+        {"id": "r2", "project": "a", "tree": "a3", "for_s": 300},
+        {"id": "r3", "project": "a", "tree": "a4", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a1", "waits_s": 90},
+        {"id": "z", "project": "b", "tree": "b1", "waits_s": 5}
+      ],
+      "expect": {"start": "z", "order": ["z", "a"]}
+    },
+    {
+      "name": "the project that used least in the last hour",
+      "because": "b runs nothing now, but it used more than a",
+      "used": [{"project": "b", "tree": "b7", "cpu_s": 2000}, {"project": "a", "tree": "a5", "cpu_s": 900}],
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a2", "for_s": 100}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a1", "waits_s": 5},
+        {"id": "z", "project": "b", "tree": "b1", "waits_s": 90}
+      ],
+      "expect": {"start": "a", "order": ["a", "z"]}
+    },
+    {
+      "name": "after ten minutes every second start is for the oldest",
+      "because": "the last start passed over a, so now it is a, whatever its project used",
+      "late_is_due": true,
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300},
+        {"id": "r2", "project": "a", "tree": "a2", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a1", "waits_s": 700},
+        {"id": "b", "project": "a", "tree": "a3", "waits_s": 650},
+        {"id": "z", "project": "b", "tree": "b1", "waits_s": 5}
+      ],
+      "expect": {"start": "a"}
+    },
+    {
+      "name": "the other starts go on by what was used",
+      "because": "the last start was for one that had waited long; a comes with the next one",
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300},
+        {"id": "r2", "project": "a", "tree": "a2", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a1", "waits_s": 700},
+        {"id": "b", "project": "a", "tree": "a3", "waits_s": 650},
+        {"id": "z", "project": "b", "tree": "b1", "waits_s": 5}
+      ],
+      "expect": {"start": "z", "order": ["z", "a", "b"]}
+    },
+    {
+      "name": "who waited through a pause comes first",
+      "because": "its time in the pause is no waiting time, but it keeps its order before all who came later",
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a1", "waits_s": 400, "pause_s": 380},
+        {"id": "b", "project": "a", "tree": "a2", "waits_s": 300, "pause_s": 300},
+        {"id": "c", "project": "a", "tree": "a3", "waits_s": 299}
+      ],
+      "expect": {"start": "a", "order": ["a", "b", "c"]}
+    },
+    {
+      "name": "a new command tries a quick place",
+      "because": "the six places for long ones are taken; half of the new commands take under a minute",
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300},
+        {"id": "r2", "project": "a", "tree": "a2", "for_s": 300},
+        {"id": "r3", "project": "a", "tree": "a3", "for_s": 300},
+        {"id": "r4", "project": "a", "tree": "a4", "for_s": 300},
+        {"id": "r5", "project": "a", "tree": "a5", "for_s": 300},
+        {"id": "r6", "project": "a", "tree": "a6", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a9", "waits_s": 5}
+      ],
+      "expect": {"start": "a", "on_trial": true}
+    },
+    {
+      "name": "one that is known to be long does not",
+      "because": "it took 300 s last time",
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300},
+        {"id": "r2", "project": "a", "tree": "a2", "for_s": 300},
+        {"id": "r3", "project": "a", "tree": "a3", "for_s": 300},
+        {"id": "r4", "project": "a", "tree": "a4", "for_s": 300},
+        {"id": "r5", "project": "a", "tree": "a5", "for_s": 300},
+        {"id": "r6", "project": "a", "tree": "a6", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a9", "waits_s": 5, "usual_s": 300}
+      ],
+      "expect": {"start": null, "why": {"a": "place"}}
+    },
+    {
+      "name": "a known quick one goes before one on trial",
+      "because": "b is surely short; a waits longer, but only for a try",
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300},
+        {"id": "r2", "project": "a", "tree": "a2", "for_s": 300},
+        {"id": "r3", "project": "a", "tree": "a3", "for_s": 300},
+        {"id": "r4", "project": "a", "tree": "a4", "for_s": 300},
+        {"id": "r5", "project": "a", "tree": "a5", "for_s": 300},
+        {"id": "r6", "project": "a", "tree": "a6", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a9", "waits_s": 50},
+        {"id": "b", "project": "a", "tree": "a8", "waits_s": 5, "usual_s": 20}
+      ],
+      "expect": {"start": "b"}
+    },
+    {
+      "name": "one on trial that turned out to be long keeps its quick place",
+      "because": "r7 runs for 90 s and counts as long; there is one more place to try",
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300},
+        {"id": "r2", "project": "a", "tree": "a2", "for_s": 300},
+        {"id": "r3", "project": "a", "tree": "a3", "for_s": 300},
+        {"id": "r4", "project": "a", "tree": "a4", "for_s": 300},
+        {"id": "r5", "project": "a", "tree": "a5", "for_s": 300},
+        {"id": "r6", "project": "a", "tree": "a6", "for_s": 300},
+        {"id": "r7", "project": "a", "tree": "a7", "for_s": 90, "on_trial": true}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a9", "waits_s": 5}
+      ],
+      "expect": {"start": "a", "on_trial": true}
+    },
+    {
+      "name": "two such places at most, also when more places are free",
+      "because": "both quick places are held by commands that came on trial",
+      "pc": {"places": 9, "quick_places": 3},
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300},
+        {"id": "r2", "project": "a", "tree": "a2", "for_s": 300},
+        {"id": "r3", "project": "a", "tree": "a3", "for_s": 300},
+        {"id": "r4", "project": "a", "tree": "a4", "for_s": 300},
+        {"id": "r5", "project": "a", "tree": "a5", "for_s": 300},
+        {"id": "r6", "project": "a", "tree": "a6", "for_s": 300},
+        {"id": "r7", "project": "a", "tree": "a7", "for_s": 90, "on_trial": true},
+        {"id": "r8", "project": "a", "tree": "a8", "for_s": 20, "on_trial": true}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a9", "waits_s": 5}
+      ],
+      "expect": {"start": null, "why": {"a": "place"}}
+    },
+    {
+      "name": "beside a full check a new one gets a processor that is free",
+      "because": "3 processors for all jobs, 1.6 in use",
+      "pc": {"processors": 3.0},
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300, "processors": 1.6}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a9", "waits_s": 5, "processors": 1.0}
+      ],
+      "expect": {"start": "a"}
+    },
+    {
+      "name": "beside a full check nobody goes over the share",
+      "because": "3 processors for all jobs, 2.4 in use, so there is no whole one for a try",
+      "pc": {"processors": 3.0},
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300, "processors": 1.2},
+        {"id": "r2", "project": "a", "tree": "a2", "for_s": 300, "processors": 1.2}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a9", "waits_s": 5}
+      ],
+      "expect": {"start": null, "why": {"a": "processors"}}
+    },
+    {
+      "name": "one quick one may always run beside long ones",
+      "because": "also when the processors are used up",
+      "pc": {"processors": 3.0},
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300, "processors": 3.0}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a9", "waits_s": 5, "usual_s": 20}
+      ],
+      "expect": {"start": "a"}
+    },
+    {
+      "name": "the room of one that has waited long is kept",
+      "because": "a lacks memory only; a new one could stay for long and take it",
+      "pc": {"memory_mb": 3000},
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300, "mb": 1500}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a9", "waits_s": 700, "mb": 2300},
+        {"id": "b", "project": "a", "tree": "a8", "waits_s": 5}
+      ],
+      "expect": {"start": null, "why": {"a": "memory"}}
+    },
+    {
+      "name": "a quick one passes even that",
+      "because": "it gives its memory back within a minute, one at a time",
+      "pc": {"memory_mb": 3000},
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300, "mb": 1500}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a9", "waits_s": 700, "mb": 2300},
+        {"id": "b", "project": "a", "tree": "a8", "waits_s": 5, "usual_s": 20}
+      ],
+      "expect": {"start": "b"}
+    },
+    {
+      "name": "urgent before all",
+      "because": "a fault that users have now",
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a3", "for_s": 300},
+        {"id": "r2", "project": "a", "tree": "a3", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a1", "waits_s": 700},
+        {"id": "f", "project": "a", "tree": "a2", "waits_s": 50, "way": "first"},
+        {"id": "u", "project": "a", "tree": "a3", "waits_s": 1, "way": "urgent"}
+      ],
+      "expect": {"start": "u", "order": ["u", "a", "f"]}
+    },
+    {
+      "name": "the check that a merge waits for goes before ordinary ones",
+      "because": "nobody has waited for ten minutes",
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a2", "for_s": 300},
+        {"id": "r2", "project": "a", "tree": "a2", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a1", "waits_s": 500},
+        {"id": "f", "project": "a", "tree": "a2", "waits_s": 5, "way": "first"}
+      ],
+      "expect": {"start": "f", "order": ["f", "a"]}
+    },
+    {
+      "name": "a full check and a small job, both can start",
+      "only": "whole",
+      "because": "the check has a machine of its own; whoever starts it asks again for the small one",
+      "running": [],
+      "waiting": [
+        {"id": "s", "project": "a", "tree": "s", "waits_s": 5},
+        {"id": "c", "project": "a", "tree": "c", "waits_s": 3, "kind": "check", "mb": 12000, "processors": 8, "usual_s": 300}
+      ],
+      "expect": {"start": "c", "order": ["c", "s"], "why": {"s": "turn"}}
+    },
+    {
+      "name": "one full check at a time, small jobs beside it",
+      "only": "whole",
+      "because": "also when it has waited too long: it needs nothing that the small ones have",
+      "running": [
+        {"id": "r", "project": "a", "tree": "r", "for_s": 300, "kind": "check", "mb": 12000, "processors": 8, "usual_s": 300}
+      ],
+      "waiting": [
+        {"id": "c", "project": "a", "tree": "c", "waits_s": 1000, "kind": "check", "mb": 12000, "processors": 8, "usual_s": 300},
+        {"id": "s", "project": "a", "tree": "s", "waits_s": 5}
+      ],
+      "expect": {"start": "s", "why": {"c": "check"}}
+    },
+    {
+      "name": "of the full checks the project that used least of the last hour",
+      "only": "whole",
+      "because": "b used 100 s of processors, a 3000",
+      "used": [{"project": "a", "cpu_s": 3000}, {"project": "b", "cpu_s": 100}],
+      "running": [],
+      "waiting": [
+        {"id": "c", "project": "a", "tree": "c", "waits_s": 500, "kind": "check", "mb": 12000, "processors": 8, "usual_s": 300},
+        {"id": "d", "project": "b", "tree": "d", "waits_s": 10, "kind": "check", "mb": 12000, "processors": 8, "usual_s": 300}
+      ],
+      "expect": {"start": "d", "order": ["d", "c"]}
+    },
+    {
+      "name": "after 15 minutes the oldest full check, whatever its project used",
+      "only": "whole",
+      "because": "c waits for 1000 s",
+      "used": [{"project": "a", "cpu_s": 3000}, {"project": "b", "cpu_s": 100}],
+      "running": [],
+      "waiting": [
+        {"id": "c", "project": "a", "tree": "c", "waits_s": 1000, "kind": "check", "mb": 12000, "processors": 8, "usual_s": 300},
+        {"id": "d", "project": "b", "tree": "d", "waits_s": 10, "kind": "check", "mb": 12000, "processors": 8, "usual_s": 300}
+      ],
+      "expect": {"start": "c", "order": ["c", "d"]}
+    },
+    {
+      "name": "a full check without room lets others go on",
+      "only": "whole",
+      "because": "it waits for memory, but not for 15 minutes yet",
+      "pc": {"free_mb": 8000},
+      "running": [
+        {"id": "r", "project": "a", "tree": "r", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "c", "project": "a", "tree": "c", "waits_s": 100, "kind": "check", "mb": 12000, "processors": 8, "usual_s": 300},
+        {"id": "s", "project": "a", "tree": "s", "waits_s": 5}
+      ],
+      "expect": {"start": "s", "why": {"c": "memory"}}
+    },
+    {
+      "name": "room is kept for a full check that waited too long",
+      "only": "whole",
+      "because": "each new small job could take what it waits for",
+      "pc": {"free_mb": 8000},
+      "running": [
+        {"id": "r", "project": "a", "tree": "r", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "c", "project": "a", "tree": "c", "waits_s": 1000, "kind": "check", "mb": 12000, "processors": 8, "usual_s": 300},
+        {"id": "s", "project": "a", "tree": "s", "waits_s": 5}
+      ],
+      "expect": {"start": null, "why": {"c": "memory", "s": "kept"}}
+    },
+    {
+      "name": "a quick one slips through beside it",
+      "only": "whole",
+      "because": "it is over within a minute",
+      "pc": {"free_mb": 8000},
+      "running": [
+        {"id": "r", "project": "a", "tree": "r", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "c", "project": "a", "tree": "c", "waits_s": 1000, "kind": "check", "mb": 12000, "processors": 8, "usual_s": 300},
+        {"id": "s", "project": "a", "tree": "s", "waits_s": 9},
+        {"id": "q", "project": "a", "tree": "q", "waits_s": 5, "usual_s": 20}
+      ],
+      "expect": {"start": "q", "why": {"s": "kept"}}
+    },
+    {
+      "name": "an urgent one passes it once",
+      "only": "whole",
+      "because": "a fault that users have now",
+      "pc": {"free_mb": 8000},
+      "running": [
+        {"id": "r", "project": "a", "tree": "r", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "c", "project": "a", "tree": "c", "waits_s": 1000, "kind": "check", "mb": 12000, "processors": 8, "usual_s": 300},
+        {"id": "u", "project": "a", "tree": "u", "waits_s": 5, "way": "urgent"}
+      ],
+      "expect": {"start": "u"}
+    },
+    {
+      "name": "and not a second time",
+      "only": "whole",
+      "because": "else it could wait for ever",
+      "pc": {"free_mb": 8000},
+      "running": [
+        {"id": "r", "project": "a", "tree": "r", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "c", "project": "a", "tree": "c", "waits_s": 1000, "passed": 1, "kind": "check", "mb": 12000, "processors": 8, "usual_s": 300},
+        {"id": "u", "project": "a", "tree": "u", "waits_s": 5, "way": "urgent"}
+      ],
+      "expect": {"start": null, "why": {"u": "kept"}}
+    },
+    {
+      "name": "after two full checks in a row the small ones that are late",
+      "only": "whole",
+      "because": "s waits for 700 s and has no place",
+      "checks_in_a_row": 2,
+      "running": [
+        {"id": "r1", "project": "a", "tree": "r1", "for_s": 300},
+        {"id": "r2", "project": "a", "tree": "r2", "for_s": 300},
+        {"id": "r3", "project": "a", "tree": "r3", "for_s": 300},
+        {"id": "r4", "project": "a", "tree": "r4", "for_s": 300},
+        {"id": "r5", "project": "a", "tree": "r5", "for_s": 300},
+        {"id": "r6", "project": "a", "tree": "r6", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "c", "project": "a", "tree": "c", "waits_s": 200, "kind": "check", "mb": 12000, "processors": 8, "usual_s": 300},
+        {"id": "s", "project": "a", "tree": "s", "waits_s": 700, "usual_s": 300}
+      ],
+      "expect": {"start": null, "why": {"c": "turn", "s": "place"}}
+    },
+    {
+      "name": "a third full check in a row when no small one is late",
+      "only": "whole",
+      "because": "nobody has a claim",
+      "checks_in_a_row": 2,
+      "running": [
+        {"id": "r1", "project": "a", "tree": "r1", "for_s": 300},
+        {"id": "r2", "project": "a", "tree": "r2", "for_s": 300},
+        {"id": "r3", "project": "a", "tree": "r3", "for_s": 300},
+        {"id": "r4", "project": "a", "tree": "r4", "for_s": 300},
+        {"id": "r5", "project": "a", "tree": "r5", "for_s": 300},
+        {"id": "r6", "project": "a", "tree": "r6", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "c", "project": "a", "tree": "c", "waits_s": 200, "kind": "check", "mb": 12000, "processors": 8, "usual_s": 300},
+        {"id": "s", "project": "a", "tree": "s", "waits_s": 500, "usual_s": 300}
+      ],
+      "expect": {"start": "c"}
+    },
+    {
+      "name": "a booking waits like the others",
+      "only": "whole",
+      "because": "it needs the whole PC, but the small jobs go on until it is late",
+      "running": [
+        {"id": "r", "project": "a", "tree": "r", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "b", "project": "a", "tree": "b", "waits_s": 100, "kind": "booking", "mb": 0, "processors": 16, "usual_s": 700},
+        {"id": "s", "project": "a", "tree": "s", "waits_s": 5}
+      ],
+      "expect": {"start": "s", "why": {"b": "place"}}
+    },
+    {
+      "name": "for a late booking the PC gets empty",
+      "only": "whole",
+      "because": "nothing new starts, what runs ends by itself",
+      "running": [
+        {"id": "r", "project": "a", "tree": "r", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "b", "project": "a", "tree": "b", "waits_s": 1000, "kind": "booking", "mb": 0, "processors": 16, "usual_s": 700},
+        {"id": "s", "project": "a", "tree": "s", "waits_s": 5},
+        {"id": "q", "project": "a", "tree": "q", "waits_s": 5, "usual_s": 20}
+      ],
+      "expect": {"start": null, "why": {"b": "place", "s": "booking", "q": "booking"}}
+    },
+    {
+      "name": "a booking starts on the empty PC",
+      "only": "whole",
+      "because": "nothing runs any more",
+      "running": [],
+      "waiting": [
+        {"id": "b", "project": "a", "tree": "b", "waits_s": 1000, "kind": "booking", "mb": 0, "processors": 16, "usual_s": 700},
+        {"id": "s", "project": "a", "tree": "s", "waits_s": 5}
+      ],
+      "expect": {"start": "b", "why": {"s": "booking"}}
+    },
+    {
+      "name": "nothing starts during a booking",
+      "only": "whole",
+      "because": "not even an urgent one: it is over within 12 minutes",
+      "running": [
+        {"id": "b", "project": "a", "tree": "b", "for_s": 60, "kind": "booking", "mb": 0, "processors": 16, "usual_s": 700}
+      ],
+      "waiting": [
+        {"id": "u", "project": "a", "tree": "u", "waits_s": 5, "way": "urgent"},
+        {"id": "c", "project": "a", "tree": "c", "waits_s": 5, "kind": "check", "mb": 12000, "processors": 8, "usual_s": 300}
+      ],
+      "expect": {"start": null, "why": {"u": "booking", "c": "booking"}}
+    },
+    {
+      "name": "between two bookings all that the last one held back",
+      "only": "whole",
+      "because": "s came before the last booking ended",
+      "booking_ended_s": 100,
+      "running": [
+        {"id": "r", "project": "a", "tree": "r", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "b", "project": "a", "tree": "b", "waits_s": 1000, "kind": "booking", "mb": 0, "processors": 16, "usual_s": 700},
+        {"id": "s", "project": "a", "tree": "s", "waits_s": 200}
+      ],
+      "expect": {"start": "s", "why": {"b": "turn"}}
+    },
+    {
+      "name": "bookings get one hour of a day",
+      "only": "whole",
+      "because": "50 minutes are used, this one needs 12",
+      "bookings_today_s": 3000,
+      "by_day": true,
+      "running": [],
+      "waiting": [
+        {"id": "b", "project": "a", "tree": "b", "waits_s": 1000, "kind": "booking", "mb": 0, "processors": 16, "usual_s": 700},
+        {"id": "c", "project": "a", "tree": "c", "waits_s": 5, "kind": "check", "mb": 12000, "processors": 8, "usual_s": 300}
+      ],
+      "expect": {"start": "c", "why": {"b": "later"}}
+    },
+    {
+      "name": "at night they may go on",
+      "only": "whole",
+      "because": "nobody waits for the PC then",
+      "bookings_today_s": 3000,
+      "running": [],
+      "waiting": [
+        {"id": "b", "project": "a", "tree": "b", "waits_s": 1000, "kind": "booking", "mb": 0, "processors": 16, "usual_s": 700}
+      ],
+      "expect": {"start": "b"}
+    },
+    {
+      "name": "the owner has the PC",
+      "only": "whole",
+      "because": "what runs may end, nothing new starts",
+      "pc": {"paused": true},
+      "running": [
+        {"id": "r", "project": "a", "tree": "r", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "u", "project": "a", "tree": "u", "waits_s": 5, "way": "urgent"},
+        {"id": "c", "project": "a", "tree": "c", "waits_s": 1000, "kind": "check", "mb": 12000, "processors": 8, "usual_s": 300}
+      ],
+      "expect": {"start": null, "why": {"u": "paused", "c": "paused"}}
+    }
+  ]
+}

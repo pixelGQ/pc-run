@@ -19,10 +19,11 @@ the same from the first question to the end. `<note>` is a short word of `a-z`, 
 | --- | --- |
 | `wait.<number>.<project>.<MB>.<threads>.<passed>.<job>.<note>` | a job that waits. Made: since when. Written: its last question; it asks again every few seconds |
 | `run.<project>.<MB>.<threads>.<minutes>.<job>.<note>` | a job that has its turn since the file was made, for at most `<minutes>` |
+| `cancel.<job>` | somebody has ended this job before its time |
 | `served.<project>.<number>` | the number of the project's last job that got a turn |
 
 `<passed>`, one digit, is how many went past the job, `<MB>` and `<threads>` are what it takes. Any other name (`gate`, `start`, `end`,
-`together`, `memory-wanted`, `cancel.<job>`) belongs to those who take turns, and a reader passes over it.
+`together`, `memory-wanted`) belongs to those who take turns, and a reader passes over it.
 
 ## How to read it
 
@@ -37,6 +38,8 @@ the same from the first question to the end. `<note>` is a short word of `a-z`, 
 4. **Numbers over 9000000000** are nobody's: pass over the file.
 5. Files come and go while you read. One that has vanished after you listed the folder is no error; a job can have both files
    for a moment, and then it runs.
+
+The project `alone` is a booking: whoever takes a turn under this name has the whole PC.
 
 Do not keep a handle, write, rename or lock anything in the folder. What the program shows of a job is its project, its note, the
 two times and the memory.

@@ -1,12 +1,19 @@
 //! A test machine behind a port of this PC, 127.0.0.1. It greets every connection with one frame: the letter `H`, the length in
-//! 4 bytes, big-endian, and JSON with `running` and `queued`, lists of lines such as `owner: command, 12 s` and
-//! `owner: urgent (why): command, waiting 12 s`, and perhaps `memory_mb`, what the machine has just now. Nothing is sent to it. Nobody there or no whole frame within three seconds: it is off.
+//! 4 bytes, big-endian, and JSON; `docs/greeting.md` has its keys. Nothing is sent to it. Nobody there or no whole frame within
+//! three seconds: it is off.
+//!
+//! The JSON always has `running` and `queued`, lists of lines for people. A machine that also sends `jobs` and `ended` says more
+//! exactly the same, and how each job ended; then the lines are not read.
 
 use super::work::Work;
-use super::{Answer, DETAIL, Facts, Job, MAX_JOBS, Share, Source, TITLE};
+use super::{Answer, DETAIL, Ended, Facts, Job, MAX_JOBS, Outcome, Room, Share, Source, TITLE};
 use crate::settings::{MAX_MB, Machine};
 use crate::{Seconds, text};
+use queue_engine::history::Lost;
+use queue_engine::ticket::{Way, Why};
+use serde::Deserialize;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
@@ -15,98 +22,310 @@ const PATIENCE: Duration = Duration::from_secs(3);
 const MAX_FRAME: usize = 256 * 1024;
 /// The lines hold whole seconds since the start, so the start wanders a little from reading to reading.
 const SAME_START: Seconds = 5;
+/// A job that had to begin again comes back into the line within this time, also when the whole machine starts anew.
+const COMES_BACK: Seconds = 120;
 
 pub struct Greeting {
     machine: Machine,
     patience: Duration,
-    known: Vec<Job>,
+    /// The jobs of the last answer, and whether they ran.
+    known: Vec<Known>,
+    /// Those that are not there any more, and since when.
+    gone: Vec<(Known, Seconds)>,
+    /// What was told about ends, as it was understood the first time.
+    ended: BTreeMap<String, Ended>,
     number: u64,
+}
+
+#[derive(Clone)]
+struct Known {
+    job: Job,
+    runs: bool,
+}
+
+/// A line taken apart, or an entry of `jobs`.
+struct Heard<'a> {
+    owner: &'a str,
+    way: Way,
+    reason: &'a str,
+    command: &'a str,
+    age: Option<Seconds>,
+    paused: Seconds,
+}
+
+#[derive(Deserialize)]
+struct Entry {
+    n: u64,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    owner: String,
+    state: String,
+    age_s: f64,
+    #[serde(default)]
+    waited_s: Option<f64>,
+    #[serde(default)]
+    pause_s: f64,
+    usual_s: Option<f64>,
+    mb: Option<f64>,
+    processors: Option<f64>,
+    #[serde(default)]
+    way: Way,
+    #[serde(default)]
+    reason: String,
+}
+
+#[derive(Deserialize)]
+struct EndedEntry {
+    n: u64,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    owner: String,
+    waited_s: Option<f64>,
+    ran_s: Option<f64>,
+    ago_s: f64,
+    end: String,
+    #[serde(default)]
+    why: String,
 }
 
 impl Greeting {
     pub fn new(machine: Machine) -> Self {
-        Self { machine, patience: PATIENCE, known: Vec::new(), number: 0 }
+        Self { machine, patience: PATIENCE, known: Vec::new(), gone: Vec::new(), ended: BTreeMap::new(), number: 0 }
     }
 
-    fn jobs(&mut self, list: Option<&Value>, now: Seconds) -> Option<Vec<Job>> {
-        let Some(list) = list else { return Some(Vec::new()) };
-        let lines = list.as_array()?.iter().take(MAX_JOBS);
-        Some(lines.filter_map(Value::as_str).map(|line| self.job(line, now)).collect())
-    }
-
-    /// One line becomes a job; one that was there before keeps its number and its start.
-    fn job(&mut self, line: &str, now: Seconds) -> Job {
-        let (owner, why, command, age) = split(line);
-        let project = self.project(&text::clean(owner, DETAIL));
-        let (title, detail) = (text::clean(command, TITLE), text::clean(owner, DETAIL));
-        let since = age.map(|age| now - age);
-        let same = |job: &Job| {
-            job.title == title
-                && job.detail == detail
-                && match (job.since, since) {
-                    (Some(before), Some(start)) => (before - start).abs() <= SAME_START,
-                    (before, start) => before == start,
-                }
-        };
-        if let Some(place) = self.known.iter().position(same) {
-            return self.known.swap_remove(place);
-        }
-        self.number += 1;
-        Job {
-            id: self.number.to_string(),
-            project,
-            work: Some(Work::of(&title)),
-            title,
-            detail,
-            reason: text::clean(why, DETAIL),
-            since,
-            ..Job::default()
-        }
-    }
-}
-
-impl Greeting {
     fn project(&self, owner: &str) -> String {
         let Machine { owners, project, .. } = &self.machine;
         owners.iter().find(|(start, _)| owner.starts_with(&**start)).map_or(project, |(_, project)| project).clone()
     }
+
+    fn job(&self, heard: &Heard<'_>, now: Seconds) -> Job {
+        let (owner, title) = (text::clean(heard.owner, DETAIL), text::clean(heard.command, TITLE));
+        Job {
+            project: self.project(&owner),
+            work: Some(Work::of(&title)),
+            title,
+            detail: owner,
+            reason: text::clean(heard.reason, DETAIL),
+            way: heard.way,
+            since: heard.age.map(|age| now - age - heard.paused),
+            paused: heard.paused,
+            ..Job::default()
+        }
+    }
+
+    /// Lines have no numbers, so a job is known again by its words and its times.
+    fn read_lines(&mut self, hello: &Value, now: Seconds) -> Option<(Vec<Job>, Vec<Job>)> {
+        let lines = |name: &str| -> Option<Vec<Job>> {
+            let Some(list) = hello.get(name) else { return Some(Vec::new()) };
+            let lines = list.as_array()?.iter().take(MAX_JOBS).filter_map(Value::as_str);
+            Some(lines.map(|line| self.job(&split(line), now)).collect())
+        };
+        let (mut running, mut waiting) = (lines("running")?, lines("queued")?);
+        self.gone.retain(|(_, at)| (0..=COMES_BACK).contains(&(now - at)));
+        let mut known = std::mem::take(&mut self.known);
+        let near = |a: Option<Seconds>, b: Option<Seconds>| match (a, b) {
+            (Some(a), Some(b)) => (a - b).abs() <= SAME_START,
+            (a, b) => a == b,
+        };
+        // First those that are where they were, then those that got their turn, then those that came back.
+        for (jobs, runs) in [(&mut running, true), (&mut waiting, false)] {
+            for job in jobs {
+                let same = |one: &Known| one.runs == runs && is_same(&one.job, job) && near(one.job.since, job.since);
+                if let Some(place) = known.iter().position(same) {
+                    let Known { job: before, .. } = known.remove(place);
+                    (job.id, job.since, job.came) = (before.id, before.since, before.came);
+                }
+            }
+        }
+        for job in running.iter_mut().filter(|job| job.id.is_empty()) {
+            if let Some(place) = known.iter().position(|one| !one.runs && is_same(&one.job, job)) {
+                let Known { job: before, .. } = known.remove(place);
+                (job.id, job.came, job.paused) = (before.id, before.since, before.paused);
+            }
+        }
+        self.gone.extend(known.into_iter().map(|one| (one, now)));
+        for job in waiting.iter_mut().filter(|job| job.id.is_empty()) {
+            // One that ran came before it started; a new job with the same words comes later.
+            let back = |(one, _): &(Known, Seconds)| {
+                let came_before = one.runs && job.since.is_some_and(|came| Some(came) < one.job.since);
+                is_same(&one.job, job) && (came_before || !one.runs && near(one.job.since, job.since))
+            };
+            if let Some(place) = self.gone.iter().position(back) {
+                job.id = self.gone.remove(place).0.job.id;
+            }
+        }
+        for job in running.iter_mut().chain(&mut waiting).filter(|job| job.id.is_empty()) {
+            self.number += 1;
+            job.id = self.number.to_string();
+        }
+        let keep = |jobs: &[Job], runs| jobs.iter().cloned().map(|job| Known { job, runs }).collect::<Vec<_>>();
+        self.known = [keep(&running, true), keep(&waiting, false)].concat();
+        Some((running, waiting))
+    }
+
+    /// None when the machine does not send them.
+    fn read_entries(&self, hello: &Value, boot: &str, now: Seconds) -> Option<(Vec<Job>, Vec<Job>)> {
+        let (mut running, mut waiting) = (Vec::new(), Vec::new());
+        for entry in hello.get("jobs")?.as_array()?.iter().take(2 * MAX_JOBS) {
+            let Ok(entry) = Entry::deserialize(entry) else { continue };
+            let heard = Heard {
+                owner: &entry.owner,
+                way: entry.way,
+                reason: &entry.reason,
+                command: &entry.title,
+                age: seconds(Some(entry.age_s)),
+                paused: 0,
+            };
+            let runs = entry.state == "running";
+            let since = seconds(Some(entry.age_s)).map(|age| now - age);
+            let job = Job {
+                id: format!("{boot}-{}", entry.n),
+                since,
+                came: since.zip(seconds(entry.waited_s)).filter(|_| runs).map(|(since, waited)| since - waited),
+                paused: seconds(Some(entry.pause_s)).unwrap_or(0),
+                expected: seconds(entry.usual_s).and_then(|usual| usual.try_into().ok()),
+                mb: seconds(entry.mb).map(|mb| mb as u64),
+                processors: entry.processors.filter(|count| (0.0..=1024.0).contains(count)),
+                ..self.job(&heard, now)
+            };
+            if runs { running.push(job) } else { waiting.push(job) }
+        }
+        running.truncate(MAX_JOBS);
+        waiting.truncate(MAX_JOBS);
+        Some((running, waiting))
+    }
+
+    fn ends(&mut self, hello: &Value, boot: &str, now: Seconds) -> Vec<Ended> {
+        let list = hello.get("ended").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        let mut before = std::mem::take(&mut self.ended);
+        for entry in list.iter().take(MAX_JOBS) {
+            let Ok(entry) = EndedEntry::deserialize(entry) else { continue };
+            let id = format!("{boot}-{}", entry.n);
+            let ended = before.remove(&id).unwrap_or_else(|| self.end(&id, &entry, now));
+            self.ended.insert(id, ended);
+        }
+        self.ended.values().cloned().collect()
+    }
+
+    fn end(&self, id: &str, entry: &EndedEntry, now: Seconds) -> Ended {
+        let (owner, title) = (text::clean(&entry.owner, DETAIL), text::clean(&entry.title, TITLE));
+        let at = now - seconds(Some(entry.ago_s)).unwrap_or(0);
+        let started = seconds(entry.ran_s).map(|ran| at - ran);
+        let (result, lost) = match (&*entry.end, &*entry.why) {
+            ("passed", _) => (Outcome::Passed, None),
+            ("failed", _) => (Outcome::Failed, None),
+            ("stopped", _) => (Outcome::Stopped, None),
+            ("none", why) => (Outcome::NoResult, Some(lost(why))),
+            _ => (Outcome::Unknown, None),
+        };
+        Ended {
+            id: id.into(),
+            project: self.project(&owner),
+            work: Some(Work::of(&title)),
+            title,
+            detail: owner,
+            at,
+            result,
+            lost,
+            came: started.or(Some(at)).zip(seconds(entry.waited_s)).map(|(start, waited)| start - waited),
+            started,
+        }
+    }
+}
+
+fn is_same(a: &Job, b: &Job) -> bool {
+    a.title == b.title && a.detail == b.detail
+}
+
+/// A length of time or an amount from outside, in whole numbers.
+fn seconds(number: Option<f64>) -> Option<Seconds> {
+    number.filter(|number| (0.0..=1e9).contains(number)).map(|number| number as Seconds)
+}
+
+fn lost(word: &str) -> Lost {
+    match word {
+        "memory" => Lost::Memory,
+        "disk" => Lost::Disk,
+        "time" => Lost::Time,
+        "client" => Lost::Client,
+        "packages" => Lost::Packages,
+        "taken-back" => Lost::TakenBack,
+        _ => Lost::Other,
+    }
+}
+
+/// What the first of the waiting jobs waits for: a sentence for people whose beginning is agreed.
+fn why(sentence: &str) -> Option<Why> {
+    let known = [
+        ("a place", Why::Place),
+        ("processors", Why::Processors),
+        ("memory", Why::Memory),
+        ("the PC needs memory", Why::Memory),
+        ("room on the", Why::Disk),
+        ("the guest restarts", Why::Restart),
+    ];
+    known.iter().find(|(start, _)| sentence.starts_with(start)).map(|(_, why)| *why)
 }
 
 impl Source for Greeting {
     fn read(&mut self, now: Seconds) -> Facts {
         let Ok(frame) = greeting(self.machine.port, self.patience) else {
-            self.known.clear();
+            self.gone.extend(std::mem::take(&mut self.known).into_iter().map(|one| (one, now)));
+            self.ended.clear();
             return Facts::only(Answer::Off);
         };
         let Some(hello) = frame.and_then(|data| serde_json::from_slice::<Value>(&data).ok()) else {
             return Facts::only(Answer::Failed);
         };
-        let lists = (self.jobs(hello.get("running"), now), self.jobs(hello.get("queued"), now));
-        let (Some(running), Some(waiting)) = lists else { return Facts::only(Answer::Failed) };
-        self.known = running.iter().chain(&waiting).cloned().collect();
+        let boot = text::clean(hello.get("boot").and_then(Value::as_str).unwrap_or_default(), 40);
+        let jobs = self.read_entries(&hello, &boot, now).or_else(|| self.read_lines(&hello, now));
+        let Some((running, waiting)) = jobs else { return Facts::only(Answer::Failed) };
+        let ended = self.ends(&hello, &boot, now);
+        let number = |name: &str| hello.get(name).and_then(Value::as_f64).filter(|number| (0.0..=1e6).contains(number));
+        let room = Room {
+            places: number("slots").map(|places| places as usize),
+            processors: number("for_new").or(number("processors")),
+            memory_mb: number("memory_for_jobs_mb").map(|mb| mb as u64),
+            why: hello.get("why").and_then(Value::as_str).and_then(why),
+        };
         // The settings say whether its memory counts; its own number is newer than theirs.
         let Machine { project, memory_mb, .. } = &self.machine;
         let own = hello.get("memory_mb").and_then(Value::as_u64).filter(|mb| (1..=u64::from(MAX_MB)).contains(mb));
         let mb = memory_mb.map(|fixed| own.unwrap_or(fixed.into()));
         let holds = mb.into_iter().map(|mb| Share { project: project.clone(), mb }).collect();
-        Facts { running, waiting, holds, ..Facts::only(Answer::On) }
+        Facts { running, waiting, ended, holds, room: Some(room), ..Facts::only(Answer::On) }
     }
 }
 
-/// Owner, why it is urgent, command, age. The owner holds no colon, the command may hold anything.
-fn split(line: &str) -> (&str, &str, &str, Option<Seconds>) {
+/// `owner: command, 12 s`, `owner: urgent (why): command, waiting 12 s`, `... waiting 12 s and 30 s of a pause`.
+/// The owner holds no colon, the command may hold anything.
+fn split(line: &str) -> Heard<'_> {
     let (owner, rest) = line.split_once(": ").unwrap_or(("", line));
-    let urgent = rest.strip_prefix("urgent (").and_then(|rest| rest.split_once("): "));
-    let (why, rest) = urgent.unwrap_or(("", rest));
-    let age = rest.rsplit_once(", ").and_then(|(title, end)| {
+    let before = |word: &str| rest.strip_prefix(word)?.strip_prefix(" (")?.split_once("): ");
+    let (way, (reason, rest)) = match (before("urgent"), before("first")) {
+        (Some(parts), _) => (Way::Urgent, parts),
+        (None, Some(parts)) => (Way::First, parts),
+        (None, None) => (Way::Ordinary, ("", rest)),
+    };
+    let age = rest.rsplit_once(", ").and_then(|(command, end)| {
         let end = end.strip_prefix("waiting ").unwrap_or(end);
-        let age: u32 = end.strip_suffix(" s")?.parse().ok()?;
-        Some((title, Seconds::from(age)))
+        let (end, paused) = match end.split_once(" and ") {
+            Some((end, pause)) => (end, whole(pause.strip_suffix(" of a pause")?)?),
+            None => (end, 0),
+        };
+        Some((command, whole(end)?, paused))
     });
     match age {
-        Some((title, age)) => (owner, why, title, Some(age)),
-        None => (owner, why, rest, None),
+        Some((command, age, paused)) => Heard { owner, way, reason, command, age: Some(age), paused },
+        None => Heard { owner, way, reason, command: rest, age: None, paused: 0 },
     }
+}
+
+/// `12 s`
+fn whole(text: &str) -> Option<Seconds> {
+    text.strip_suffix(" s")?.parse::<u32>().ok().map(Seconds::from)
 }
 
 /// An error when nobody answers, None when the answer is not the agreed frame.
@@ -224,6 +443,74 @@ mod tests {
         let second = machine.read(1002).running;
         assert_eq!((&second[0].id, second[0].since), (&first[0].id, Some(990)));
         assert!(first.iter().all(|job| job.id != second[1].id));
+    }
+
+    #[test]
+    fn a_job_is_followed_from_the_line_to_its_end() {
+        let mut machine = relay(vec![
+            frame(
+                r#"{"running":["a: t, 90 s"],"queued":["a: t, waiting 40 s","b: first (merge (7) waits): u, waiting 5 s"]}"#,
+            ),
+            frame(r#"{"running":["a: t, 4 s"],"queued":["b: first (merge (7) waits): u, waiting 15 s"]}"#),
+            frame(
+                r#"{"running":[],"queued":["b: first (merge (7) waits): u, waiting 25 s","a: t, waiting 60 s","a: t, waiting 1 s"]}"#,
+            ),
+        ]);
+        let first = machine.read(1000);
+        let (ran, waits) = (&first.running[0], &first.waiting[0]);
+        assert_ne!(ran.id, waits.id);
+        assert_eq!((first.waiting[1].way, &*first.waiting[1].title), (Way::First, "u"));
+        assert_eq!(&*first.waiting[1].reason, "merge (7) waits");
+        // It got its turn: the same number, and it still knows when it came.
+        let second = machine.read(1010);
+        assert_eq!((&second.running[0].id, second.running[0].came), (&waits.id, Some(960)));
+        assert_eq!(second.waiting[0].id, first.waiting[1].id);
+        // It has to begin again, so its waiting time goes back to before its start; the last one is new.
+        let third = machine.read(1020).waiting;
+        assert_eq!((&third[1].id, third[1].since), (&waits.id, Some(960)));
+        assert!(![&ran.id, &waits.id].contains(&&third[2].id));
+    }
+
+    #[test]
+    fn time_in_a_pause_is_told_apart() {
+        let lines = r#"{"queued":["a: t, waiting 40 s and 300 s of a pause","a: x and 3 s of a pause"],
+            "why":"processors: it needs 1.5","slots":8,"for_new":3.0,"processors":9}"#;
+        let facts = relay(vec![frame(lines)]).read(1000);
+        assert_eq!((facts.waiting[0].since, facts.waiting[0].paused), (Some(660), 300));
+        assert_eq!((&*facts.waiting[1].title, facts.waiting[1].since), ("x and 3 s of a pause", None));
+        let room = Room { places: Some(8), processors: Some(3.0), memory_mb: None, why: Some(Why::Processors) };
+        assert_eq!(facts.room, Some(room));
+        assert_eq!((why("the guest restarts first, for more"), why("something new")), (Some(Why::Restart), None));
+    }
+
+    #[test]
+    fn a_machine_that_says_more() {
+        let mut machine = relay(vec![
+            frame(
+                r#"{"boot":"k","running":["a: t, 1 s"],"jobs":[
+                {"n":4,"owner":"blog-x","title":"npm test","state":"running","age_s":9.4,"waited_s":20,"usual_s":70,"mb":800,"processors":1.4,"way":"","reason":""},
+                {"n":5,"owner":"tree","title":"u","state":"waiting","age_s":3,"usual_s":null,"mb":700,"processors":1,"way":"first","reason":"merge"},
+                {"n":"x"},7],
+                "ended":[{"n":2,"owner":"tree","title":"cargo test","waited_s":30,"ran_s":100,"ago_s":50,"end":"passed","why":""},
+                {"n":3,"owner":"tree","ran_s":5,"ago_s":1,"end":"none","why":"taken-back"},{"n":1,"ago_s":2,"end":"odd"}]}"#,
+            ),
+            frame(r#"{"boot":"k","jobs":[],"ended":[{"n":2,"owner":"tree","ran_s":100,"ago_s":61,"end":"passed"}]}"#),
+        ]);
+        let facts = machine.read(1000);
+        let (run, wait) = (&facts.running[0], &facts.waiting[0]);
+        assert_eq!((&*run.id, &*run.project, run.since, run.came), ("k-4", "blog", Some(991), Some(971)));
+        assert_eq!((run.expected, run.mb, run.processors), (Some(70), Some(800), Some(1.4)));
+        assert_eq!((&*wait.id, wait.way, &*wait.reason, wait.expected), ("k-5", Way::First, "merge", None));
+        let ends: Vec<_> = facts.ended.iter().map(|end| (&*end.id, end.result, end.lost, end.at)).collect();
+        let expected = [
+            ("k-1", Outcome::Unknown, None, 998),
+            ("k-2", Outcome::Passed, None, 950),
+            ("k-3", Outcome::NoResult, Some(Lost::TakenBack), 999),
+        ];
+        assert_eq!(ends, expected);
+        assert_eq!((facts.ended[1].started, facts.ended[1].came), (Some(850), Some(820)));
+        // The end stays as it was understood first, though its age wanders.
+        assert_eq!(machine.read(1012).ended, [facts.ended[1].clone()]);
     }
 
     #[test]

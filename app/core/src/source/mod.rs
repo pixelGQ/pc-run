@@ -4,12 +4,15 @@
 pub mod greeting;
 pub mod made_up;
 pub mod memory;
+pub mod processors;
 pub mod queue;
 pub mod status;
 pub mod work;
 
 use crate::Seconds;
 use crate::settings::{Connector, Kind};
+use queue_engine::history::Lost;
+use queue_engine::ticket::{Kind as JobKind, Way, Why};
 use serde::Serialize;
 use work::Work;
 
@@ -56,6 +59,10 @@ pub struct Facts {
     pub ended: Vec<Ended>,
     /// Memory that is taken for the running jobs, or for the machine in which they run.
     pub holds: Vec<Share>,
+    /// Jobs that somebody has ended before their time, whether they waited or ran.
+    pub stopped: Vec<String>,
+    /// The machine in which small jobs share their places, when it says so.
+    pub room: Option<Room>,
     /// So many files or lines were not understood.
     pub unread: usize,
     pub memory: Option<Memory>,
@@ -65,6 +72,16 @@ impl Facts {
     pub fn only(answer: Answer) -> Self {
         Self { answer, ..Self::default() }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Room {
+    pub places: Option<usize>,
+    /// Processors for all its jobs together now, and memory.
+    pub processors: Option<f64>,
+    pub memory_mb: Option<u64>,
+    /// What the first of those that wait is waiting for.
+    pub why: Option<Why>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -78,17 +95,31 @@ pub struct Job {
     pub detail: String,
     /// Why it goes before the others; empty for most.
     pub reason: String,
+    pub kind: JobKind,
+    pub way: Way,
     /// The place of a waiting job among those of its source, from 1; see `board`.
     pub turn: Option<u32>,
     /// Start of a running job, arrival of a waiting one.
     pub since: Option<Seconds>,
+    /// Arrival of a running job.
+    pub came: Option<Seconds>,
+    /// It has waited for so long because of a pause.
+    pub paused: Seconds,
     /// How long it usually runs, in seconds.
     pub expected: Option<u32>,
     /// How long it may run, in seconds.
     pub limit: Option<u32>,
+    pub mb: Option<u64>,
+    pub processors: Option<f64>,
+    /// Its program has ended, only its machine is still there.
+    pub dead: bool,
+    /// What it waits for, about how many seconds more, and whether it has waited too long; see `watch`.
+    pub why: Option<Why>,
+    pub starts_in: Option<Seconds>,
+    pub late: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Ended {
     pub id: String,
     pub project: String,
@@ -97,17 +128,24 @@ pub struct Ended {
     pub detail: String,
     pub at: Seconds,
     pub result: Outcome,
+    /// Why there is no result, when the source knows it.
+    pub lost: Option<Lost>,
+    pub came: Option<Seconds>,
+    pub started: Option<Seconds>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Passed,
     Failed,
     Stopped,
+    /// It ended without saying anything about the code.
+    NoResult,
     /// Nobody has reported about it for too long.
     Lost,
     /// It is gone, and nobody said how it ended.
+    #[default]
     Unknown,
 }
 

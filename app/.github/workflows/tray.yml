@@ -41,7 +41,7 @@ jobs:
           cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Tests
         working-directory: ${{ env.FOLDER }}
-        run: cargo test --locked --no-fail-fast -p queue-core
+        run: cargo test --locked --no-fail-fast -p queue-engine -p queue-core
       - name: Installer
         working-directory: ${{ env.FOLDER }}/src-tauri
         run: cargo tauri build --ci --bundles nsis -- --locked

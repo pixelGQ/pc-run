@@ -17,6 +17,7 @@ const CLOSED: Duration = Duration::from_secs(10);
 
 pub struct Program {
     pub settings_file: PathBuf,
+    pub history_folder: PathBuf,
     pub demo: bool,
     /// The switch in the demo, where the real autostart stays as it is.
     pub demo_autostart: AtomicBool,
@@ -33,10 +34,11 @@ pub enum Ask {
 }
 
 impl Program {
-    pub fn new(settings_file: PathBuf, scene: Option<Scene>) -> (Self, Receiver<Ask>) {
+    pub fn new(settings_file: PathBuf, history_folder: PathBuf, scene: Option<Scene>) -> (Self, Receiver<Ask>) {
         let (ask, asked) = channel();
         let program = Self {
             settings_file,
+            history_folder,
             demo: scene.is_some(),
             demo_autostart: AtomicBool::new(true),
             flyout: Mutex::default(),
@@ -70,7 +72,7 @@ pub fn watch(app: AppHandle, asked: Receiver<Ask>, scene: Option<Scene>, quiet: 
         let program = app.state::<Program>();
         let mut watcher = match scene {
             Some(scene) => Watcher::demo(scene, now()),
-            None => Watcher::new(program.settings_file.clone()),
+            None => Watcher::new(program.settings_file.clone(), program.history_folder.clone()),
         };
         let mut first = true;
         loop {

@@ -5,6 +5,7 @@
 use super::{Answer, Facts, Job, MAX_JOBS, Share, Source};
 use crate::Seconds;
 use crate::settings::MAX_MB;
+use queue_engine::ticket::Kind;
 use std::collections::BTreeMap;
 use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind, Read};
@@ -18,6 +19,8 @@ const TOP: u64 = 9_000_000_000;
 /// The id of the machine that a job started, the only content that is looked at.
 const MACHINE_ID: usize = 36;
 const MAX_FILES: usize = 5000;
+/// Whoever takes a turn under this name gets the whole PC.
+const ALONE: &str = "alone";
 
 pub struct QueueFolder {
     folder: PathBuf,
@@ -57,9 +60,30 @@ impl Source for QueueFolder {
 /// A name of the queue, taken apart.
 #[derive(Debug, PartialEq)]
 enum Name<'a> {
-    Ticket { number: u64, project: &'a str, job: &'a str, note: &'a str },
-    Run { project: &'a str, mb: u32, minutes: u32, job: &'a str, note: &'a str },
-    Served { project: &'a str, number: u64 },
+    Ticket {
+        number: u64,
+        project: &'a str,
+        mb: u32,
+        threads: u32,
+        job: &'a str,
+        note: &'a str,
+    },
+    Run {
+        project: &'a str,
+        mb: u32,
+        threads: u32,
+        minutes: u32,
+        job: &'a str,
+        note: &'a str,
+    },
+    /// Somebody wants this job to end.
+    Cancel {
+        job: &'a str,
+    },
+    Served {
+        project: &'a str,
+        number: u64,
+    },
 }
 
 impl<'a> Name<'a> {
@@ -70,17 +94,17 @@ impl<'a> Name<'a> {
         let parts: Vec<&str> = parts.take(8).collect();
         match (kind, &parts[..]) {
             ("wait", [number, project, mb, threads, passed, job, note]) => {
-                digits(mb, 1..=6)?;
-                digits(threads, 1..=3)?;
                 digits(passed, 1..=1)?;
+                let (mb, threads) = (digits(mb, 1..=6)? as u32, digits(threads, 1..=3)? as u32);
                 let number = turn(number)?;
-                Some(Self::Ticket { number, project: letters(project)?, job: id(job)?, note: text(note)? })
+                Some(Self::Ticket { number, project: letters(project)?, mb, threads, job: id(job)?, note: text(note)? })
             }
             ("run", [project, mb, threads, minutes, job, note]) => {
-                digits(threads, 1..=3)?;
-                let (mb, minutes) = (digits(mb, 1..=6)? as u32, digits(minutes, 1..=3)? as u32);
-                Some(Self::Run { project: letters(project)?, mb, minutes, job: id(job)?, note: text(note)? })
+                let (mb, threads) = (digits(mb, 1..=6)? as u32, digits(threads, 1..=3)? as u32);
+                let minutes = digits(minutes, 1..=3)? as u32;
+                Some(Self::Run { project: letters(project)?, mb, threads, minutes, job: id(job)?, note: text(note)? })
             }
+            ("cancel", [job]) => Some(Self::Cancel { job: id(job)? }),
             ("served", [project, number]) => Some(Self::Served { project: letters(project)?, number: turn(number)? }),
             _ => None,
         }
@@ -116,16 +140,19 @@ pub fn facts(files: &[Seen], now: Seconds) -> Facts {
     let mut facts = Facts::only(Answer::On);
     let mut tickets = Vec::new();
     let mut served: BTreeMap<&str, u64> = BTreeMap::new();
-    let entry = |project: &str, job: &str, note: &str, created: Seconds| Job {
+    let entry = |project: &str, mb: u32, threads: u32, job: &str, note: &str, created: Seconds| Job {
         id: job.into(),
         project: project.into(),
         detail: note.into(),
         since: Some(created.min(now)),
+        kind: if project == ALONE { Kind::Booking } else { Kind::Check },
+        mb: Some(mb.into()),
+        processors: Some(threads.into()),
         ..Job::default()
     };
     for Seen { name, created, written, holder } in files {
         match Name::parse(name) {
-            Some(Name::Run { project, mb, minutes, job, note }) => {
+            Some(Name::Run { project, mb, threads, minutes, job, note }) => {
                 let limit = 60 * minutes;
                 let on = match holder {
                     Holder::Job => true,
@@ -135,16 +162,19 @@ pub fn facts(files: &[Seen], now: Seconds) -> Facts {
                 };
                 if on {
                     facts.holds.push(Share { project: project.into(), mb: mb.min(MAX_MB).into() });
-                    facts.running.push(Job { limit: Some(limit), ..entry(project, job, note, *created) });
+                    let dead = *holder == Holder::Machine;
+                    let job = entry(project, mb, threads, job, note, *created);
+                    facts.running.push(Job { limit: Some(limit), dead, ..job });
                 }
             }
-            Some(Name::Ticket { number, project, job, note }) if (now - written).abs() < ALIVE => {
-                tickets.push((number, entry(project, job, note, *created)));
+            Some(Name::Ticket { number, project, mb, threads, job, note }) if (now - written).abs() < ALIVE => {
+                tickets.push((number, entry(project, mb, threads, job, note, *created)));
             }
             Some(Name::Served { project, number }) => {
                 let last = served.entry(project).or_default();
                 *last = number.max(*last);
             }
+            Some(Name::Cancel { job }) => facts.stopped.push(job.into()),
             _ => {}
         }
     }
@@ -199,12 +229,13 @@ mod tests {
     fn names_are_taken_apart() {
         assert_eq!(
             Name::parse(&format!("wait.0000000012.shop.5120.8.0.{JOB}.pull-request-7")),
-            Some(Name::Ticket { number: 12, project: "shop", job: JOB, note: "pull-request-7" })
+            Some(Name::Ticket { number: 12, project: "shop", mb: 5120, threads: 8, job: JOB, note: "pull-request-7" })
         );
         assert_eq!(
             Name::parse(&format!("run.shop.5120.8.7.{JOB}.-")),
-            Some(Name::Run { project: "shop", mb: 5120, minutes: 7, job: JOB, note: "" })
+            Some(Name::Run { project: "shop", mb: 5120, threads: 8, minutes: 7, job: JOB, note: "" })
         );
+        assert_eq!(Name::parse(&format!("cancel.{JOB}")), Some(Name::Cancel { job: JOB }));
         assert_eq!(Name::parse("served.shop.0000000130"), Some(Name::Served { project: "shop", number: 130 }));
     }
 
@@ -220,7 +251,8 @@ mod tests {
             String::new(),
             "run".into(),
             "wait.".into(),
-            format!("cancel.{JOB}"),
+            "cancel".into(),
+            format!("cancel.{JOB}.x"),
             format!("wait.12.shop.5120.8.0.{JOB}.-"),
             format!("wait.9000000001.shop.5120.8.0.{JOB}.-"),
             format!("wait.0000000012.shop.5120.8.10.{JOB}.-"),

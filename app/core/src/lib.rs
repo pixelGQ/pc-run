@@ -2,6 +2,7 @@
 //! Nothing here opens a window, runs a program or trusts a text it reads.
 
 pub mod board;
+pub mod clock;
 pub mod demo;
 pub mod desk;
 pub mod pause;
@@ -10,6 +11,7 @@ pub mod settings;
 pub mod source;
 pub mod text;
 pub mod utc;
+pub mod watch;
 
 /// Seconds since 1970, UTC. All times in this crate are of this kind.
 pub type Seconds = i64;

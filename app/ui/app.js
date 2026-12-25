@@ -6,11 +6,14 @@ const $ = selector => document.querySelector(selector);
 const $$ = selector => document.querySelectorAll(selector);
 const SVG = "http://www.w3.org/2000/svg";
 const POLL = 2000;
+const FIRST = 4;      // so many waiting jobs are shown until all are asked for
+const PROJECTS = 5;   // so many projects of a day
 
 let view = null;      // the last answer of the program
 let received = 0;     // when it came, on the clock of the page
 let t = null;         // the words in the language of the view
 let shown = "";       // what the page was drawn from
+let all = false;      // whether all waiting jobs are shown
 let height = 0;       // what the window was asked to be
 
 /* Small helpers */
@@ -125,16 +128,16 @@ function named({ work, title, detail, reason, project }, start) {
   return [first, reason || second];
 }
 
-function row(job, when, start) {
+function row(job, when, start, third) {
   const line = make("li");
   const what = make("div", "what");
   const [first, second] = named(job, start);
   // Nothing is lost by the short words: the pointer brings up all of it.
   const whole = job.work && [job.reason, job.detail, job.title].filter(Boolean).join("\n");
-  for (const [tag, text] of [["b", first], ["span", second]]) {
+  for (const [tag, text] of [["b", first], ["span", second], ["span", third]]) {
     if (!text) continue;
     const element = make(tag, "", text);
-    element.title = whole || text;
+    element.title = text !== third && whole || text;
     what.append(element);
   }
   line.append(tile(job.project), what, when);
@@ -158,10 +161,21 @@ function runningTime(job) {
 }
 
 function waitingTime(job) {
-  const waited = () => job.since === null ? "" : t.waits(Math.max(0, Math.floor((now() - job.since) / 60)));
   const when = make("div", "when");
-  when.append(make("span", "", view.picture.pause ? waited() : t.place(job.turn)));
+  if (!view.picture.pause) when.append(make("span", "", t.place(job.turn)));
+  if (job.since !== null) when.append(make("span", job.late ? "bad" : "", t.waits(length(now() - job.since))));
   return when;
+}
+
+/* What it waits for, and about when it starts. In a pause the heading says it for all. */
+function reason({ why, starts_in }) {
+  if (view.picture.pause) return "";
+  return [why && t.why[why], starts_in !== null && t.startsIn(Math.ceil(starts_in / 60))].filter(Boolean).join(", ");
+}
+
+function length(seconds) {
+  const minutes = Math.floor(Math.max(0, seconds) / 60);
+  return minutes < 1 ? t.lessThanMinute : minutes < 60 ? t.minutes(minutes) : t.hours(Math.floor(minutes / 60), minutes % 60);
 }
 
 function lastTime(job) {
@@ -171,13 +185,13 @@ function lastTime(job) {
   return when;
 }
 
-function list(selector, heading, jobs, time, start) {
+function list(selector, heading, jobs, time, start, third = () => "") {
   const section = $(selector);
   section.hidden = jobs.length === 0;
   const title = section.querySelector("h2");
   title.textContent = heading;
   title.hidden = heading === "";
-  section.querySelector("ul").replaceChildren(...jobs.map(job => row(job, time(job), start)));
+  section.querySelector("ul").replaceChildren(...jobs.map(job => row(job, time(job), start, third(job))));
 }
 
 /* The three views */
@@ -209,7 +223,7 @@ function showMemory(memory) {
   // In the order of the list below.
   const place = share => view.picture.running.findIndex(job => job.project === share.project);
   const shares = [...memory.tests].sort((a, b) => place(a) - place(b));
-  $(".strip").replaceChildren(part("own", memory.own_mb), ...shares.map(share => part("", share.mb, colour(share.project))),
+  $("#memory .strip").replaceChildren(part("own", memory.own_mb), ...shares.map(share => part("", share.mb, colour(share.project))),
     part("free", memory.free_mb));
   const words = [t.own(gb(memory.total_mb) - gb(tests) - gb(memory.free_mb))];
   if (tests) words.push(t.tests(gb(tests)));
@@ -242,11 +256,45 @@ function showQueue() {
 
   const start = sharedStart([...running, ...waiting]);
   list("#running", pause ? t.finishing : "", running, runningTime, start);
-  list("#waiting", (pause ? t.later : t.wait)(waiting.length), waiting, waitingTime, start);
+  // One more than the first ones is shown rather than named.
+  const few = !all && waiting.length > FIRST + 1;
+  list("#waiting", (pause ? t.later : t.wait)(waiting.length), few ? waiting.slice(0, FIRST) : waiting, waitingTime, start, reason);
+  $("#more").hidden = waiting.length <= FIRST + 1;
+  put("#more", few ? t.more(waiting.length - FIRST) : t.less);
   const lost = last.filter(job => job.result === "lost");
   list("#last", quiet ? t.last : t.lost, (quiet ? last : lost).slice(0, 3), lastTime, start);
+  showToday();
   $("#open-free").hidden = !can_pause || pause !== null;
   $("#give-back").hidden = !can_pause || pause === null;
+}
+
+/* The day so far: who used the PC, how long they waited, and what ended without a result */
+function showToday() {
+  const { today } = view.picture;
+  $("#today").hidden = !today || !today.projects.length;
+  if ($("#today").hidden) return;
+  put("#today h2", today.since === null ? t.today : t.todaySince(clock(today.since)));
+  const parts = today.projects.filter(one => one.percent > 0).map(one => {
+    const part = make("div");
+    part.style.flexGrow = one.percent;
+    part.style.background = colour(one.project);
+    return part;
+  });
+  $("#today .strip").hidden = !parts.length;
+  $("#today .strip").replaceChildren(...parts);
+  $("#today ul").replaceChildren(...today.projects.slice(0, PROJECTS).map(one => {
+    const when = make("div", "when");
+    when.append(make("div", "", t.percent(one.percent)), make("span", "", t.ran(one.runs)));
+    const [usual, longest] = [one.usual_wait, one.longest_wait].map(wait => wait === null ? null : length(wait));
+    const waits = usual !== null ? t.waited(usual, longest) : longest !== null ? t.waitedOnly(longest) : "";
+    return row({ project: one.project, title: known(one.project).name, detail: waits, reason: "" }, when, "");
+  }));
+  const count = today.lost.reduce((sum, [, count]) => sum + count, 0);
+  const causes = today.lost.map(([cause, count]) => `${t.cause[cause]} ${count}`).join(", ");
+  const notes = [];
+  if (count) notes.push(t.noResult(count, causes));
+  if (today.unknown) notes.push(t.noWord(today.unknown));
+  put("#today .note", notes.join(" "));
 }
 
 function showFree() {
@@ -275,6 +323,12 @@ function showSettings() {
   $("#sources").replaceChildren(...lines);
   put("#file-path", view.settings_file);
   put("#file-problems", view.problems.length ? t.problems(view.problems.join(", ")) : "");
+  const { history } = view.picture;
+  put("#history-title", history ? t.history : "");
+  $("#history-title").hidden = !history;
+  put("#history-path", history ? history.folder : "");
+  put("#history-note", history ? t.historyNote : "");
+  put("#history-problem", history && !history.works ? t.historyFailed : "");
   put("#version", t.version(view.version));
 }
 
@@ -353,6 +407,11 @@ async function ask(control, command, input, problem) {
 }
 
 $("#open-settings").addEventListener("click", () => go("settings", "#autostart"));
+$("#more").addEventListener("click", () => {
+  all = !all;
+  showQueue();
+  fit();
+});
 $("#open-free").addEventListener("click", () => {
   showFree();
   go("free", "[name=minutes]:checked");

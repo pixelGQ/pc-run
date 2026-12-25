@@ -1,7 +1,8 @@
 # Test Queue
 
 A small program in the Windows 11 tray. It shows which tests run and wait on this PC, whose they are and how they share
-the memory, and it has one button that frees the PC for a while. It is only a viewer and a switch: tests run the same
+the memory, and it has one button that frees the PC for a while. It says of each waiting job what it waits for, sums up the day, and keeps a
+[history](docs/history.md) of who waited how long and why. It is only a viewer and a switch: tests run the same
 without it. It needs no administrator rights and sends nothing anywhere.
 
 ## Connect your tests
@@ -24,7 +25,7 @@ every look; [settings.example.json](settings.example.json) shows all of it.
 | --- | --- | --- |
 | `status` | `folder` | one file per job, for any script |
 | `queue` | `folder` | a queue shared by several projects that keeps its state in file names, see [docs/queue-folder.md](docs/queue-folder.md) |
-| `greeting` | `port`, `project` | a test machine on 127.0.0.1 that greets a connection with its jobs, see [greeting.rs](core/src/source/greeting.rs). When nobody answers it counts as switched off, which is nothing wrong |
+| `greeting` | `port`, `project` | a test machine on 127.0.0.1 that greets a connection with its jobs, see [docs/greeting.md](docs/greeting.md). When nobody answers it counts as switched off, which is nothing wrong |
 
 Two more keys of a `greeting`: `memory_mb`, what the machine takes while it is on, unless its greeting says so itself
 (leave it out when the machine also has a place in a `queue`, or it counts twice), and `owners`, such as
@@ -80,7 +81,9 @@ status files, `build/check-installer.ps1` installs and removes the program on a 
 
 ## How it is made
 
-- `core/`: sources, the merged picture, pause file, settings. No window; its tests run on any system.
+- `engine/`: who is next and why, as pure functions with a [table of cases](engine/cases/queue-cases.json), and the history.
+  No window, no system and no network; so far its answers are only noted beside what really happens.
+- `core/`: sources, the watcher that asks the engine, the merged picture, pause file, settings. No window; its tests run on any system.
 - `src-tauri/`: icon, flyout, autostart, installer. The page may call seven commands and nothing of Tauri.
 - `ui/`: one page, one stylesheet, one file with all words, no framework. The web view exists only while the flyout is open.
 

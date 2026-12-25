@@ -5,6 +5,7 @@ use crate::pause::PauseStore;
 use crate::settings::{Connector, Kind, Machine, Mark, Project, Settings, Shape};
 use crate::source::Source;
 use crate::source::made_up::{MadeUp, Part, Scene};
+use queue_engine::history::{Day, Lost, ProjectDay};
 
 /// As many as `settings` names, in the same order.
 pub fn sources(scene: Scene, now: Seconds) -> Vec<Box<dyn Source>> {
@@ -16,6 +17,46 @@ pub fn sources(scene: Scene, now: Seconds) -> Vec<Box<dyn Source>> {
 
 pub fn memory(scene: Scene, now: Seconds) -> Box<dyn Source> {
     Box::new(MadeUp::new(scene, Part::Memory, now))
+}
+
+pub fn today(scene: Scene, now: Seconds) -> Option<Day> {
+    let one = |project: &str, percent, runs, usual: Seconds, longest: Seconds| ProjectDay {
+        project: project.into(),
+        percent,
+        runs,
+        usual_wait: Some(usual),
+        longest_wait: Some(longest),
+    };
+    let day = match scene {
+        Scene::Welcome | Scene::Fresh => Day::default(),
+        Scene::Silent => return None,
+        Scene::Crowded => Day {
+            since: Some(now - 5 * 3600),
+            projects: (1..=7)
+                .map(|n| one(&format!("project-with-a-long-name-{n}"), 40 / n, 1200, 60 * 95, 60 * 60 * 11))
+                .collect(),
+            lost: vec![
+                (Lost::Left, 140),
+                (Lost::Machine, 9),
+                (Lost::TakenBack, 7),
+                (Lost::Silent, 3),
+                (Lost::Other, 1),
+            ],
+            unknown: 1203,
+            ..Day::default()
+        },
+        _ => Day {
+            projects: vec![
+                one("shop", 58, 212, 95, 17 * 60),
+                one("blog", 27, 96, 34, 9 * 60),
+                one("maps", 9, 41, 12, 4 * 60),
+                one("notes", 6, 5, 40, 3 * 60),
+            ],
+            lost: vec![(Lost::Left, 3), (Lost::Machine, 2)],
+            ..Day::default()
+        },
+    };
+    Some(day)
 }
 
 pub fn pause(scene: Scene, now: Seconds) -> PauseStore {

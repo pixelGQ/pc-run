@@ -2,13 +2,18 @@
 //! the desk holds the latest picture and the switch.
 
 use crate::Seconds;
-use crate::board::{Board, Picture, Reading};
+use crate::board::{Board, Kept, Picture, Reading};
+use crate::clock::Zone;
 use crate::demo;
 use crate::pause::{Pause, PauseStore};
 use crate::settings::Settings;
 use crate::source::made_up::Scene;
 use crate::source::memory::SystemMemory;
+use crate::source::processors::Processors;
 use crate::source::{Answer, Facts, Source, connect};
+use crate::watch::{Around, Watch};
+use queue_engine::history::Day;
+use queue_engine::journal::Journal;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -16,6 +21,9 @@ use std::thread;
 
 /// The lengths of a pause that the page offers. All have an end, so that a forgotten one does not hold the tests for days.
 const MINUTES: [u32; 4] = [30, 60, 120, 720];
+/// The history keeps so many days, and at most so many bytes for each; a busy day needs a tenth of that.
+const DAYS: usize = 30;
+const DAY_BYTES: u64 = 4 * 1024 * 1024;
 
 pub struct Watcher {
     /// None in the demo.
@@ -24,6 +32,13 @@ pub struct Watcher {
     sources: Vec<Box<dyn Source>>,
     memory: Box<dyn Source>,
     board: Board,
+    history: History,
+}
+
+/// Where the sum of the day comes from.
+enum History {
+    Kept { watch: Box<Watch>, processors: Processors },
+    MadeUp(Option<Day>),
 }
 
 /// One look at everything.
@@ -33,14 +48,17 @@ pub struct Look {
 }
 
 impl Watcher {
-    pub fn new(settings_file: PathBuf) -> Self {
+    /// The history goes into a folder of its own, which is made when there is something to write.
+    pub fn new(settings_file: PathBuf, history_folder: PathBuf) -> Self {
         let settings = Settings::default();
+        let watch = Watch::new(Journal::new(history_folder, DAYS, DAY_BYTES), crate::now(), Zone::here());
         Self {
             file: Some(settings_file),
             settings,
             sources: Vec::new(),
             memory: Box::new(SystemMemory),
             board: Board::default(),
+            history: History::Kept { watch: Box::new(watch), processors: Processors::new() },
         }
     }
 
@@ -51,6 +69,7 @@ impl Watcher {
             sources: demo::sources(scene, now),
             memory: demo::memory(scene, now),
             board: Board::default(),
+            history: History::MadeUp(demo::today(scene, now)),
         }
     }
 
@@ -68,9 +87,19 @@ impl Watcher {
             let threads: Vec<_> = self.sources.iter_mut().map(|source| scope.spawn(|| source.read(now))).collect();
             threads.into_iter().map(|one| one.join().unwrap_or(Facts::only(Answer::Failed))).collect()
         });
-        let sources = self.settings.sources.iter().cloned().zip(facts).collect();
-        let reading = Reading { sources, memory: self.memory.read(now) };
-        Look { picture: self.board.merge(&self.settings, now, reading), settings: self.settings.clone() }
+        let mut sources: Vec<_> = self.settings.sources.iter().cloned().zip(facts).collect();
+        let memory = self.memory.read(now);
+        let (today, history) = match &mut self.history {
+            History::MadeUp(day) => (day.clone(), None),
+            History::Kept { watch, processors } => {
+                let pause = self.settings.pause_file.clone().and_then(|file| PauseStore::File(file).read(now));
+                let around = Around { memory: memory.memory, busy: processors.busy(), paused: pause.is_some() };
+                let day = watch.see(now, Zone::here(), &mut sources, around);
+                (Some(day), Some(Kept { folder: watch.folder(), works: watch.works() }))
+            }
+        };
+        let picture = self.board.merge(&self.settings, now, Reading { sources, memory, today });
+        Look { picture: Picture { history, ..picture }, settings: self.settings.clone() }
     }
 }
 

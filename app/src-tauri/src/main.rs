@@ -22,7 +22,11 @@ use tauri::{Manager, RunEvent, WindowEvent};
 fn main() -> ExitCode {
     let context = tauri::generate_context!();
     let Some(folder) = std::env::var_os("APPDATA").map(PathBuf::from) else { return ExitCode::FAILURE };
-    let settings_file = folder.join(&context.config().identifier).join("settings.json");
+    let own = &context.config().identifier;
+    let settings_file = folder.join(own).join("settings.json");
+    // Beside the browser's files: the uninstaller removes both, and it does not travel with a roaming profile.
+    let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else { return ExitCode::FAILURE };
+    let history_folder = local.join(own).join("history");
 
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let has = |name: &str| arguments.iter().any(|argument| argument == name);
@@ -46,7 +50,7 @@ fn main() -> ExitCode {
             commands::set_up,
         ])
         .setup(move |app| {
-            let (program, words) = Program::new(settings_file, scene);
+            let (program, words) = Program::new(settings_file, history_folder, scene);
             app.manage(program);
             tray::create(app.handle())?;
             program::watch(app.handle().clone(), words, scene, quiet);

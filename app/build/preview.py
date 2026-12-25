@@ -25,9 +25,11 @@ STATES = {
     "fresh": ("fresh", [], {}),
     "silent": ("silent", [], {}),
     "crowded": ("crowded", [], {}),
+    "all-waiting": ("running", ["#more"], {}),
     "welcome": ("welcome", [], {"settings_exist": False, "demo": False}),
     "welcome-broken": ("welcome", [], {"settings_exist": True, "demo": False, "problems": ["settings.json"]}),
-    "settings": ("crowded", ["#open-settings"], {"problems": ["sources[2].folder", "projects[1].color"]}),
+    "settings": ("crowded", ["#open-settings"], {"problems": ["sources[2].folder", "projects[1].color"], "picture": {"history": {
+        "folder": "C:\\Users\\me\\AppData\\Local\\local.test-queue.tray\\history", "works": False}}}),
 }
 
 if "running" in scenes:

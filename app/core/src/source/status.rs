@@ -77,7 +77,10 @@ fn sort_in(facts: &mut Facts, id: &str, report: &Report, touched: Seconds, now: 
     let id = id.to_string();
     let mut over = |id, project, title, detail, at: Seconds, result| {
         if now - at < REMEMBERED {
-            facts.ended.push(Ended { id, project, title, work: None, detail, at: at.min(now), result });
+            // `since` is the arrival of one that never ran, but the file does not say so any more.
+            let started = (result != Outcome::Lost).then_some(since.min(at));
+            let at = at.min(now);
+            facts.ended.push(Ended { id, project, title, detail, at, result, started, ..Ended::default() });
         }
     };
     match state {
@@ -89,7 +92,8 @@ fn sort_in(facts: &mut Facts, id: &str, report: &Report, touched: Seconds, now: 
             {
                 facts.holds.push(Share { project: project.clone(), mb: mb.into() });
             }
-            let job = Job { id, project, title, detail, since: Some(since.min(now)), expected, ..Job::default() };
+            let (since, mb) = (Some(since.min(now)), memory_mb.map(u64::from));
+            let job = Job { id, project, title, detail, since, expected, mb, ..Job::default() };
             if state == State::Running { facts.running.push(job) } else { facts.waiting.push(job) }
         }
     }
