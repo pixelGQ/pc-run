@@ -1,15 +1,7 @@
-//! The few words outside the page, and the language of all of them.
+//! The language of all words, also of those in the page.
 
-use queue_core::board::{Icon, Picture};
 use queue_core::settings::Language;
-
-pub const RUSSIAN: &str = "ru";
-pub const ENGLISH: &str = "en";
-
-pub struct Menu {
-    pub open: &'static str,
-    pub quit: &'static str,
-}
+pub use queue_core::words::{ENGLISH, RUSSIAN, hint, menu};
 
 pub fn language(chosen: Language) -> &'static str {
     match chosen {
@@ -31,30 +23,4 @@ fn of_windows() -> &'static str {
 #[cfg(not(windows))]
 fn of_windows() -> &'static str {
     ENGLISH
-}
-
-pub fn menu(language: &str) -> Menu {
-    match language {
-        RUSSIAN => Menu { open: "Открыть", quit: "Выйти" },
-        _ => Menu { open: "Open", quit: "Quit" },
-    }
-}
-
-/// What the icon says when the pointer rests on it, and what a screen reader reads.
-pub fn hint(language: &str, picture: &Picture) -> String {
-    let (running, waiting) = (picture.running.len(), picture.waiting.len());
-    let state = match (language, picture.icon) {
-        (RUSSIAN, Icon::Paused) => format!("тесты на паузе, ждут {waiting}"),
-        (RUSSIAN, Icon::Running) => format!("тестов идёт {running}, ждут {waiting}"),
-        (RUSSIAN, Icon::Idle) => format!("тесты не идут, ждут {waiting}"),
-        (_, Icon::Paused) => format!("tests paused, {waiting} waiting"),
-        (_, Icon::Running) => format!("{running} running, {waiting} waiting"),
-        (_, Icon::Idle) => format!("nothing runs, {waiting} waiting"),
-    };
-    let long = picture.waiting.iter().filter(|job| job.late).count();
-    match language {
-        _ if long == 0 || picture.icon == Icon::Paused => format!("Test Queue: {state}"),
-        RUSSIAN => format!("Test Queue: {state}, долго ждут: {long}"),
-        _ => format!("Test Queue: {state}, long wait: {long}"),
-    }
 }

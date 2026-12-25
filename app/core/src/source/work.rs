@@ -51,21 +51,63 @@ fn among(list: &str, word: &str) -> bool {
 }
 
 impl Work {
+    /// Whatever could be a value and not a name is left out: a command can hold a password anywhere.
     pub fn of(command: &str) -> Self {
+        let escapes = command.contains('\\');
+        let command = without_values(command);
+        let command = in_a_shell(&command);
         let parts: Vec<Vec<&str>> = command.split([';', '|', '&', '(', ')', '`']).filter_map(words).collect();
         if let Some(kind) = parts.iter().flatten().find_map(|word| kind(word)) {
             return Self { kind, name: String::new() };
         }
-        let last = |word: &str| text::clean(word.rsplit(['/', '\\']).next().unwrap_or_default(), NAME);
-        let is_file = |word: &str| SCRIPTS.iter().any(|end| word.len() > end.len() && word.ends_with(end));
-        if let Some(script) = parts.iter().flatten().find(|word| is_file(word)) {
-            return Self { kind: Kind::Script, name: last(script) };
+        let is_file = |name: &&str| SCRIPTS.iter().any(|end| name.len() > end.len() && name.ends_with(end));
+        if let Some(script) = parts.iter().flatten().filter_map(|word| name(word)).find(is_file) {
+            return Self { kind: Kind::Script, name: text::clean(script, NAME) };
         }
         let programs = parts.iter().filter_map(|words| words.first()).filter(|word| !among(SHELL, word));
         let named = |word: &str| word.starts_with(|char: char| char.is_ascii_alphabetic() || "./~".contains(char));
-        let name = programs.into_iter().find(|word| named(word)).map(|word| last(word));
+        // Behind a quote or a variable nobody can tell a program from the rest of a value.
+        let is_plain = |word: &&str| {
+            let before = &command[..word.as_ptr().addr() - command.as_ptr().addr()];
+            !escapes && !before.contains(['\'', '"', '$'])
+        };
+        let program = programs.into_iter().find(|word| named(word)).filter(|word| is_plain(word));
+        let name = program.and_then(|word| name(word)).map(|name| text::clean(name, NAME));
         Self { kind: Kind::Command, name: name.unwrap_or_default() }
     }
+}
+
+/// The last part of a path, if it is a plain name: `user:password@host` is none.
+fn name(word: &str) -> Option<&str> {
+    let last = word.rsplit(['/', '\\']).next()?;
+    let is_plain = |char: char| char.is_alphanumeric() || "._-+".contains(char);
+    (!last.is_empty() && last.chars().all(is_plain)).then_some(last)
+}
+
+/// Without what stands in quotes after a `=`, as in `KEY='...'` or `--key="..."`, also when the end is cut off.
+fn without_values(command: &str) -> String {
+    let (mut left, mut rest) = (String::new(), command);
+    while let Some(at) = rest.find(['\'', '"']) {
+        let (before, quoted) = rest.split_at(at);
+        let (quote, inside) = quoted.split_at(1);
+        left.push_str(before);
+        if left.ends_with('=') {
+            rest = inside.split_once(quote).map_or("", |(_, after)| after);
+        } else {
+            left.push_str(quote);
+            rest = inside;
+        }
+    }
+    left + rest
+}
+
+/// What `bash -c '...'` runs.
+fn in_a_shell(command: &str) -> &str {
+    let mut words = command.split_ascii_whitespace();
+    let is_shell = matches!(words.next(), Some("bash" | "sh"))
+        && words.next().is_some_and(|option| option.starts_with('-') && option.ends_with('c'))
+        && words.next().is_some_and(|word| word.starts_with(['\'', '"']));
+    command.split_once(['\'', '"']).filter(|_| is_shell).map_or(command, |(_, inside)| inside)
 }
 
 /// One simple command without its options and variables. None for one that only brings something along.
@@ -140,7 +182,7 @@ mod tests {
         for (command, kind, name) in [
             ("set +o pipefail; bash apps/shop/zz-time.sh", Kind::Script, "zz-time.sh"),
             ("rc=0; python3 -I -B tools/release.py -", Kind::Script, "release.py"),
-            ("echo \"node $(node -p process.versions.node)\"; cd apps/", Kind::Command, "node"),
+            ("echo \"node $(node -p process.versions.node)\"; cd apps/", Kind::Command, ""),
             ("for v in ${!SHOP_@}; do case $v in *_X) unset $v;; esac", Kind::Command, ""),
             ("if ./node_modules/.bin/thing; then", Kind::Command, "thing"),
             ("bash -c '(cd apps/shop && ./node_modules/.bin/thing --fast", Kind::Command, "thing"),
@@ -153,5 +195,34 @@ mod tests {
             assert_eq!((work.kind, &*work.name), (kind, name), "{command}");
         }
         assert!(Work::of(&"x".repeat(500)).name.chars().count() <= NAME);
+    }
+
+    #[test]
+    fn a_value_is_no_name() {
+        for (command, name) in [
+            ("API_KEY=\"hunter2\" ./deploy prod", "deploy"),
+            ("API_KEY='hunter2' ./deploy prod", "deploy"),
+            ("API_KEY=hunter2 ./deploy prod", "deploy"),
+            ("API_KEY='a'\"hunter2\" ./deploy", "deploy"),
+            ("export API_KEY=\"hunter2\"; ./deploy", "deploy"),
+            ("export API_KEY=\"a;hunter2 b\"; ./deploy", "deploy"),
+            ("env API_KEY='a hunter2' ./deploy", "deploy"),
+            ("bash -c 'API_KEY=\"hunter2\" ./deploy", "deploy"),
+            ("API_KEY=\"a hunter2", ""),
+            ("API_KEY=\"a \\\"b hunter2\" ./deploy", ""),
+            ("API_KEY=a\\ hunter2 ./deploy", ""),
+            ("API_KEY=x\"a hunter2\" ./deploy", ""),
+            ("API_KEY=$(cat a) hunter2", ""),
+            ("echo \"a; hunter2 b\"", ""),
+            ("bash -c ./deploy 'hunter2'", "deploy"),
+            ("./deploy hunter2 --key hunter2 --key=\"hunter2\"", "deploy"),
+            ("curl https://user:hunter2@example.org/x", "curl"),
+            ("https://user:hunter2@example.org", ""),
+            ("curl https://user:secret@example.sh", "curl"),
+        ] {
+            assert_eq!(Work::of(command), Work { kind: Kind::Command, name: name.into() }, "{command}");
+        }
+        let script = Work { kind: Kind::Script, name: "release.py".into() };
+        assert_eq!(Work::of("API_KEY=\"hunter2.py\" python3 tools/release.py"), script);
     }
 }

@@ -28,8 +28,9 @@ const COMES_BACK: Seconds = 120;
 pub struct Greeting {
     machine: Machine,
     patience: Duration,
-    /// The jobs of the last answer, and whether they ran.
+    /// The jobs of the last answer, whether they ran, and when that was.
     known: Vec<Known>,
+    known_at: Seconds,
     /// Those that are not there any more, and since when.
     gone: Vec<(Known, Seconds)>,
     /// What was told about ends, as it was understood the first time.
@@ -92,7 +93,15 @@ struct EndedEntry {
 
 impl Greeting {
     pub fn new(machine: Machine) -> Self {
-        Self { machine, patience: PATIENCE, known: Vec::new(), gone: Vec::new(), ended: BTreeMap::new(), number: 0 }
+        Self {
+            machine,
+            patience: PATIENCE,
+            known: Vec::new(),
+            known_at: 0,
+            gone: Vec::new(),
+            ended: BTreeMap::new(),
+            number: 0,
+        }
     }
 
     fn project(&self, owner: &str) -> String {
@@ -123,8 +132,13 @@ impl Greeting {
             Some(lines.map(|line| self.job(&split(line), now)).collect())
         };
         let (mut running, mut waiting) = (lines("running")?, lines("queued")?);
-        self.gone.retain(|(_, at)| (0..=COMES_BACK).contains(&(now - at)));
+        let is_recent = |at: Seconds| (0..=COMES_BACK).contains(&(now - at));
+        self.gone.retain(|(_, at)| is_recent(*at));
+        // An answer that was missed in between says nothing: the jobs of the one before are still these.
         let mut known = std::mem::take(&mut self.known);
+        if !is_recent(std::mem::replace(&mut self.known_at, now)) {
+            known.clear();
+        }
         let near = |a: Option<Seconds>, b: Option<Seconds>| match (a, b) {
             (Some(a), Some(b)) => (a - b).abs() <= SAME_START,
             (a, b) => a == b,
@@ -179,12 +193,15 @@ impl Greeting {
                 paused: 0,
             };
             let runs = entry.state == "running";
-            let since = seconds(Some(entry.age_s)).map(|age| now - age);
+            // Neither the age of a waiting job nor `waited_s` holds the time of a pause.
+            let paused = seconds(Some(entry.pause_s)).unwrap_or(0);
+            let since = seconds(Some(entry.age_s)).map(|age| now - age - if runs { 0 } else { paused });
+            let waited = seconds(entry.waited_s).filter(|_| runs);
             let job = Job {
                 id: format!("{boot}-{}", entry.n),
                 since,
-                came: since.zip(seconds(entry.waited_s)).filter(|_| runs).map(|(since, waited)| since - waited),
-                paused: seconds(Some(entry.pause_s)).unwrap_or(0),
+                came: since.zip(waited).map(|(since, waited)| since - waited - paused),
+                paused,
                 expected: seconds(entry.usual_s).and_then(|usual| usual.try_into().ok()),
                 mb: seconds(entry.mb).map(|mb| mb as u64),
                 processors: entry.processors.filter(|count| (0.0..=1024.0).contains(count)),
@@ -270,12 +287,18 @@ fn why(sentence: &str) -> Option<Why> {
 }
 
 impl Source for Greeting {
+    /// The commands stay here: one can hold a password, and `work` says what a person wants to know.
     fn read(&mut self, now: Seconds) -> Facts {
-        let Ok(frame) = greeting(self.machine.port, self.patience) else {
-            self.gone.extend(std::mem::take(&mut self.known).into_iter().map(|one| (one, now)));
-            self.ended.clear();
-            return Facts::only(Answer::Off);
-        };
+        let mut facts = self.look(now);
+        let jobs = facts.running.iter_mut().chain(&mut facts.waiting).map(|job| &mut job.title);
+        jobs.chain(facts.ended.iter_mut().map(|job| &mut job.title)).for_each(String::clear);
+        facts
+    }
+}
+
+impl Greeting {
+    fn look(&mut self, now: Seconds) -> Facts {
+        let Ok(frame) = greeting(self.machine.port, self.patience) else { return Facts::only(Answer::Off) };
         let Some(hello) = frame.and_then(|data| serde_json::from_slice::<Value>(&data).ok()) else {
             return Facts::only(Answer::Failed);
         };
@@ -399,7 +422,7 @@ mod tests {
             r#"{"version":"x","slots":4,"running":["tree-a: npm run test, unit, 48 s"],"waiting":1,
             "queued":["tree-b: npx tsc, waiting 125 s"],"processors":8}"#,
         )]);
-        let facts = machine.read(1000);
+        let facts = machine.look(1000);
         assert_eq!(facts.answer, Answer::On);
         assert_eq!(facts.holds, [Share { project: "shop".into(), mb: 5120 }]);
         let (run, wait) = (&facts.running[0], &facts.waiting[0]);
@@ -413,7 +436,7 @@ mod tests {
     #[test]
     fn owners_tell_the_project() {
         let lines = r#"{"running":["blog-comments: t, 1 s","tree: t, 1 s","my-blog-x: urgent (users: cannot (all) log in): : shots t, 1 s","blog-"]}"#;
-        let jobs = relay(vec![frame(lines)]).read(1000).running;
+        let jobs = relay(vec![frame(lines)]).look(1000).running;
         assert_eq!(jobs.iter().map(|job| &*job.project).collect::<Vec<_>>(), ["blog", "shop", "shop", "shop"]);
         assert_eq!((&*jobs[2].title, &*jobs[2].detail), (": shots t", "my-blog-x"));
         assert_eq!((&*jobs[2].reason, &*jobs[0].reason), ("users: cannot (all) log in", ""));
@@ -456,7 +479,7 @@ mod tests {
                 r#"{"running":[],"queued":["b: first (merge (7) waits): u, waiting 25 s","a: t, waiting 60 s","a: t, waiting 1 s"]}"#,
             ),
         ]);
-        let first = machine.read(1000);
+        let first = machine.look(1000);
         let (ran, waits) = (&first.running[0], &first.waiting[0]);
         assert_ne!(ran.id, waits.id);
         assert_eq!((first.waiting[1].way, &*first.waiting[1].title), (Way::First, "u"));
@@ -472,10 +495,42 @@ mod tests {
     }
 
     #[test]
+    fn a_missed_answer_changes_no_job() {
+        let off = Vec::new;
+        let mut machine = relay(vec![
+            frame(r#"{"running":["a: t, 90 s","a: u, 20 s"],"queued":["b: v, waiting 40 s"]}"#),
+            off(),
+            frame(r#"{"running":["a: t, 110 s","a: u, 40 s","b: v, 5 s"]}"#),
+            off(),
+            frame(r#"{"running":["a: t, 400 s"]}"#),
+        ]);
+        let first = machine.read(1000);
+        assert_eq!(machine.read(1010).answer, Answer::Off);
+        let jobs = machine.read(1020).running;
+        let ids = |jobs: &[Job]| jobs.iter().map(|job| job.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&jobs), ids(&[first.running, first.waiting].concat()));
+        assert_eq!(jobs[2].came, Some(960));
+        // After a long silence nobody can tell.
+        machine.read(1030);
+        assert!(!ids(&jobs).contains(&machine.read(1300).running[0].id));
+    }
+
+    #[test]
+    fn no_command_leaves_the_reader() {
+        let lines = r#"{"running":["a: API_KEY=\"hunter2\" ./deploy, 1 s"],"queued":["a: urgent (it broke): tool hunter2, waiting 1 s"]}"#;
+        let jobs = r#"{"jobs":[{"n":1,"title":"tool hunter2","state":"running","age_s":1}],"ended":[{"n":2,"title":"tool hunter2","ago_s":1,"end":"passed"}]}"#;
+        for text in [lines, jobs] {
+            let facts = relay(vec![frame(text)]).read(1000);
+            assert_eq!(facts.running.len(), 1);
+            assert!(!format!("{facts:?}").contains("hunter2"), "{facts:?}");
+        }
+    }
+
+    #[test]
     fn time_in_a_pause_is_told_apart() {
         let lines = r#"{"queued":["a: t, waiting 40 s and 300 s of a pause","a: x and 3 s of a pause"],
             "why":"processors: it needs 1.5","slots":8,"for_new":3.0,"processors":9}"#;
-        let facts = relay(vec![frame(lines)]).read(1000);
+        let facts = relay(vec![frame(lines)]).look(1000);
         assert_eq!((facts.waiting[0].since, facts.waiting[0].paused), (Some(660), 300));
         assert_eq!((&*facts.waiting[1].title, facts.waiting[1].since), ("x and 3 s of a pause", None));
         let room = Room { places: Some(8), processors: Some(3.0), memory_mb: None, why: Some(Why::Processors) };
@@ -488,8 +543,8 @@ mod tests {
         let mut machine = relay(vec![
             frame(
                 r#"{"boot":"k","running":["a: t, 1 s"],"jobs":[
-                {"n":4,"owner":"blog-x","title":"npm test","state":"running","age_s":9.4,"waited_s":20,"usual_s":70,"mb":800,"processors":1.4,"way":"","reason":""},
-                {"n":5,"owner":"tree","title":"u","state":"waiting","age_s":3,"usual_s":null,"mb":700,"processors":1,"way":"first","reason":"merge"},
+                {"n":4,"owner":"blog-x","title":"npm test","state":"running","age_s":9.4,"waited_s":15,"pause_s":5,"usual_s":70,"mb":800,"processors":1.4,"way":"","reason":""},
+                {"n":5,"owner":"tree","title":"u","state":"waiting","age_s":3,"pause_s":40,"usual_s":null,"mb":700,"processors":1,"way":"first","reason":"merge"},
                 {"n":"x"},7],
                 "ended":[{"n":2,"owner":"tree","title":"cargo test","waited_s":30,"ran_s":100,"ago_s":50,"end":"passed","why":""},
                 {"n":3,"owner":"tree","ran_s":5,"ago_s":1,"end":"none","why":"taken-back"},{"n":1,"ago_s":2,"end":"odd"}]}"#,
@@ -501,6 +556,8 @@ mod tests {
         assert_eq!((&*run.id, &*run.project, run.since, run.came), ("k-4", "blog", Some(991), Some(971)));
         assert_eq!((run.expected, run.mb, run.processors), (Some(70), Some(800), Some(1.4)));
         assert_eq!((&*wait.id, wait.way, &*wait.reason, wait.expected), ("k-5", Way::First, "merge", None));
+        // It came before the pause, which its age leaves out.
+        assert_eq!((wait.since, wait.paused, run.paused), (Some(957), 40, 5));
         let ends: Vec<_> = facts.ended.iter().map(|end| (&*end.id, end.result, end.lost, end.at)).collect();
         let expected = [
             ("k-1", Outcome::Unknown, None, 998),
@@ -517,7 +574,7 @@ mod tests {
     fn hostile_texts() {
         let line = format!("a\\u0000\\u202e: <img src=x onerror=alert(1)>\\r\\n{}, 5 s", "x".repeat(3000));
         let mut machine = relay(vec![frame(&format!(r#"{{"running":["{line}","no form at all","",7]}}"#))]);
-        let jobs = machine.read(1000).running;
+        let jobs = machine.look(1000).running;
         assert_eq!(jobs.len(), 3);
         assert_eq!(jobs[0].detail, "a");
         assert_eq!(jobs[0].title.chars().count(), TITLE);

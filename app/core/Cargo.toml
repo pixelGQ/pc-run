@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 queue-engine = { path = "../engine" }
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 time = { version = "=0.3.55", default-features = false, features = ["std", "parsing", "formatting"] }
 
 [target.'cfg(windows)'.dependencies]

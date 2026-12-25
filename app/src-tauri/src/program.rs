@@ -2,7 +2,9 @@
 
 use crate::{flyout, tray};
 use queue_core::desk::{Desk, Watcher};
+use queue_core::language::LanguageStore;
 use queue_core::now;
+use queue_core::settings::Language;
 use queue_core::source::made_up::Scene;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -36,6 +38,8 @@ pub enum Ask {
 impl Program {
     pub fn new(settings_file: PathBuf, history_folder: PathBuf, scene: Option<Scene>) -> (Self, Receiver<Ask>) {
         let (ask, asked) = channel();
+        let real = || Desk::new(LanguageStore::beside(settings_file.clone()));
+        let desk = scene.map_or_else(real, |scene| Desk::demo(scene, now(), Language::Auto));
         let program = Self {
             settings_file,
             history_folder,
@@ -43,7 +47,7 @@ impl Program {
             demo_autostart: AtomicBool::new(true),
             flyout: Mutex::default(),
             tray: Mutex::default(),
-            desk: Mutex::new(scene.map_or_else(Desk::new, |scene| Desk::demo(scene, now()))),
+            desk: Mutex::new(desk),
             ask: Mutex::new(ask),
         };
         (program, asked)
@@ -88,7 +92,8 @@ pub fn watch(app: AppHandle, asked: Receiver<Ask>, scene: Option<Scene>, quiet: 
             match asked.recv_timeout(pause) {
                 Ok(Ask::Show(scene)) => {
                     watcher = Watcher::demo(scene, now());
-                    *program.desk() = Desk::demo(scene, now());
+                    let mut desk = program.desk();
+                    *desk = Desk::demo(scene, now(), desk.settings.language);
                 }
                 Ok(Ask::Look) | Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,

@@ -39,6 +39,21 @@ pub fn all() -> f64 {
     std::thread::available_parallelism().map_or(1.0, |count| count.get() as f64)
 }
 
+/// Windows' word for a value that holds, and the one for a value that is new since the last call.
+#[cfg(any(windows, test))]
+fn is_good(status: u32) -> bool {
+    matches!(status, 0 | 1)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_new_value_is_a_good_one() {
+        let no_data = 0x8000_07D5;
+        assert_eq!([0, 1, no_data].map(super::is_good), [true, true, false]);
+    }
+}
+
 #[cfg(windows)]
 mod counter {
     use std::ptr::null;
@@ -82,7 +97,7 @@ mod counter {
             unsafe {
                 let read = PdhCollectQueryData(self.query) == 0
                     && PdhGetFormattedCounterValue(self.counter, PDH_FMT_DOUBLE, std::ptr::null_mut(), &mut value) == 0
-                    && value.CStatus == 0;
+                    && super::is_good(value.CStatus);
                 read.then_some(value.Anonymous.doubleValue)
             }
         }

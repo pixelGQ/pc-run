@@ -45,7 +45,7 @@ h2, legend { font-size: 14px; line-height: 20px; font-weight: 600; color: var(--
 .strip .own { background: var(--own); }
 .strip .free { background: var(--free); }
 #today .strip { height: 8px; border-radius: 4px; margin: 8px 0 4px; }
-#today .note { font-size: 12px; line-height: 16px; margin: 6px 0 0; }
+#today .note { font-size: 12px; line-height: 16px; margin: 6px 0 0; white-space: pre-line; }
 #memory p { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; line-height: 16px; color: var(--mut); }
 .note, .lead { color: var(--mut); margin-top: 12px; overflow-wrap: anywhere; }
 .lead { margin-top: 6px; }
@@ -87,6 +87,8 @@ fieldset { border: 0; padding: 0; min-width: 0; }
 .times input:checked + span { border: 2px solid var(--acc); font-weight: 600; }
 .times input:focus-visible + span { outline: 2px solid var(--acc); outline-offset: 2px; }
 #free-running { margin-top: 16px; }
+#languages { grid-template-columns: auto 1fr 1fr; margin-top: 12px; }
+#languages span { padding: 0 10px; }
 
 .switch { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 12px; min-height: 36px; }
 .switch input { flex: none; appearance: none; width: 40px; height: 20px; margin: 0; border: 1px solid var(--mut); border-radius: 10px; position: relative; }

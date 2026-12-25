@@ -1,5 +1,5 @@
 //! The history on disk: one file of lines for each day, `2026-01-31.jsonl`, in a folder of its own.
-//! It never grows beyond its limits: old days go, and a day that is full takes no more lines.
+//! It never grows beyond its limits: old days go by their date, and a day that is full takes no more lines.
 
 use crate::history::Line;
 use std::fs::{self, File, OpenOptions};
@@ -56,7 +56,7 @@ impl Journal {
         }
         file.write_all(text.as_bytes())?;
         if is_new {
-            self.forget_old_days()?;
+            self.forget_old_days(day);
         }
         Ok(true)
     }
@@ -78,13 +78,22 @@ impl Journal {
         Ok(days)
     }
 
-    fn forget_old_days(&self) -> io::Result<()> {
-        let days = self.days()?;
-        for day in &days[..days.len().saturating_sub(self.days)] {
-            fs::remove_file(self.folder.join(format!("{day}{END}")))?;
+    /// One that cannot go now, because somebody reads it or it is no file, gets its next chance tomorrow.
+    fn forget_old_days(&self, today: &str) {
+        let kept = i64::try_from(self.days).unwrap_or(i64::MAX);
+        let is_old = |day: &String| number(today) - number(day) >= kept;
+        for day in self.days().unwrap_or_default().iter().filter(|day| is_old(day)) {
+            let _ = fs::remove_file(self.folder.join(format!("{day}{END}")));
         }
-        Ok(())
     }
+}
+
+/// Counts the days: `2026-02-01` is one more than `2026-01-31`. The year begins in March, so that a leap day is its last.
+fn number(day: &str) -> i64 {
+    let part = |from: usize, to: usize| day[from..to].parse::<i64>().unwrap_or(0);
+    let (year, month, day) = (part(0, 4), part(5, 7), part(8, 10));
+    let (year, month) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+    365 * year + year.div_euclid(4) - year.div_euclid(100) + year.div_euclid(400) + (153 * month + 2) / 5 + day
 }
 
 fn is_day(text: &str) -> bool {
@@ -163,5 +172,35 @@ mod tests {
         }
         assert_eq!(journal.days().unwrap(), ["2026-01-04", "2026-01-05", "2026-01-06"]);
         assert!(folder.0.join("notes.txt").exists());
+    }
+
+    #[test]
+    fn days_go_by_their_date() {
+        let folder = Folder::new("dates");
+        let journal = Journal::new(folder.0.clone(), 30, 10_000);
+        // Not a file, so it cannot be deleted like one; the oldest of all.
+        fs::create_dir_all(folder.0.join("2025-01-01.jsonl")).unwrap();
+        for day in ["2025-11-30", "2026-01-29", "2026-01-30", "2026-02-10"] {
+            fs::write(folder.0.join(format!("{day}.jsonl")), "").unwrap();
+        }
+        // The clock was wrong once.
+        let future: Vec<String> = (1..=30).map(|day| format!("2027-06-{day:02}")).collect();
+        for day in &future {
+            fs::write(folder.0.join(format!("{day}.jsonl")), "").unwrap();
+        }
+        assert!(journal.add("2026-02-28", &[at(1)]).unwrap());
+        let kept =
+            [vec!["2025-01-01", "2026-01-30", "2026-02-10", "2026-02-28"], future.iter().map(|day| &**day).collect()];
+        assert_eq!(journal.days().unwrap(), kept.concat());
+        assert_eq!(journal.read("2026-02-28"), [at(1)]);
+        for (day, next) in [
+            ("2026-02-28", "2026-03-01"),
+            ("2028-02-28", "2028-02-29"),
+            ("2028-02-29", "2028-03-01"),
+            ("2026-12-31", "2027-01-01"),
+            ("2026-07-31", "2026-08-01"),
+        ] {
+            assert_eq!(number(next) - number(day), 1, "{day}");
+        }
     }
 }

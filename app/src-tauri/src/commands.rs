@@ -6,6 +6,7 @@ use crate::{autostart as entry, flyout, tray, words};
 use queue_core::board::Picture;
 use queue_core::desk;
 use queue_core::now;
+use queue_core::settings::Language;
 use queue_core::source::made_up::Scene;
 use serde::Serialize;
 use std::sync::atomic::Ordering;
@@ -14,7 +15,9 @@ use tauri::{AppHandle, State};
 #[derive(Serialize)]
 pub struct View {
     picture: Picture,
+    /// The one that is shown, and the choice behind it: `auto`, `ru` or `en`.
     language: &'static str,
+    language_choice: &'static str,
     version: &'static str,
     demo: bool,
     settings_file: String,
@@ -31,16 +34,17 @@ type Answer = Result<View, Failed>;
 
 /// Fails until the first look is done, and the page asks again.
 fn answer(program: &Program) -> Answer {
-    let (picture, language, problems) = {
+    let (picture, choice, problems) = {
         let desk = program.desk();
-        (desk.picture.clone(), words::language(desk.settings.language), desk.settings.problems.clone())
+        (desk.picture.clone(), desk.settings.language, desk.settings.problems.clone())
     };
     if picture.now == 0 {
         return Err(Failed);
     }
     Ok(View {
         picture,
-        language,
+        language: words::language(choice),
+        language_choice: choice.word(),
         version: env!("CARGO_PKG_VERSION"),
         demo: program.demo,
         settings_file: program.settings_file.display().to_string(),
@@ -79,13 +83,22 @@ pub fn autostart(program: State<'_, Program>, on: bool) -> Answer {
     answer(&program)
 }
 
+#[tauri::command(async)]
+pub fn language(app: AppHandle, program: State<'_, Program>, name: String) -> Answer {
+    let language = Language::named(&name).ok_or(Failed)?;
+    program.desk().choose(language).map_err(|_| Failed)?;
+    tray::show(&app);
+    answer(&program)
+}
+
 /// Answers when the next look has found the new folder, or after three seconds.
 #[tauri::command(async)]
 pub fn set_up(program: State<'_, Program>) -> Answer {
     if program.demo {
         program.ask(Ask::Show(Scene::Fresh));
     } else {
-        desk::set_up(&program.settings_file).map_err(|_| Failed)?;
+        let language = program.desk().settings.language;
+        desk::set_up(&program.settings_file, language).map_err(|_| Failed)?;
         program.ask(Ask::Look);
     }
     for _ in 0..30 {

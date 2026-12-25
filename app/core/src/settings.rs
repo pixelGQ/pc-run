@@ -9,7 +9,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-const MAX_BYTES: u64 = 512 * 1024;
+pub(crate) const MAX_BYTES: u64 = 512 * 1024;
 const MAX_PROJECTS: usize = 40;
 const MAX_SOURCES: usize = 12;
 /// A terabyte: more is a slip of the pen.
@@ -24,6 +24,23 @@ pub enum Language {
     Auto,
     Russian,
     English,
+}
+
+impl Language {
+    const ALL: [Self; 3] = [Self::Auto, Self::Russian, Self::English];
+
+    /// As it stands in the file.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Russian => "ru",
+            Self::English => "en",
+        }
+    }
+
+    pub fn named(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|language| language.word() == word)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -129,11 +146,7 @@ impl Settings {
     }
 
     pub fn parse(text: &str) -> Self {
-        // Editors on Windows may put a byte order mark in front.
-        match serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) {
-            Ok(file) if file.is_object() => Reader::default().settings(&file),
-            _ => Self::unreadable(),
-        }
+        object(text).map_or_else(Self::unreadable, |file| Reader::default().settings(&file))
     }
 
     fn unreadable() -> Self {
@@ -141,9 +154,9 @@ impl Settings {
     }
 
     /// A first file: one status folder, and nothing else to know.
-    pub fn starter(folder: &Path) -> String {
+    pub fn starter(folder: &Path, language: Language) -> String {
         let file = json!({
-            "language": "auto",
+            "language": language.word(),
             "sources": [{"kind": "status", "name": "Status folder", "folder": folder}],
             "projects": [],
         });
@@ -153,6 +166,19 @@ impl Settings {
     pub fn can_pause(&self) -> bool {
         self.pause_readers_installed && self.pause_file.is_some()
     }
+}
+
+/// The text of a settings file and what it says; None when there is none that can be used.
+pub(crate) fn load(path: &Path) -> Option<(String, Value)> {
+    let text = read(path).ok()?;
+    let file = object(&text)?;
+    Some((text, file))
+}
+
+pub(crate) fn object(text: &str) -> Option<Value> {
+    // Editors on Windows may put a byte order mark in front.
+    let file: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    (file.is_object() && text.len() as u64 <= MAX_BYTES).then_some(file)
 }
 
 fn read(path: &Path) -> io::Result<String> {
@@ -173,7 +199,7 @@ struct Reader {
 impl Reader {
     fn settings(mut self, file: &Value) -> Settings {
         let settings = Settings {
-            language: self.value(file, "", "language", language).unwrap_or_default(),
+            language: self.value(file, "", "language", |value| Language::named(value.as_str()?)).unwrap_or_default(),
             sources: self.sources(file),
             pause_file: self.value(file, "", "pause_file", |value| {
                 local_path(value).filter(|path| path.extension().is_some_and(|end| end.eq_ignore_ascii_case("json")))
@@ -284,15 +310,6 @@ fn owners(value: &Value) -> Option<Vec<(String, String)>> {
     let mut owners: Vec<_> = list.iter().map(one).collect::<Option<_>>()?;
     owners.sort_by_key(|(start, _)| std::cmp::Reverse(start.len()));
     Some(owners)
-}
-
-fn language(value: &Value) -> Option<Language> {
-    match value.as_str()? {
-        "auto" => Some(Language::Auto),
-        "ru" => Some(Language::Russian),
-        "en" => Some(Language::English),
-        _ => None,
-    }
 }
 
 /// A whole path on a disk of this PC. Shares of other computers and devices (`\\...`) are refused, as is `..`.
@@ -443,8 +460,8 @@ mod tests {
 
     #[test]
     fn the_first_file_is_read_as_it_is_written() {
-        let settings = Settings::parse(&Settings::starter(Path::new("C:\\Users\\Имя\\status")));
-        assert!(settings.problems.is_empty());
+        let settings = Settings::parse(&Settings::starter(Path::new("C:\\Users\\Имя\\status"), Language::English));
+        assert!(settings.problems.is_empty() && settings.language == Language::English);
         assert_eq!(settings.sources[0].kind.place(), "C:\\Users\\Имя\\status");
     }
 

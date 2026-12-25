@@ -287,6 +287,130 @@ fn a_new_start_goes_on_where_it_was() {
 }
 
 #[test]
+fn a_small_job_that_vanishes_from_the_line_may_have_run() {
+    let mut one = Try::new("vanished", vec![machine()]);
+    let line = (1..=5).map(|n| small(&n.to_string(), "shop", "a", NOW - 9)).collect();
+    one.look(0, vec![on(vec![], line)]);
+    let (_, day) = one.look(10, vec![on(vec![], vec![])]);
+    assert_eq!((day.unknown, day.lost), (5, vec![]));
+}
+
+#[test]
+fn a_missed_answer_ends_nothing_twice() {
+    let mut one = Try::new("missed", vec![machine()]);
+    let ended: Vec<_> =
+        (1..=10).map(|n| Ended { id: n.to_string(), at: NOW + 1, started: Some(NOW), ..Ended::default() }).collect();
+    let told = || vec![Facts { ended: ended.clone(), ..on(vec![small("r", "shop", "a", NOW - 9)], vec![]) }];
+    for at in [10, 30, 50] {
+        one.look(at, told());
+        one.look(at + 10, vec![Facts::only(Answer::Off)]);
+    }
+    let (_, day) = one.look(70, told());
+    assert_eq!((day.projects.iter().map(|one| one.runs).sum::<usize>(), day.lost), (11, vec![]));
+    assert_eq!(one.records().len(), 10);
+}
+
+/// The shared queue has rules of its own, which nobody here knows.
+#[test]
+fn of_the_queue_only_what_is_known() {
+    let mut one = Try::new("known", vec![queue()]);
+    let booking = |id: &str, since| Job { kind: JobKind::Booking, ..check(id, "alone", since) };
+    // An hour of bookings and a line that our rules would turn around.
+    let run = booking("1", NOW - 4000);
+    let line = || vec![booking("2", NOW - 50), check("3", "shop", NOW - 800), check("4", "blog", NOW - 5)];
+    let known = |jobs: &[Vec<Job>]| jobs[0].iter().map(|job| (job.why, job.starts_in)).collect::<Vec<_>>();
+    let (jobs, _) = one.look(0, vec![on(vec![run], line())]);
+    let turn = (Some(Why::Turn), None);
+    assert_eq!(known(&jobs), [(Some(Why::Booking), None), turn, turn]);
+    let (jobs, _) = one.look(10, vec![on(vec![], line())]);
+    assert_eq!(known(&jobs), [(None, None), turn, turn]);
+    let (jobs, _) = one.look(20, vec![on(vec![Job { expected: Some(100), ..check("5", "shop", NOW + 15) }], line())]);
+    assert_eq!(known(&jobs), [(Some(Why::Check), None), turn, turn]);
+    one.around.memory = Some(Memory { total_mb: 32_000, free_mb: 16_000 });
+    let (jobs, _) = one.look(30, vec![on(vec![], line())]);
+    assert_eq!(known(&jobs), [(Some(Why::Memory), None), turn, turn]);
+    one.around.paused = true;
+    let (jobs, _) = one.look(40, vec![on(vec![], line())]);
+    assert_eq!(known(&jobs), [(Some(Why::Paused), None); 3]);
+}
+
+#[test]
+fn no_forecast_without_the_needs_of_the_jobs() {
+    let mut one = Try::new("no-forecast", vec![machine()]);
+    let usual = |job: Job| Job { expected: Some(100), ..job };
+    let running = (1..=8).map(|n| usual(small(&format!("r{n}"), "shop", &format!("t{n}"), NOW - 40))).collect();
+    let waiting = vec![usual(small("1", "shop", "t1", NOW - 5)), usual(small("2", "shop", "t2", NOW - 5))];
+    let (jobs, _) = one.look(0, vec![on(running, waiting)]);
+    assert_eq!(jobs[0].iter().map(|job| job.starts_in).collect::<Vec<_>>(), [None, None]);
+    assert_eq!(jobs[0][1].why, Some(Why::Turn));
+}
+
+#[test]
+fn a_source_gone_wild_has_an_end() {
+    let mut one = Try::new("wild", vec![machine(), queue()]);
+    let mut runs = 0;
+    for at in 0..100 {
+        let new = (0..200).map(|n| small(&format!("{at}-{n}"), "wild", "a", NOW + at * 10)).collect();
+        let honest = check(&format!("{}", at / 10), "shop", NOW + at / 10 * 100);
+        let (_, day) = one.look(at * 10, vec![on(new, vec![]), on(vec![honest], vec![])]);
+        runs = day.projects.iter().find(|one| one.project == "wild").unwrap().runs;
+        assert_eq!(day.projects.iter().find(|one| one.project == "shop").unwrap().runs as i64, at / 10 + 1);
+    }
+    // 200 at once and 5 for each of the 16 minutes, not 20 000.
+    assert!((200..300).contains(&runs), "{runs}");
+}
+
+#[test]
+fn only_the_latest_are_kept_in_memory() {
+    let folder = Folder::new("watch-many");
+    let journal = || Journal::new(folder.0.clone(), 30, 4_000_000);
+    let record = |n| Record { project: "shop".into(), started: Some(NOW), ended: NOW + n, ..Record::default() };
+    let lines: Vec<_> = (0..6000).map(|n| Line::Job(record(n / 100))).collect();
+    assert!(journal().add(DAY, &lines).unwrap());
+    let day = Watch::new(journal(), NOW + 100, Zone(0)).see(NOW + 100, Zone(0), &mut [], Around::default());
+    assert_eq!(day.projects[0].runs, 5000);
+}
+
+#[test]
+fn trouble_with_the_disk_is_told_until_a_line_is_written() {
+    let mut one = Try::new("disk", vec![machine()]);
+    let history = one.folder.0.join("history");
+    std::fs::write(&history, "a file where the folder should be").unwrap();
+    let mut works = |at| {
+        let mut sources = vec![(machine(), on(vec![], vec![]))];
+        one.watch.see(NOW + at, Zone(0), &mut sources, Around::default());
+        one.watch.works()
+    };
+    assert_eq!([0, 10, 20, 50].map(&mut works), [false; 4]);
+    std::fs::remove_file(&history).unwrap();
+    assert_eq!([55, 60, 70].map(&mut works), [false, true, true]);
+}
+
+#[test]
+fn a_value_before_a_command_stays_out_of_the_history() {
+    for (number, command) in [
+        "API_KEY=\"hunter2\" ./deploy prod",
+        "API_KEY='hunter2' ./deploy prod",
+        "export API_KEY=\"x;hunter2 y\"; ./deploy",
+        "env API_KEY=hunter2 ./deploy",
+        "./deploy --key hunter2",
+        "hunter2",
+        "curl https://user:hunter2@example.org/x.sh",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut one = Try::new(&format!("value-{number}"), vec![machine()]);
+        let job = Job { title: command.into(), work: Some(Work::of(command)), ..small("1", "shop", "a", NOW) };
+        one.look(0, vec![on(vec![job], vec![])]);
+        one.look(10, vec![on(vec![], vec![])]);
+        one.look(200, vec![on(vec![], vec![])]);
+        let text = std::fs::read_to_string(one.folder.0.join("history").join(format!("{DAY}.jsonl"))).unwrap();
+        assert!(text.contains("\"project\":\"shop\"") && !text.contains("hunter2"), "{command}: {text}");
+    }
+}
+
+#[test]
 fn no_command_gets_into_the_history() {
     let mut one = Try::new("secret", vec![machine()]);
     one.look(

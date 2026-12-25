@@ -1,11 +1,11 @@
 //! The pause file: while it is valid, nobody starts a test on this PC.
 //! `{"protocol":1,"since":"2026-01-31T10:00:00Z","until":"2026-01-31T11:00:00Z" or null,"stop":false}`
 
-use crate::{Seconds, utc};
+use crate::{Seconds, files, utc};
 use serde::Serialize;
 use serde_json::Value;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 const MAX_BYTES: u64 = 4096;
@@ -75,7 +75,8 @@ impl PauseStore {
 
     pub fn write(&mut self, pause: &Pause) -> io::Result<()> {
         match self {
-            Self::File(path) => write_file(path, pause),
+            // The folder is not created: without it nobody would read the file.
+            Self::File(path) => files::replace(path, &pause.to_text()?),
             Self::Memory(kept) => {
                 *kept = Some(pause.clone());
                 Ok(())
@@ -85,7 +86,7 @@ impl PauseStore {
 
     pub fn remove(&mut self) -> io::Result<()> {
         match self {
-            Self::File(path) => remove_file(path),
+            Self::File(path) => files::remove(path),
             Self::Memory(kept) => {
                 *kept = None;
                 Ok(())
@@ -102,47 +103,4 @@ fn read_file(path: &Path) -> Option<Pause> {
     let mut text = String::new();
     let size = File::open(path).ok()?.take(MAX_BYTES + 1).read_to_string(&mut text).ok()?;
     (size as u64 <= MAX_BYTES).then(|| Pause::parse(&text))?
-}
-
-/// Whole or not at all: written beside the place, brought to the disk, then moved over it.
-/// The folder is not created: without it nobody would read the file.
-fn write_file(path: &Path, pause: &Pause) -> io::Result<()> {
-    only_a_file(path)?;
-    let mut name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?.to_os_string();
-    name.push(format!(".{}.new", std::process::id()));
-    let beside = path.with_file_name(name);
-    let written = write_new(&beside, &pause.to_text()?).and_then(|()| fs::rename(&beside, path));
-    if written.is_err() {
-        let _ = fs::remove_file(&beside);
-    }
-    written
-}
-
-fn write_new(path: &Path, text: &str) -> io::Result<()> {
-    // Left over from a program with the same number that was killed in between.
-    if fs::symlink_metadata(path).is_ok() {
-        fs::remove_file(path)?;
-    }
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()
-}
-
-fn remove_file(path: &Path) -> io::Result<()> {
-    only_a_file(path)?;
-    match fs::remove_file(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        result => result,
-    }
-}
-
-/// A folder or a link in this place is somebody's mistake; it is left alone.
-fn only_a_file(path: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(found) if !found.is_file() => {
-            Err(io::Error::other("the place of the pause file is taken by something else"))
-        }
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
 }

@@ -159,7 +159,8 @@ pub struct Day {
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct ProjectDay {
     pub project: String,
-    /// Of the processors' time that all jobs used, in percent.
+    /// Of the processors' time that was reserved for all jobs, in percent. Nobody measures what they really use, and one whose
+    /// number is not known counts as one processor.
     pub percent: u32,
     pub runs: usize,
     /// The wait in the middle of all, and the longest one, in seconds.

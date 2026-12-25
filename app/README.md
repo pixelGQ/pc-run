@@ -15,7 +15,7 @@ every look; [settings.example.json](settings.example.json) shows all of it.
 
 | Key | Meaning |
 | --- | --- |
-| `language` | `auto` (that of Windows), `en` or `ru` |
+| `language` | `auto` (that of Windows), `en` or `ru`; the settings view changes this one value and leaves the rest of the file as it is |
 | `sources` | where the jobs come from, up to 12: `kind`, `name` and what the kind needs |
 | `projects` | `key` as in the jobs, `name`, `color` (`#rrggbb` or `ink`) and a `mark` made of shapes |
 | `pause_file` | the file that the button writes; its folder must be there |
@@ -31,7 +31,8 @@ Two more keys of a `greeting`: `memory_mb`, what the machine takes while it is o
 (leave it out when the machine also has a place in a `queue`, or it counts twice), and `owners`, such as
 `{ "blog-": "blog" }`: jobs whose owner's name begins so belong to that project instead of `project`.
 
-A wrong value is left out and named in the settings view; the rest stays in use.
+A wrong value is left out and named in the settings view; the rest stays in use. While the file is missing or cannot be read at
+all, a language chosen in the settings view stands in `language.json` beside it; as soon as the settings file can be read, it counts.
 
 ## The pause file
 
@@ -53,7 +54,7 @@ Silently: `"Test Queue_0.3.1_x64-setup.exe" /S`. To remove everything, the setti
 "%LOCALAPPDATA%\Test Queue\uninstall.exe" /S /DELETEAPPDATA
 ```
 
-Without `/DELETEAPPDATA`, or without the tick in the window, the settings stay for the next installation.
+Without `/DELETEAPPDATA`, or without the tick in the window, the settings and the history stay for the next installation.
 Removing the program also ends a pause it could have written.
 
 ## Look at it without tests
@@ -84,7 +85,7 @@ status files, `build/check-installer.ps1` installs and removes the program on a 
 - `engine/`: who is next and why, as pure functions with a [table of cases](engine/cases/queue-cases.json), and the history.
   No window, no system and no network; so far its answers are only noted beside what really happens.
 - `core/`: sources, the watcher that asks the engine, the merged picture, pause file, settings. No window; its tests run on any system.
-- `src-tauri/`: icon, flyout, autostart, installer. The page may call seven commands and nothing of Tauri.
+- `src-tauri/`: icon, flyout, autostart, installer. The page may call eight commands and nothing of Tauri.
 - `ui/`: one page, one stylesheet, one file with all words, no framework. The web view exists only while the flyout is open.
 
 Texts from outside are data: cut, freed of control characters and only ever set as text. The program starts no other

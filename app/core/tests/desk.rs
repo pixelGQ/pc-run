@@ -1,5 +1,7 @@
 use queue_core::board::Icon;
 use queue_core::desk::{Desk, Watcher, clean_up, set_up};
+use queue_core::language::LanguageStore;
+use queue_core::settings::{Language, Settings};
 use queue_core::source::Answer;
 use queue_core::source::made_up::Scene;
 use serde_json::json;
@@ -30,7 +32,8 @@ fn the_first_start_leads_to_a_folder_that_works() {
     assert!(look.picture.sources.is_empty() && look.settings.problems.is_empty() && !look.picture.can_pause);
     assert!(look.picture.memory.is_some());
 
-    set_up(&file).unwrap();
+    set_up(&file, Language::Russian).unwrap();
+    assert_eq!(watcher.look(NOW).settings.language, Language::Russian);
     let now = queue_core::now();
     fs::write(file.with_file_name("status").join("a.json"), job()).unwrap();
     let picture = watcher.look(now).picture; // the same watcher: no new start needed
@@ -39,7 +42,7 @@ fn the_first_start_leads_to_a_folder_that_works() {
 
     // A second time changes nothing.
     fs::write(&file, "{}").unwrap();
-    assert!(set_up(&file).is_err());
+    assert!(set_up(&file, Language::Auto).is_err());
     assert_eq!(fs::read_to_string(&file).unwrap(), "{}");
 }
 
@@ -51,7 +54,7 @@ fn the_switch() {
         fs::write(&file, json!({"pause_file": pause, "pause_readers_installed": readers}).to_string()).unwrap()
     };
     let mut watcher = watcher(&file);
-    let mut desk = Desk::new();
+    let mut desk = Desk::new(LanguageStore::beside(file.clone()));
 
     write(false);
     desk.take(watcher.look(NOW), NOW);
@@ -86,6 +89,76 @@ fn the_switch() {
 }
 
 #[test]
+fn the_language_is_changed_in_the_settings_and_nothing_else() {
+    let folder = Folder::new("desk-language");
+    let file = folder.0.join("settings.json");
+    let text = |language: &str| format!("{{\r\n\t\"mine\" :  [1.0, \"язык\"],\r\n\"language\":\"{language}\" }}\r\n");
+    fs::write(&file, text("auto")).unwrap();
+    let mut watcher = watcher(&file);
+    let mut desk = Desk::new(LanguageStore::beside(file.clone()));
+    // A look that began before the choice does not bring the old one back.
+    let late = watcher.look(NOW);
+    desk.choose(Language::Russian).unwrap();
+    assert_eq!(desk.settings.language, Language::Russian);
+    desk.take(late, NOW);
+    assert_eq!(desk.settings.language, Language::Russian);
+    assert_eq!(fs::read_to_string(&file).unwrap(), text("ru"));
+    assert!(!folder.names().iter().any(|name| name != "settings.json" && name != "history"), "{:?}", folder.names());
+    // After a new start, and when the owner changes the file by hand.
+    let mut desk = Desk::new(LanguageStore::beside(file.clone()));
+    assert_eq!(desk.settings.language, Language::Russian);
+    fs::write(&file, text("en")).unwrap();
+    desk.take(watcher.look(NOW), NOW);
+    assert_eq!(desk.settings.language, Language::English);
+}
+
+#[test]
+fn without_a_readable_settings_file_the_language_stands_beside_it() {
+    let broken: [Option<&[u8]>; 4] =
+        [None, Some(b"{\"language\":\"auto\","), Some(b"{ // mine\n\"language\":\"auto\"}"), Some(b"{\"a\":\"\xff\"}")];
+    for (number, before) in broken.into_iter().enumerate() {
+        let folder = Folder::new(&format!("desk-language-{number}"));
+        let file = folder.0.join("own").join("settings.json");
+        if let Some(before) = before {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, before).unwrap();
+        }
+        let mut desk = Desk::new(LanguageStore::beside(file.clone()));
+        for language in [Language::English, Language::Russian] {
+            desk.choose(language).unwrap();
+            assert_eq!(desk.settings.language, language);
+        }
+        assert_eq!(fs::read(&file).ok().as_deref(), before);
+        let mut desk = Desk::new(LanguageStore::beside(file.clone()));
+        assert_eq!(desk.settings.language, Language::Russian);
+        // The file is there and right again: it counts, and the other one goes with the next choice.
+        fs::write(&file, r#"{"language":"en"}"#).unwrap();
+        assert_eq!(LanguageStore::beside(file.clone()).read(), Language::English);
+        desk.choose(Language::Auto).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), r#"{"language":"auto"}"#);
+        assert!(!file.with_file_name("language.json").exists());
+        assert!(Settings::load(&file).problems.is_empty());
+    }
+}
+
+#[test]
+fn a_settings_file_that_is_no_file_is_left_alone() {
+    let folder = Folder::new("desk-language-link");
+    let (file, real) = (folder.0.join("settings.json"), folder.0.join("real.json"));
+    fs::write(&real, r#"{"language":"ru"}"#).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real, &file).unwrap();
+    #[cfg(unix)]
+    {
+        let mut desk = Desk::new(LanguageStore::beside(file.clone()));
+        assert!(desk.choose(Language::English).is_err());
+        assert_eq!(desk.settings.language, Language::Russian);
+        assert!(fs::symlink_metadata(&file).unwrap().is_symlink());
+    }
+    assert_eq!(fs::read_to_string(&real).unwrap(), r#"{"language":"ru"}"#);
+}
+
+#[test]
 fn clean_up_leaves_a_foreign_pause() {
     let folder = Folder::new("desk-foreign");
     let (file, pause) = (folder.0.join("settings.json"), folder.0.join("pause.json"));
@@ -112,14 +185,14 @@ fn slow_sources_are_asked_side_by_side() {
 #[test]
 fn every_scene_of_the_demo() {
     for (scene, name) in Scene::ALL {
-        let mut desk = Desk::demo(scene, NOW);
+        let mut desk = Desk::demo(scene, NOW, Language::English);
         desk.take(Watcher::demo(scene, NOW).look(NOW), NOW);
         let expected = match scene {
             Scene::Paused | Scene::Finishing => Icon::Paused,
             Scene::Running | Scene::Crowded => Icon::Running,
             _ => Icon::Idle,
         };
-        assert_eq!(desk.picture.icon, expected, "{name}");
+        assert_eq!((desk.picture.icon, desk.settings.language), (expected, Language::English), "{name}");
         assert_eq!(Scene::named(name), Some(scene));
         if desk.picture.can_pause {
             desk.pause(720, NOW).unwrap();

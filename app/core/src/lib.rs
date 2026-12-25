@@ -5,6 +5,8 @@ pub mod board;
 pub mod clock;
 pub mod demo;
 pub mod desk;
+pub mod files;
+pub mod language;
 pub mod pause;
 pub mod place;
 pub mod settings;
@@ -12,6 +14,7 @@ pub mod source;
 pub mod text;
 pub mod utc;
 pub mod watch;
+pub mod words;
 
 /// Seconds since 1970, UTC. All times in this crate are of this kind.
 pub type Seconds = i64;

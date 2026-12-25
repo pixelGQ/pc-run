@@ -26,8 +26,9 @@ A machine that also sends these is read by them, and the lines are left aside:
 
 - `boot`: a word that is another one after each start of the machine.
 - `jobs`: `[{"n":7,"owner":"shop-cart","title":"npm test","state":"running","age_s":12,"waited_s":40,"pause_s":0,"usual_s":70,"mb":800,"processors":1.4,"way":"","reason":""}]`.
-  `n` is the number of the job since the start of the machine, `state` is `running` or `waiting`, `age_s` the time in that state, `usual_s` what the same command took last time or null.
+  `n` is the number of the job since the start of the machine, `state` is `running` or `waiting`, `age_s` the time in that state and `waited_s` the one before the start, both without `pause_s`, the wait in a pause, `usual_s` what the same command took last time or null.
 - `ended`: the last ones, `[{"n":6,"owner":"shop-cart","title":"npm test","waited_s":30,"ran_s":100,"ago_s":5,"end":"none","why":"memory"}]`.
   `end` is `passed`, `failed`, `stopped` or `none`; `why` is for `none`: `memory`, `disk`, `time`, `client`, `packages` or `taken-back`.
 
-Unknown keys are ignored, and an entry that is not of this form is passed over. Commands are shown shortened and never written to disk.
+Unknown keys are ignored, and an entry that is not of this form is passed over. A command can hold a password, so it is neither shown nor written:
+the window says the kind of work, such as "Tests", and the name of a script or program where that is surely no value.

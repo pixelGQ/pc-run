@@ -47,6 +47,7 @@ fn main() -> ExitCode {
             commands::pause,
             commands::resume,
             commands::autostart,
+            commands::language,
             commands::set_up,
         ])
         .setup(move |app| {

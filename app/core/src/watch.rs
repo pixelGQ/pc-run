@@ -6,6 +6,7 @@
 
 use crate::clock::Zone;
 use crate::settings::{Connector, Kind as SourceKind};
+use crate::source::work::Kind as Work;
 use crate::source::{Answer, Ended, Facts, Job, Memory, Outcome, Room};
 use crate::{Seconds, text};
 use queue_engine::history::{Day, End, Judged, Line, Lost, Moment, Record, day};
@@ -27,6 +28,12 @@ const EARLIER: Seconds = 15;
 const USUAL_OF: usize = 9;
 /// Reading back the history at the start.
 const DAYS_BACK: Seconds = 2;
+/// The latest ones are enough, and whatever a source says, the memory has an end.
+const RECORDS: usize = 5000;
+/// New jobs of one source: so many at once, then so many a minute, several times what a busy day brings. More are shown but not
+/// followed, so that a source gone wild fills neither the memory nor the day's file.
+const NEW_AT_ONCE: f64 = 200.0;
+const NEW_A_MINUTE: f64 = 5.0;
 
 /// What is known about the PC at one look, besides the jobs.
 #[derive(Clone, Copy, Debug, Default)]
@@ -48,6 +55,8 @@ pub struct Watch {
     records: Vec<Record>,
     /// Ends that were told and are known already.
     told: BTreeSet<Key>,
+    /// So many new jobs each source may still bring.
+    room_for_new: BTreeMap<String, f64>,
     /// The latest end in the history when the program started: what was told before is in it.
     read_until: Seconds,
     /// The state of each line at the last look, to judge the starts since then.
@@ -146,9 +155,10 @@ impl Track {
     fn record(&self, now: Seconds) -> Record {
         let (job, over) = (&self.job, self.over);
         let work = job.work.as_ref().map(|work| {
-            // The kind as the page and the settings call it.
+            // The kind as the page calls it. Of a command nothing else: only a script's file is surely a name.
             let kind = serde_json::to_value(work.kind).ok().and_then(|kind| kind.as_str().map(String::from));
-            text::clean(&format!("{} {}", kind.unwrap_or_default(), work.name), 60)
+            let name = if work.kind == Work::Script { &*work.name } else { "" };
+            text::clean(&format!("{} {name}", kind.unwrap_or_default()), 60)
         });
         let early = |time: &Seconds| self.started.is_none_or(|started| started - time >= EARLIER);
         Record {
@@ -182,6 +192,7 @@ impl Watch {
             tracks: Vec::new(),
             records: Vec::new(),
             told: BTreeSet::new(),
+            room_for_new: BTreeMap::new(),
             read_until: 0,
             before: BTreeMap::new(),
             owes: BTreeMap::new(),
@@ -206,6 +217,7 @@ impl Watch {
                 }
             }
         }
+        watch.keep_the_latest();
         watch
     }
 
@@ -230,6 +242,8 @@ impl Watch {
         }
         for (connector, facts) in sources.iter().filter(|(_, facts)| facts.answer != Answer::Failed) {
             let place = connector.kind.place();
+            let room = self.room_for_new.entry(place.clone()).or_insert(NEW_AT_ONCE);
+            *room = (*room + step.clamp(0, 3600) as f64 * NEW_A_MINUTE / 60.0).min(NEW_AT_ONCE);
             let started = self.take_in(&place, facts, now, seen);
             let ruled = !matches!(connector.kind, SourceKind::Status { .. });
             self.tracks.iter_mut().filter(|track| track.key.0 == place).for_each(|track| track.ruled = ruled);
@@ -250,7 +264,10 @@ impl Watch {
             self.first_moment.get_or_insert(now);
             lines.push(Line::Pc(self.moment(now, around)));
         }
-        self.works = self.journal.add(&zone.date(now), &lines).unwrap_or(false);
+        // A look without a line says nothing about it.
+        if !lines.is_empty() {
+            self.works = self.journal.add(&zone.date(now), &lines).unwrap_or(false);
+        }
         self.day(now)
     }
 
@@ -259,7 +276,10 @@ impl Watch {
         for ended in &facts.ended {
             self.take_end(place, ended);
         }
-        self.told.retain(|(at, id)| at != place || facts.ended.iter().any(|ended| ended.id == *id));
+        // While the source is off it repeats nothing, and afterwards it tells the same ends again.
+        if facts.answer == Answer::On {
+            self.told.retain(|(at, id)| at != place || facts.ended.iter().any(|ended| ended.id == *id));
+        }
         let mut started = Vec::new();
         for (jobs, runs) in [(&facts.running, true), (&facts.waiting, false)] {
             for job in jobs {
@@ -267,7 +287,7 @@ impl Watch {
                 if self.told.contains(&key) {
                     continue;
                 }
-                let track = self.follow(key, job);
+                let Some(track) = self.follow(key, job) else { continue };
                 if runs && track.started.is_none() {
                     let start = job.since.unwrap_or(now);
                     // It was not in the line at the last look, so it came and started since then.
@@ -287,16 +307,25 @@ impl Watch {
         started
     }
 
-    fn follow(&mut self, key: Key, job: &Job) -> &mut Track {
-        let at = self.tracks.iter().position(|track| track.key == key).unwrap_or_else(|| {
+    /// None for a new one when its source has brought too many.
+    fn follow(&mut self, key: Key, job: &Job) -> Option<&mut Track> {
+        let known = self.tracks.iter().position(|track| track.key == key);
+        if known.is_none() {
+            self.take_room(&key.0)?;
             self.tracks.push(Track::new(key, job.clone()));
-            self.tracks.len() - 1
-        });
+        }
+        let at = known.unwrap_or(self.tracks.len() - 1);
         let track = &mut self.tracks[at];
         track.over = None; // it is back
         // Arrivals wander by a second from look to look; the first one stays, and so does the time it spent in a pause.
         track.job = Job { paused: job.paused.max(track.job.paused), ..job.clone() };
-        track
+        Some(track)
+    }
+
+    fn take_room(&mut self, place: &str) -> Option<()> {
+        let room = self.room_for_new.get_mut(place).filter(|room| **room >= 1.0)?;
+        *room -= 1.0;
+        Some(())
     }
 
     fn take_end(&mut self, place: &str, ended: &Ended) {
@@ -317,7 +346,7 @@ impl Watch {
             track.over = over;
             track.started = track.started.or(ended.started);
             track.came = track.came.or(ended.came);
-        } else if ended.at > self.read_until {
+        } else if ended.at > self.read_until && self.take_room(place).is_some() {
             let Ended { id, project, title, work, detail, .. } = ended.clone();
             let job = Job { id, project, title, work, detail, ..Job::default() };
             let track = Track { came: ended.came, started: ended.started, over, ..Track::new(key.clone(), job) };
@@ -338,9 +367,8 @@ impl Watch {
             let (end, lost) = if facts.stopped.contains(&track.key.1) {
                 (End::Stopped, None)
             } else if track.started.is_none() {
-                // The first in a line of small jobs may have started and ended between two looks.
-                let first = track.job.kind.is_small() && track.job.turn.is_some_and(|turn| turn <= 2);
-                let unsure = first || blind || facts.answer == Answer::Off;
+                // A small job from any place in the line may have started and ended between two looks.
+                let unsure = track.job.kind.is_small() || blind || facts.answer == Answer::Off;
                 if unsure { (End::Unknown, None) } else { (End::NoResult, Some(Lost::Left)) }
             } else if track.job.dead {
                 (End::NoResult, Some(Lost::Died))
@@ -426,10 +454,16 @@ impl Watch {
         let from = self.zone.midnight(now) - DAYS_BACK * 24 * 3600;
         self.records.retain(|record| record.ended >= from);
         self.records.extend(over.iter().cloned());
+        self.keep_the_latest();
         over.into_iter().map(Line::Job).collect()
     }
 
-    /// Asks the rules about the line of one source and writes the reasons to its jobs.
+    fn keep_the_latest(&mut self) {
+        self.records.drain(..self.records.len().saturating_sub(RECORDS));
+    }
+
+    /// Asks the rules about the line of one source, and writes to its jobs why they wait as far as that is known. The shared queue
+    /// has rules of its own: what ours say about its jobs goes only into the history.
     fn explain(&mut self, connector: &Connector, facts: &mut Facts, now: Seconds, step: Seconds, around: Around) {
         let place = connector.kind.place();
         if matches!(connector.kind, SourceKind::Status { .. }) {
@@ -441,8 +475,13 @@ impl Watch {
         let decision = decide(&state);
         let sure = !small
             || room.processors.is_some() && facts.running.iter().chain(&facts.waiting).all(|job| job.mb.is_some());
-        let ask = sure && !facts.waiting.is_empty();
-        let starts = if ask { rules::forecast(&state) } else { BTreeMap::new() };
+        // From what the machine itself says about its jobs. When a waiting check gets its turn, nobody knows.
+        let starts = if small && sure && !facts.waiting.is_empty() {
+            let waiting = state.waiting.iter().filter(|job| job.kind.is_small()).cloned().collect();
+            rules::forecast(&State { waiting, ..state.clone() })
+        } else {
+            BTreeMap::new()
+        };
         self.note_starts(&place, small, sure, &state, now);
         if small {
             let is_small = |id: &&String| state.waiting.iter().any(|job| job.id == **id && job.kind.is_small());
@@ -452,26 +491,29 @@ impl Watch {
             }
         }
         let short = around.memory.map(|memory| self.limits.without_owner(memory.free_mb));
+        let runs = |kind| facts.running.iter().any(|job| job.kind == kind);
+        let taken = [(Kind::Booking, Why::Booking), (Kind::Build, Why::Check), (Kind::Check, Why::Check)];
+        let taken = taken.into_iter().find(|(kind, _)| runs(*kind)).map(|(_, why)| why);
         for (number, job) in facts.waiting.iter_mut().enumerate() {
             let by_rules = decision.why.get(&job.id).copied();
             let head = if small {
                 // The rules guess where the machine knows.
                 room.why.or(by_rules.filter(|why| sure || *why == Why::Booking))
             } else {
-                // They would start it, so it is something that they do not see.
-                by_rules.or(short.zip(job.mb).filter(|(free, mb)| mb > free).map(|_| Why::Memory))
+                taken.or(short.zip(job.mb).filter(|(free, mb)| mb > free).map(|_| Why::Memory))
             };
             job.why = match number {
                 _ if around.paused => Some(Why::Paused),
                 0 => head,
-                _ => by_rules.or(Some(Why::Turn)),
+                _ => by_rules.filter(|_| small && sure).or(Some(Why::Turn)),
             };
             job.starts_in = starts.get(&job.id).copied().filter(|later| *later > 0);
             let waits = state.waiting.iter().find(|ticket| ticket.id == job.id).cloned();
             if let Some(track) = self.tracks.iter_mut().find(|track| track.key.0 == place && track.key.1 == job.id) {
-                track.job.turn = Some(number as u32 + 1);
                 let waited = step.min(now - track.came.unwrap_or(now)).max(0);
-                *track.waited_for.entry(job.why.unwrap_or(Why::Turn)).or_default() += waited;
+                if let Some(why) = job.why {
+                    *track.waited_for.entry(why).or_default() += waited;
+                }
                 // For people: the owner's own pause is nobody's long wait, whatever the rules make of it.
                 let pause_s = job.paused.max(track.waited_for.get(&Why::Paused).copied().unwrap_or(0));
                 job.late = waits.is_some_and(|ticket| self.limits.has_waited_long(&Ticket { pause_s, ..ticket }));

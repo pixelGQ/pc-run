@@ -133,8 +133,8 @@ function row(job, when, start, third) {
   const line = make("li");
   const what = make("div", "what");
   const [first, second] = named(job, start);
-  // Nothing is lost by the short words: the pointer brings up all of it.
-  const whole = job.work && [job.reason, job.detail, job.title].filter(Boolean).join("\n");
+  // The pointer brings up the whole folder. A raw command is not here at all: it can hold a password.
+  const whole = job.work && [job.reason, job.detail].filter(Boolean).join("\n");
   for (const [tag, text] of [["b", first], ["span", second], ["span", third]]) {
     if (!text) continue;
     const element = make(tag, text === third ? "why" : "", text);
@@ -304,9 +304,10 @@ function showToday() {
   const list = today.lost.map(([cause, count]) => `${t.cause[cause]}: ${count}`).join(", ");
   const causes = list.charAt(0).toUpperCase() + list.slice(1);
   const notes = [];
+  if (parts.length) notes.push(t.reserved);
   if (count) notes.push(t.noResult(count, causes));
   if (today.unknown) notes.push(t.noWord(today.unknown));
-  put("#today .note", notes.join(" "));
+  put("#today .note", notes.join("\n"));
 }
 
 function showFree() {
@@ -322,6 +323,7 @@ function showFree() {
 function showSettings() {
   const { sources } = view.picture;
   $("#autostart").checked = view.autostart;
+  $(`[name=language][value=${view.language_choice}]`).checked = true;
   const lines = sources.map(one => {
     const line = make("div");
     const answer = one.unread ? `${t.answer[one.answer]}, ${t.unread(one.unread)}` : t.answer[one.answer];
@@ -363,6 +365,8 @@ function showWords() {
   for (const input of $$("[name=minutes]")) input.nextElementSibling.textContent = t.times[input.value];
   put("#settings-title", t.settings);
   put("#autostart-text", t.autostart);
+  put("#language-title", t.language);
+  put("#language-auto", t.sameAsWindows);
   put("#sources-title", t.sources);
   put("#file-title", t.file);
 }
@@ -456,6 +460,12 @@ $("#autostart").addEventListener("change", async event => {
   await ask(input, "autostart", { on: input.checked }, () => t.autostartFailed);
   input.checked = view.autostart;
   input.focus();
+});
+$("#languages").addEventListener("change", async event => {
+  await ask(event.currentTarget, "language", { name: chosen("language") }, () => t.languageFailed);
+  const now = $(`[name=language][value=${view.language_choice}]`);
+  now.checked = true;
+  now.focus();
 });
 document.addEventListener("keydown", event => {
   if (event.key === "Escape") invoke("close");

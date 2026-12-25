@@ -5,8 +5,9 @@ use crate::Seconds;
 use crate::board::{Board, Kept, Picture, Reading};
 use crate::clock::Zone;
 use crate::demo;
+use crate::language::LanguageStore;
 use crate::pause::{Pause, PauseStore};
-use crate::settings::Settings;
+use crate::settings::{Language, Settings};
 use crate::source::made_up::Scene;
 use crate::source::memory::SystemMemory;
 use crate::source::processors::Processors;
@@ -107,23 +108,28 @@ pub struct Desk {
     pub settings: Settings,
     pub picture: Picture,
     pause: PauseStore,
+    language: LanguageStore,
 }
 
 impl Desk {
-    pub fn new() -> Self {
-        Self { settings: Settings::default(), picture: Picture::default(), pause: PauseStore::Memory(None) }
+    /// The language is known from the first moment on, before anybody has looked.
+    pub fn new(language: LanguageStore) -> Self {
+        let settings = Settings { language: language.read(), ..Settings::default() };
+        Self { settings, picture: Picture::default(), pause: PauseStore::Memory(None), language }
     }
 
-    pub fn demo(scene: Scene, now: Seconds) -> Self {
-        Self { settings: demo::settings(scene), pause: demo::pause(scene, now), ..Self::new() }
+    pub fn demo(scene: Scene, now: Seconds, language: Language) -> Self {
+        let settings = Settings { language, ..demo::settings(scene) };
+        Self { settings, pause: demo::pause(scene, now), ..Self::new(LanguageStore::Memory(language)) }
     }
 
-    /// The pause is read here, at the last moment, so that a slow look cannot bring back one that was just removed.
+    /// The pause and the language are read here, at the last moment, so that a slow look cannot bring back one that was just
+    /// changed.
     pub fn take(&mut self, look: Look, now: Seconds) {
         if look.settings.pause_file != self.settings.pause_file {
             self.pause = look.settings.pause_file.clone().map_or(PauseStore::Memory(None), PauseStore::File);
         }
-        self.settings = look.settings;
+        self.settings = Settings { language: self.language.read(), ..look.settings };
         self.picture = look.picture;
         self.picture.set_pause(self.pause.read(now));
     }
@@ -145,20 +151,20 @@ impl Desk {
         self.picture.set_pause(self.pause.read(now));
         Ok(())
     }
-}
 
-impl Default for Desk {
-    fn default() -> Self {
-        Self::new()
+    pub fn choose(&mut self, language: Language) -> io::Result<()> {
+        self.language.write(language)?;
+        self.settings.language = self.language.read();
+        Ok(())
     }
 }
 
 /// The first start: a settings file with one status folder beside it. A file that is there stays as it is.
-pub fn set_up(settings_file: &Path) -> io::Result<()> {
+pub fn set_up(settings_file: &Path, language: Language) -> io::Result<()> {
     let folder = settings_file.with_file_name("status");
     fs::create_dir_all(&folder)?;
     let mut file = OpenOptions::new().write(true).create_new(true).open(settings_file)?;
-    file.write_all(Settings::starter(&folder).as_bytes())
+    file.write_all(Settings::starter(&folder, language).as_bytes())
 }
 
 /// Before the program is removed: without it nobody could end a pause any more.

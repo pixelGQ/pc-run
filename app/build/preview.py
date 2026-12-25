@@ -30,7 +30,9 @@ STATES = {
     "today-crowded": ("crowded", ["^#today"], {}),
     "welcome": ("welcome", [], {"settings_exist": False, "demo": False}),
     "welcome-broken": ("welcome", [], {"settings_exist": True, "demo": False, "problems": ["settings.json"]}),
-    "settings": ("crowded", ["#open-settings"], {"problems": ["sources[2].folder", "projects[1].color"], "picture": {"history": {
+    "settings": ("running", ["#open-settings"], {"picture": {"history": {
+        "folder": "C:\\Users\\me\\AppData\\Local\\local.test-queue.tray\\history", "works": True}}}),
+    "settings-trouble": ("crowded", ["#open-settings"], {"problems": ["sources[2].folder", "projects[1].color"], "picture": {"history": {
         "folder": "C:\\Users\\me\\AppData\\Local\\local.test-queue.tray\\history", "works": False}}}),
 }
 
@@ -48,6 +50,7 @@ PROGRAM = """{
 const view = %s, clicks = %s;
 window.__TAURI__ = { core: { async invoke(command, input) {
   if (command === "view") return view;
+  if (command === "language") return Object.assign(view, { language: input.name === "auto" ? "ru" : input.name, language_choice: input.name });
   if (command === "fit") return parent.postMessage({ name: %s, height: input.height }, "*");
   throw new Error(command);
 } } };
@@ -87,7 +90,7 @@ for language in ("ru", "en"):
     for theme in ("light", "dark"):
         figures = ""
         for name, (scene, clicks, changes) in STATES.items():
-            view = merged({"picture": scenes[scene], "language": language, "version": VERSION, "demo": True, "autostart": True,
+            view = merged({"picture": scenes[scene], "language": language, "language_choice": "auto" if language == "ru" else language, "version": VERSION, "demo": True, "autostart": True,
                            "settings_file": "C:\\Users\\me\\AppData\\Roaming\\local.test-queue.tray\\settings.json",
                            "settings_exist": True, "problems": []}, changes)
             data = [json.dumps(item).replace("<", "\\u003c") for item in (view, clicks, name)]

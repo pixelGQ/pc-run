@@ -102,12 +102,8 @@ impl MadeUp {
                     self.job("blog", "Backend tests", "comments", 48, 2),
                 ];
                 facts.waiting = vec![
-                    self.job("blog", "All tests", "PR 683", 960, 6).waits_for(Why::Check, Some(110), true),
-                    self.job("notes", "Windows installer", "version 0.1.1", 60, 9).waits_for(
-                        Why::Turn,
-                        Some(470),
-                        false,
-                    ),
+                    self.job("blog", "All tests", "PR 683", 960, 6).waits_for(Why::Check, None, true),
+                    self.job("notes", "Windows installer", "version 0.1.1", 60, 9).waits_for(Why::Turn, None, false),
                     self.job("shop", "Type check", "left column", 100, 1).waits_for(Why::Processors, Some(15), false),
                     self.job("maps", "Site build", "front page", 45, 1).waits_for(Why::Turn, None, false),
                     self.job("blog", "Backend tests", "search", 30, 2).waits_for(Why::Tree, None, false),
