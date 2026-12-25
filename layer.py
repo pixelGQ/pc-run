@@ -27,6 +27,7 @@ BUILD_DISK = 16 * 1024**3  # what it may write here
 BUILD_LOG = 16 * 1024**2  # what is kept of its output
 PACK_SECONDS = 1800  # of one step of packing
 LOOK_SECONDS = 10
+COUNT_SECONDS = 2  # until Docker is asked again how much a build wrote
 
 
 class Failed(Exception):
@@ -83,6 +84,18 @@ def end_of(path, most=1500):
         return log.read().decode("utf8", "replace")
 
 
+def written(container, tries=5):
+    """The bytes that the container wrote. Docker gives up counting when a file goes in the middle of it, so it is asked more than once; when
+    it never answers the build ends, as nothing else keeps it from filling the disk."""
+    for left in reversed(range(tries)):
+        try:
+            return int(docker("inspect", "--size", "-f", "{{.SizeRw}}", container))
+        except Failed:
+            if not left:
+                raise
+            time.sleep(COUNT_SECONDS)
+
+
 def watched(container, log):
     """Runs the container to its end, or stops it when it takes too long or writes too much. Returns its exit code."""
     child, clock = subprocess.Popen(["docker", "start", "-a", container], stdout=subprocess.PIPE, stderr=subprocess.STDOUT), time.monotonic()
@@ -98,7 +111,7 @@ def watched(container, log):
             # The recipe's own clock, the first process of the container, may have been faster, and it runs also when nobody watches.
             if time.monotonic() - clock > BUILD_SECONDS and code in (None, 124, 137):
                 raise Failed("the recipe was stopped after %d min" % (BUILD_SECONDS // 60))
-            if int(docker("inspect", "--size", "-f", "{{.SizeRw}}", container)) > BUILD_DISK:  # also after its end: it is packed next
+            if written(container) > BUILD_DISK:  # also after its end: it is packed next
                 raise Failed("the recipe was stopped: it wrote more than %d GB" % (BUILD_DISK // 1024**3))
         return code
     finally:
@@ -139,8 +152,9 @@ def drop(container):
         subprocess.run(["docker", *command, container], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def write_inputs(target, recipe, files):
-    """/in of the container: the recipe, and the project's files the layer is made from. files: (path, mode, bytes)."""
+def write_inputs(target, recipe, files, named=()):
+    """/in of the container: the recipe, and the project's files the layer is made from. files: (path, mode, bytes). named: those of
+    them that the entry names one by one, and not only by their folder."""
     with tarfile.open(target, "w") as tar:
         def add(name, data, mode):
             entry = tarfile.TarInfo(name)
@@ -150,6 +164,7 @@ def write_inputs(target, recipe, files):
             add("recipe/" + path.name, path.read_bytes(), 0o644)
         for name, mode, data in files:
             add("project/" + name, data, 0o755 if mode == "100755" else 0o644)
+        add("named", b"".join(name.encode("utf8", "surrogateescape") + b"\0" for name in named), 0o644)
 
 
 def squash(container, own, target):
@@ -223,13 +238,13 @@ def fingerprint(recipe, inputs):
     return digest.hexdigest()[:16]
 
 
-def build(environment, recipe, work, tree, commit, pack, inputs, files, home):
+def build(environment, recipe, work, tree, commit, pack, inputs, files, home, named=()):
     """Returns the finished image and what is known of it. pack: the clean tree of the project's main."""
     work.mkdir(parents=True, exist_ok=True)
     work.chmod(0o700)  # main lies here while it is packed, and the finished image stays
     target = work / (environment + ".vhd")
     target.unlink(missing_ok=True)
-    write_inputs(work / "inputs.tar", recipe, files)
+    write_inputs(work / "inputs.tar", recipe, files, named)
     container = packages(environment, recipe, work / "inputs.tar", work / "build.log", home)
     own = work / "own"
     try:

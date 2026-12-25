@@ -2,7 +2,7 @@
 
 [Русский](ru/troubleshooting.md)
 
-**First: `pc-run --check`.** It goes through the installation and names the first thing that is missing, with the command that mends it. It changes nothing.
+**First: `pc-run --check`.** It goes through the installation and names the first thing that is missing, with the command that mends it. It only looks: all that it brings to the PC is its own script.
 
 **Then read the line that begins with `pc-run:`.** It gives the reason, and mostly the way out.
 
@@ -30,6 +30,10 @@
 | Message | What to do |
 | --- | --- |
 | `the PC is off, asleep or not reachable` | Wake it. `ssh -o BatchMode=yes my-pc exit`, with your name for the PC, has to work without a question |
+| `the PC began no script, over two connections` | ssh got through, but PowerShell did not start within 15 and then 45 seconds: the PC is very busy, or a profile of that account asks something. Log in once with `ssh my-pc` and look |
+| `PowerShell began on the PC, but the script … did not arrive` | `scp` put the file somewhere else than into `.pc-run` of your account. The likely case is an OpenSSH before 9.0 on Linux together with a PowerShell profile on the PC that changes the folder: update OpenSSH, or take the `cd` out of the profile |
+| `the PC did not answer in 90 s (setup); it goes on there by itself` | Wait a minute, then the same command again |
+| `another command has been starting or changing the virtual machine on the PC for over 40 s` | Wait: the command itself tries again for 10 minutes. A step that hangs on the PC is ended by the next command once it is 15 minutes old |
 | `the PC is full: … GB of memory free, the guest needs 9` | Close something on the PC, or wait: `pc-run --wait 30 -- …` |
 | `no free slot, place 3 of 5` | Others are first; it goes on by itself. `pc-run --status` shows who |
 | `the guest is not set up on the PC (pc-run --setup)` | `pc-run --setup` |

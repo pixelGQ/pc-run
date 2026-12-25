@@ -172,8 +172,8 @@ The layer brings pnpm 10 itself, in `/opt/env`:
 | If your project | then |
 | --- | --- |
 | has workspaces | name the `package.json` of each one in `reads` |
-| has a folder `patches` | name it in `inputs` |
-| has a `.pnpmfile.cjs` | name it in `inputs`. It is code of the project and runs in the container. Without it pnpm stops with `ERR_PNPM_LOCKFILE_CONFIG_MISMATCH` when the lock file was made with one |
+| has a folder `patches` | name it in `inputs`; its `.patch` and `.diff` files count, nothing else in it |
+| has a `.pnpmfile.cjs` | name it in `inputs`. It is code of the project and runs in the container, and so do those that `pnpm-workspace.yaml` names. Without it pnpm stops with `ERR_PNPM_LOCKFILE_CONFIG_MISMATCH` when the lock file was made with one |
 | has `managePackageManagerVersions: true` in `pnpm-workspace.yaml` | take the line out. It counts more than the variable in the entry that turns this off, and offline pnpm cannot download another version of itself |
 | has a lock file that is not of version 9.0 (pnpm 9 to 11) | [a recipe of your own](#a-recipe-of-your-own), made from `pnpm.sh` |
 
@@ -227,7 +227,7 @@ cp ~/.local/libexec/pc-run/layers/npm.sh ~/.config/pc-run/layers/shop.sh   # nam
 
 Take `"recipe"` out of the entry; then the file with the name of the environment counts.
 
-- `$given` has the files that `inputs` and `reads` name, and nothing else of your project.
+- `$given` has the files that `inputs` and `reads` name, and nothing else of your project. Of a folder it has everything, and a branch can put a program there: `named` gives only the files that the entry names one by one.
 - What the script leaves in `$HOME` and in the folders of `"mounts"` (below `/opt` or `/usr`) is the layer. `hand_over /opt/env` at the end hands them over.
 - `layers/common.sh` has functions for the rest: `get` and `fetch_node` download with a checksum, `wheels` installs Python packages with checksums, `carry` takes along a program of Ubuntu. `layers/example.sh` shows them.
 

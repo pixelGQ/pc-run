@@ -15,7 +15,7 @@ Output streams, the exit code is the command's own; bash runs it with pipefail, 
   --pictures DIR   save screenshots and other files the command wrote to $PC_RUN_RESULTS, in an empty folder
   --get PATH       bring a file or folder back to the same place (repeat it for more); all of it arrives or nothing
   --env NAME=TEXT, --minutes N   set a variable for the command; stop it after N minutes (15; at most 60)
-  --wait N         when the PC is off or full, try again for N minutes (off: 0, full: 10)
+  --wait N         when the PC is off or full, try again for N minutes (off: 0, full: 10, once in the queue: 20)
   --urgent WHY     the next to start; only to repair a fault that people have right now, one per clone; all who
                    wait read WHY (80 characters): pc-run --urgent "nobody can log in" -- <command>
   --here           run on this machine: small commands only, no pictures
@@ -79,13 +79,35 @@ MAX_UNTRACKED = 20 * 1024**2
 MAX_FILE = 100 * 1024**2  # of any one file: each is read whole, for keys and tokens
 MAX_LINKED = 5000  # files behind one link whose copies are looked for
 MAX_FRAME = 1024 * 1024
-# How PowerShell, the login shell there, starts a script: findstr reads it. PowerShell's own reading of its input waits for
-# ever now and then, with the script unread.
-START = ("$text = @(findstr.exe '^'); "
-         "if ($text[-1] -ceq '#END') { & ([scriptblock]::Create($text -join [char]10)) }")
-LONGEST_LINE = 8000  # findstr cuts lines over 8191
+# How a script runs on the PC. Nothing comes through ssh's input: Windows' ssh now and then never passes its end on, and whoever
+# reads it hangs for ever, findstr as well as PowerShell itself. The script lies there as a file in the profile of the account, and what
+# runs is the bytes that were read, once their hash is the one in this command. No " in it, sshd changes those. @NAME@ stands in the
+# command line of the process, so that it can be found and ended.
+START = ("[Console]::Out.WriteLine('PC-RUN-BEGIN'); $n = '@NAME@'; $w = '@HASH@'; $t = $null; "
+         "$d = [IO.Path]::Combine([Environment]::GetFolderPath('UserProfile'), '.pc-run'); $null = [IO.Directory]::CreateDirectory($d); "
+         "foreach ($f in ($d + '\\host-' + $w + '.ps1'), ($d + '\\upload-' + $n + '.ps1')) { if ($null -eq $t -and [IO.File]::Exists($f)) { "
+         "$b = [IO.File]::ReadAllBytes($f); "
+         "$h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($b)).Replace('-', ''); "
+         "if ($h -ieq $w) { $t = [Text.Encoding]::ASCII.GetString($b); "
+         "if ($f -like '*\\upload-*') { try { Move-Item -Force -LiteralPath $f -Destination ($d + '\\host-' + $w + '.ps1') } catch {} } } } }; "
+         "try { [IO.File]::Delete($d + '\\upload-' + $n + '.ps1') } catch {}; "  # another command brought the same at the same time
+         "if ($null -eq $t) { 'PC-RUN-FILE ' + $d } else { $k = '@KEEP@' -eq '1'; if ($k) { [IO.File]::WriteAllText($d + '\\busy-' + $n, '') }; "
+         "try { & ([scriptblock]::Create($t@VALUES@)) } finally { if ($k) { try { [IO.File]::Delete($d + '\\busy-' + $n) } catch {} } } }")
+# Ends that process, but not one that says that it is busy; it is asked for that last, when its process is found, or it could have begun
+# in between. And what older ones of ours were left behind: no script of ours runs for 15 minutes.
+END = ("$d = [IO.Path]::Combine([Environment]::GetFolderPath('UserProfile'), '.pc-run'); $me = $PID; $old = [DateTime]::Now.AddMinutes(-15); Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'powershell.exe' "
+       "-and $_.ProcessId -ne $me -and $_.CommandLine -like '*PC-RUN-BEGIN*pcr-*' -and ($_.CreationDate -lt $old "
+       "-or ($_.CommandLine -like '*@NAME@*' -and ![IO.File]::Exists($d + '\\busy-@NAME@'))) } "
+       "| ForEach-Object { Stop-Process -Force -Id $_.ProcessId }")
+# The modes of host.ps1 that may be ended in the middle: they only look, or the next start puts right what they left. Any other one goes on
+# there by itself when pc-run gives up: half a --setup would leave a virtual machine that nobody knows.
+MAY_END = {"status", "check", "layers", "up"}
+BEGIN_SECONDS = 15, 45  # until a script has to begin: over the shared connection, and then over one of its own
+UP_SECONDS = 150  # a start waits for another one, for a new relay and for memory that Windows gives back; what is slower is ended there
+PLACE_MINUTES = 20  # so long a command that had a place in the queue tries again without --wait
 SSH = ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=5", "-o", "ForwardAgent=no",
        "-o", "ClearAllForwardings=yes", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"]
+DIRECT = [*SSH, "-o", "ControlMaster=no", "-o", "ControlPath=none"]  # a connection of its own, not one that is open already
 # Names that never travel, whether committed or not. Templates without values do.
 SECRET = re.compile(
     r"\.env([._-].+|rc)?|.+\.env|.+\.(pem|key|p8|p12|pfx|jks|keystore|kdbx|ppk|ovpn|kubeconfig|session(-journal)?|"
@@ -105,15 +127,21 @@ CONTENT = [(kind, re.compile(pattern)) for kind, pattern in (
     # Not the made-up ones of tests: a filler word, the user's own name, or a name reserved for examples.
     ("a password in an address", rb"://(?P<user>[^\s/:@'\"<>`${}]{0,80}):"
                                  rb"(?!(?:pass(?:word|wd)?|secret|postgres|root|admin|test|example|changeme|x+|\*+|\.+|(?P=user))@|%[(])"
-                                 rb"[^\s/@'\"<>`${}]{3,200}@(?!(?:[\w-]+\.)*(?:example(?:\.(?:com|org|net))?|test|invalid)(?![\w.-]))[\w\[]"),
-    ("a login", rb'"auth"\s*:\s*"[A-Za-z0-9+/=]{20,}"|_authToken\s*=\s*[A-Za-z0-9_-]{20}'),
+                                 rb"[^\s/@'\"<>`${}]{3,200}@(?![\w.-]*(?<![\w-])(?:example(?:\.(?:com|org|net))?|test|invalid)(?![\w.-]))[\w\[]"),
+    ("a login", rb'"auth"\s*:\s*"[A-Za-z0-9+/=]{20,}"|_authToken\s*=\s*[A-Za-z0-9_-]{20}|'
+                rb"(?:_authToken|npmAuthToken)['\"]?\s*:\s*['\"]?(?=[A-Za-z_-]{0,60}[0-9])[A-Za-z0-9_-]{20}|npmAuthIdent['\"]?\s*:\s*['\"]?(?:[^\s:'\"$]{1,80}:[^\s'\"$]{6}|(?=[A-Za-z+/]{0,60}[0-9])[A-Za-z0-9+/]{16})|"
+                # Only where a lock file or a list names the address of a package: links with such a part are common in source code.
+                rb"(?:\"resolved\"\s{0,9}:\s{0,9}\"|\bresolved\s{1,9}\"|\btarball\s{0,9}:\s{0,9}['\"]?|-index-url[ =]\s{0,9}|\{\s{0,9}(?:url|registry)\s{0,9}=\s{0,9}\")"
+                rb"https?://[^\s'\"<>`${}#?]{1,300}\?[^\s'\"<>`${}#]{0,300}[Tt]oken=(?=[A-Za-z_-]{0,60}[0-9])[A-Za-z0-9_-]{20}"),
     ("a token", rb"(?<![A-Za-z0-9])(gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60}|glpat-[A-Za-z0-9_-]{20}|(AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])|"
                 rb"sk-(ant|proj|or|svcacct)-[A-Za-z0-9_-]{24}|sk-[A-Za-z0-9]{40}|[rs]k_live_[A-Za-z0-9]{20}|whsec_[A-Za-z0-9+/]{32}|"
                 rb"xox[abeoprs]-[A-Za-z0-9-]{20}|xapp-[0-9]-[A-Za-z0-9-]{20}|AIza[A-Za-z0-9_-]{35}|npm_[A-Za-z0-9]{36}|"
-                rb"pypi-[A-Za-z0-9_-]{50}|hf_[A-Za-z0-9]{34}|tskey-[a-z]+-[A-Za-z0-9-]{16}|[0-9]{8,10}:AA[A-Za-z0-9_-]{33}|"
-                rb"eyJ[A-Za-z0-9_-]{15,}\.eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{40})"))]
-# Eight or more plain letters in UTF-16, little and big endian.
-WIDE = ((re.compile(rb"(?:[\t\r\n -~]\0){8,}"), "utf-16-le"), (re.compile(rb"(?:\0[\t\r\n -~]){8,}"), "utf-16-be"))
+                rb"pypi-[A-Za-z0-9_-]{50}|hf_[A-Za-z0-9]{34}|tskey-[a-z]+-[A-Za-z0-9-]{16}|[0-9]{8,10}:AA[A-Za-z0-9_-]{33})"),
+    # One of three parts, found by where the second begins, with only a look back at the first: a source map in a line starts with eyJ too
+    # and has millions of letters, and in a row of -eyJ each one would read to the end.
+    ("a token", rb"\.eyJ(?<=[A-Za-z0-9_-]{15}\.eyJ)[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{40}"))]
+# Eight plain letters in UTF-16, little and big endian. Not "or more": for each repeat of a group the search keeps a note, 30 times the text.
+WIDE = ((re.compile(rb"(?:[\t\r\n -~]\0){8}"), "utf-16-le"), (re.compile(rb"(?:\0[\t\r\n -~]){8}"), "utf-16-be"))
 # Git's ids of contents so small and common that a second file with one is no copy.
 COMMON = {hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
           for text in (b"", b"\n", b"{}", b"{}\n", b"[]", b"[]\n", b"*\n", b"*\n!.gitignore\n") for data in (text, text.replace(b"\n", b"\r\n"))}
@@ -125,6 +153,8 @@ LOCAL_GIT = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_
 
 # Every call of git. The configuration of a repository can name programs; these two kinds are never needed here. And files of a project can look
 # like a git directory without a working tree, with such a configuration in it: that is no repository.
+# For every call outside of an approved project: git fetches no missing object, for the repository names the command for that.
+CLOSED = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"}
 GIT = ["git", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
 
 
@@ -456,7 +486,7 @@ class Verdicts:
     def __init__(self, write=True):
         self.write = write
         patterns = hashlib.sha256(repr([(kind, pattern.pattern, pattern.flags) for kind, pattern in CONTENT]
-                                       + [(encoding, run.pattern) for run, encoding in WIDE] + [MAX_FILE]).encode())
+                                       + [(encoding, run.pattern) for run, encoding in WIDE] + [MAX_FILE, "ids compared"]).encode())
         self.path = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "pc-run" / ("read-" + patterns.hexdigest()[:16])
         self.known = {}
         try:
@@ -497,7 +527,7 @@ class Snapshot:
         self.unknown = []  # new files that are no source by their name: only who made them knows what they are
         self.new = []  # new files that go
         self.fork = ""  # the merge base with main, a commit
-        self.programs, self.ignored, self.env = programs, [], {}
+        self.programs, self.ignored, self.env = programs, [], {} if programs else CLOSED
         self.env = self.without_programs()
         self.ignored = self.users_ignore_file()
         (self.temp / "objects").mkdir()
@@ -515,7 +545,7 @@ class Snapshot:
         if not self.programs:
             rows += [(section + "." + key, value) for section in sections if section.startswith("filter.")
                      for key, value in (("clean", ""), ("smudge", ""), ("process", ""), ("required", "false"))]
-            settings = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"}
+            settings = dict(CLOSED)
         settings["GIT_CONFIG_COUNT"] = str(len(rows))
         for number, (key, value) in enumerate(rows):
             settings.update({"GIT_CONFIG_KEY_%d" % number: key, "GIT_CONFIG_VALUE_%d" % number: value})
@@ -575,6 +605,8 @@ class Snapshot:
     def filters(self, names, env=None):
         """The filter that git's attributes give each file, or unspecified, unset or set."""
         env = env or {**{key: value for key, value in os.environ.items() if not key.startswith("GIT_")}, **LOCAL_GIT}
+        if not self.programs:
+            env = {**env, **CLOSED}  # git takes a list that is not here from the index, and fetches it when it is not there either
         done = subprocess.run([*GIT, "check-attr", "-z", "--stdin", "filter"], cwd=self.top, env=env, input=self.feed(names),
                               check=True, stdout=subprocess.PIPE).stdout.decode("utf8", "surrogateescape").split("\0")
         return dict(zip(done[::3], done[2::3]))
@@ -799,10 +831,21 @@ class Snapshot:
                     if len(head) != 3:
                         raise NotUsed("git cannot read %s" % name_of(name))
                     size = int(head[2])
-                    kind = "more than %d MB, so nobody looked into it" % (MAX_FILE // 1024**2) if size > MAX_FILE else secret_in(reader.stdout.read(size))
-                    size = size + 1 if size > MAX_FILE else 1  # what is still to be passed over
-                    while size:
-                        size -= len(reader.stdout.read(min(size, 1024**2))) or size
+                    digest = (hashlib.sha1 if len(item) == 40 else hashlib.sha256)(b"blob %d\0" % size)
+                    if size > MAX_FILE:
+                        kind = "more than %d MB, so nobody looked into it" % (MAX_FILE // 1024**2)
+                        while size:
+                            part = reader.stdout.read(min(size, 1024**2))
+                            digest.update(part)
+                            size -= len(part) or size
+                    else:
+                        data = reader.stdout.read(size)
+                        digest.update(data)
+                        kind = secret_in(data)
+                    reader.stdout.read(1)
+                    # Git does not compare them when it reads. A verdict holds for every project, so it is only for what really has this id.
+                    if digest.hexdigest() != item:
+                        raise NotUsed("the repository is damaged: git holds something else under the id of %s. git fsck names such objects" % name_of(name), lasting=True)
                     found[item] = kind
                     if kind:
                         self.held_back[item] = kind
@@ -1006,58 +1049,152 @@ def shared_connection():
     raise NotUsed("the PC is off, asleep or not reachable", off=True)
 
 
-def powershell(options, script, timeout):
-    """Runs a script on the PC, the one place that knows how it gets there. Without its last line it did not arrive
-    whole, and nothing runs."""
-    for number, line in enumerate(script.rstrip().split("\n"), 1):
-        if len(line) > LONGEST_LINE:
-            raise Refused("line %d of the script for the PC has %d characters; more than %d do not arrive" % (number, len(line), LONGEST_LINE))
-        if not re.fullmatch(r"[\t -~]*", line):
-            raise Refused("line %d of the script for the PC is not plain ASCII; nothing else arrives as it is" % number)
-    return subprocess.run(["ssh", "-T", *options, config()["ssh"], START], input=(script.rstrip() + "\n#END\n").encode("ascii"),
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout)
+def master(options):
+    """The number of the process that holds the shared connection, or None."""
+    if not any(option.startswith("ControlPath=/") for option in options):
+        return None
+    try:
+        said = subprocess.run(["ssh", *options, "-O", "check", config()["ssh"]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                              timeout=5).stderr
+    except subprocess.TimeoutExpired:
+        return None
+    found = re.search(rb"pid=(\d+)", said)
+    return int(found[1]) if found else None
+
+
+def leave_connection(options, holder):
+    """New commands get a new shared connection; what still runs over this one goes on, above all the jobs of others."""
+    if holder and master(options) == holder:
+        quiet(["ssh", *options, "-O", "stop", config()["ssh"]], 5)
+
+
+def end_on_pc(name):
+    """Ends our process with this name on the PC, by itself and over a connection of its own, also when we are gone."""
+    subprocess.Popen(["timeout", "60", "ssh", "-T", "-n", *DIRECT, config()["ssh"], END.replace("@NAME@", name)], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def try_on_pc(way, name, command, begin, timeout):
+    """(what the PC wrote, exit code), or None when the script did not begin in time. When we go before it ends, it is ended."""
+    child = subprocess.Popen(["ssh", "-T", "-n", *way, config()["ssh"], command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    said, clock, over = b"", time.monotonic(), False
+    try:
+        while True:
+            begun = b"PC-RUN-BEGIN" in said
+            left = (timeout if begun else begin) - (time.monotonic() - clock)
+            if left <= 0:
+                if begun:
+                    raise subprocess.TimeoutExpired("ssh", timeout)
+                return None
+            if select.select([child.stdout], [], [], left)[0]:
+                part = os.read(child.stdout.fileno(), 65536)
+                if not part:
+                    code = child.wait(10)
+                    over = code != 255 or not begun  # without a beginning there was no session at all
+                    return (said, code) if begun else None
+                said += part
+                if not begun and b"PC-RUN-BEGIN" in said:
+                    clock = time.monotonic()
+    finally:
+        child.kill()
+        child.wait()
+        child.stdout.close()
+        if not over:
+            end_on_pc(name)
+
+
+def powershell(options, script, timeout, values=None, may_end=True):
+    """Runs a script on the PC, the one place that knows how it gets there. values: what stands there for @NAME@ in it. One that
+    does not begin is tried again over a connection of its own, and the shared one is given up: its sessions may be used up.
+    may_end: whether it may be ended there in the middle."""
+    if not re.fullmatch(r"[\t\n -~]*", script):
+        raise Refused("the script for the PC is not plain ASCII; nothing else arrives as it is")
+    data = (script.rstrip() + "\n").encode("ascii")
+    changes = ""
+    for name, value in (values or {}).items():
+        if not re.fullmatch(r"[A-Za-z0-9 ,.;:|*\\/_+-]*", str(value)):
+            raise Refused("%s for the script on the PC has a character that may not stand in a command there" % name)
+        changes += ".Replace('@%s@', '%s')" % (name, value)
+    digest, asked = hashlib.sha256(data).hexdigest(), False
+    for way, begin in zip((options, DIRECT), BEGIN_SECONDS):
+        name, holder = "pcr-" + secrets.token_hex(8), master(way)
+        command = START.replace("@NAME@", name).replace("@HASH@", digest).replace("@KEEP@", "0" if may_end else "1").replace("@VALUES@", changes)
+        if len(command) > 20000:  # Windows takes 32767 with what sshd puts around it
+            raise Refused("the values for the script on the PC are too long")
+        done = try_on_pc(way, name, command, begin, timeout)
+        if done and b"PC-RUN-FILE" in done[0]:
+            asked = True
+            # By its full path when that has no sign that a shell there could read: an old scp starts in the folder that a profile chose.
+            folder = re.search(r"^PC-RUN-FILE ([A-Za-z]:(?:\\[A-Za-z0-9._-]+)+)\r?$", done[0].decode("ascii", "replace"), re.M)
+            folder = folder[1].replace("\\", "/") if folder else ".pc-run"
+            with tempfile.NamedTemporaryFile() as file:
+                file.write(data)
+                file.flush()
+                sent = quiet(["scp", "-q", *way, file.name, "%s:%s/upload-%s.ps1" % (config()["ssh"], folder, name)], begin * 2) == 0
+            done = try_on_pc(way, name, command, begin, timeout) if sent else None
+        if done and b"PC-RUN-FILE" not in done[0]:
+            return done
+        leave_connection(way, holder)
+    if asked:
+        raise NotUsed("PowerShell began on the PC, but the script that pc-run copied for it did not arrive in the folder .pc-run of your account there. "
+                      "Try   scp <a small file> %s:.pc-run/   and look where it lies" % config()["ssh"])
+    return None
 
 
 def host(options, mode, seed="", upload="none", layers=(), digest="", forget="", timeout=90):
     """Run host.ps1 on the PC in one mode and return its one-line answer."""
-    script = (HERE / "host.ps1").read_text(encoding="ascii")
     known = config()
-    for name, value in (("MODE", mode), ("SEED", seed), ("UPLOAD", upload), ("RELAY", known["relay_port"]), ("PORT", known["guest_port"]),
-                        ("LAYERS", ",".join(layers)), ("DIGEST", digest), ("FORGET", forget), ("VM", known["vm"]), ("FOLDER", known["folder"]),
-                        ("IMAGE", known["image"]), ("PROCESSORS", known["processors"]), ("MEMORY", known["memory_gb"]),
-                        ("MEMORY_MOST", known["memory_most_gb"]), ("MEMORY_FREE", known["memory_free_gb"]),
-                        ("COMMIT_FREE", known["commit_free_gb"]), ("DISK_FREE", known["disk_free_gb"]), ("NEIGHBOURS", neighbour_list())):
-        script = script.replace("@%s@" % name, str(value))
+    values = {"MODE": mode, "SEED": seed, "UPLOAD": upload, "RELAY": known["relay_port"], "PORT": known["guest_port"], "LAYERS": ",".join(layers),
+              "DIGEST": digest, "FORGET": forget, "VM": known["vm"], "FOLDER": known["folder"], "IMAGE": known["image"], "PROCESSORS": known["processors"],
+              "MEMORY": known["memory_gb"], "MEMORY_MOST": known["memory_most_gb"], "MEMORY_FREE": known["memory_free_gb"],
+              "COMMIT_FREE": known["commit_free_gb"], "DISK_FREE": known["disk_free_gb"], "NEIGHBOURS": neighbour_list()}
     try:
-        done = powershell(options, script, timeout)
+        done = powershell(options, (HERE / "host.ps1").read_text(encoding="ascii"), timeout, values, mode in MAY_END)
     except subprocess.TimeoutExpired:
-        raise NotUsed("the PC did not answer in %d s (%s)" % (timeout, mode), off=True) from None
-    lines = [line[7:] for line in done.stdout.splitlines() if line.startswith(b"PC-RUN ")]
-    if done.returncode == 255 or len(lines) != 1:
+        raise NotUsed("the PC did not answer in %d s (%s)%s" % (
+            timeout, mode, "" if mode in MAY_END else "; it goes on there by itself, so try again in a minute"), off=True) from None
+    if not done:
+        raise NotUsed("the PC began no script, over two connections (%s)" % mode, off=True)
+    lines = [line[7:] for line in done[0].splitlines() if line.startswith(b"PC-RUN ")]
+    if done[1] == 255 or len(lines) != 1:
         raise NotUsed("the PC did not answer (%s)" % mode, off=True)
-    return json.loads(lines[0])
+    answer = json.loads(lines[0])
+    if answer["status"] == "starting":
+        # Somebody has held the lock for 40 s. A step that hangs in Hyper-V would hold it for ever, and nobody gives up on it any more:
+        # with a name that nothing has, only what is older than 15 minutes is ended.
+        end_on_pc("pcr-" + secrets.token_hex(8))
+    return answer
 
 
 def copy(options, source, name):
-    if subprocess.run(["scp", "-q", *options, str(source), "%s:%s/%s" % (config()["ssh"], config()["folder"].replace("\\", "/"), name)],
-                      stdin=subprocess.DEVNULL).returncode:
-        raise NotUsed("copying %s to the PC failed" % name, off=True)
+    for way in (options, DIRECT):
+        clock = time.monotonic()
+        if subprocess.run(["scp", "-q", *way, str(source), "%s:%s/%s" % (config()["ssh"], config()["folder"].replace("\\", "/"), name)],
+                          stdin=subprocess.DEVNULL).returncode == 0:
+            return
+        if time.monotonic() - clock > 15:  # it was on its way: the line is bad, not the shared connection full
+            break
+    raise NotUsed("copying %s to the PC failed" % name, off=True)
+
+
+STARTING = "another command has been starting or changing the virtual machine on the PC for over 40 s"
 
 
 def start_guest(options, version):
     layers = [item["name"] for item in seed_facts()["layers"].values()]
-    answer = host(options, "up", version, layers=layers)
+    answer = host(options, "up", version, layers=layers, timeout=UP_SECONDS)
     if answer["status"] in ("seed", "running") and answer.get("started", True):
         say("the guest on the PC sleeps, starting it")
     if answer["status"] == "seed":
         upload = "%s-%d" % (version, os.getpid())
         copy(options, SEED / "key", "upload-%s.key" % upload)  # for the relay; the same one is on the boot CD
         copy(options, SEED / "seed.iso", "upload-%s.iso" % upload)
-        answer = host(options, "up", version, upload, layers)
+        answer = host(options, "up", version, upload, layers, timeout=UP_SECONDS)
     if answer["status"] == "running":
         return
     raise NotUsed({
         "hold": "another virtual machine that goes first takes the PC's memory now",
+        "starting": STARTING,
         "memory": "the PC is full: %s, the guest needs %s" % (
             ("programs reserved its memory and page file, %s GB are left" if answer.get("short") == "commit" else
              "%s GB of memory free") % answer.get("free"), answer.get("need")),
@@ -1067,7 +1204,7 @@ def start_guest(options, version):
         "open": open_to_others(answer),
         "configuration": "the guest on the PC was made with other settings (pc-run --remove, then --setup)",
     }.get(answer["status"], "the PC could not start the guest (%s %s)" % (answer.get("detail"), answer.get("line"))),
-        full=answer["status"] in ("hold", "memory", "disk"), minutes=0 if answer["status"] == "disk" else 10,  # nothing frees a disk by itself
+        full=answer["status"] in ("hold", "starting", "memory", "disk"), minutes=0 if answer["status"] == "disk" else 10,  # nothing frees a disk by itself
         lasting=answer["status"] in ("missing", "image", "open", "configuration"))
 
 
@@ -1306,11 +1443,8 @@ def connect(environment, tries):
         except Lost:
             guest.close()
             takes = False
-            # A PC that fell asleep leaves the shared connection standing for half a minute.
-            if quiet(["ssh", *options, config()["ssh"], "exit"], 6) != 0:
-                quiet(["ssh", *options, "-O", "exit", config()["ssh"]], 3)
-                options = shared_connection()
             start_guest(options, version)
+            options = shared_connection()  # a new one, when the last one was given up
             seconds = 60
         except BaseException:
             guest.close()
@@ -1500,7 +1634,7 @@ def bring(archive, top, pictures, wanted, whole=True, no_way_back=lambda name: "
 # --- one job --------------------------------------------------------------------------------------------
 
 def origin(top):
-    return subprocess.run([*GIT, "config", "--get", "remote.origin.url"], cwd=top, stdout=subprocess.PIPE,
+    return subprocess.run([*GIT, "config", "--get", "remote.origin.url"], cwd=top, env={**os.environ, **CLOSED}, stdout=subprocess.PIPE,
                          stderr=subprocess.DEVNULL).stdout.decode("utf8", "replace").strip()
 
 
@@ -1538,7 +1672,7 @@ def worktree():
     folder with the files of a git directory for a repository, and follows its configuration to any place."""
     here = Path.cwd()
     top = next((folder for folder in (here, *here.parents) if os.path.lexists(folder / ".git")), None)
-    found = subprocess.run([*GIT, "rev-parse", "--show-toplevel"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    found = subprocess.run([*GIT, "rev-parse", "--show-toplevel"], env={**os.environ, **CLOSED}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if top is None or found.returncode and b"bareRepository" not in found.stderr:
         raise Refused("run it inside a git worktree")
     if found.returncode or os.fsdecode(found.stdout).rstrip("\n") != os.path.realpath(top):
@@ -1719,6 +1853,8 @@ def run_job(options, top, snapshot, job, tries):
                         say("this clone has an urgent job already, so this one queues as usual: " + news["second"])
                     if (news["place"], held) == place:
                         continue
+                    if place is None:
+                        tries["placed"] = tries.get("placed", 0) + 1
                     place, tries["place"] = (news["place"], held), news["place"]
                     first = "; first: " + "; ".join(news["urgent"]) if news.get("urgent") else ""
                     if held:
@@ -1858,7 +1994,7 @@ def run(options, command):
         if options.urgent:
             tries["ahead"] = 600
         while True:
-            before = tries["started"]
+            before, placed = tries["started"], tries.get("placed", 0)
             if pause := paused():
                 wait_for_the_end_of(pause, tries.get("place"))
             try:
@@ -1879,10 +2015,13 @@ def run(options, command):
                 else:
                     raise NotUsed("the guest left three times")
             except NotUsed as reason:
-                # The time counts from the first refusal, and anew when a job had started and was cut, five times at most.
-                if waiting is None or before < tries["started"] <= 5:
+                # The time counts from the first refusal, and anew when the command had a place in the queue since then, or had
+                # started and was cut: that five times at most.
+                if waiting is None or (tries["started"] <= 5 if tries["started"] > before else tries.get("placed", 0) > placed):
                     waiting, told = time.monotonic(), None
-                minutes = 0 if reason.lasting else options.wait if options.wait is not None else reason.minutes
+                # Who stood in the queue does not lose the time it waited because the guest is gone for a while.
+                queued = PLACE_MINUTES if tries["started"] or tries.get("placed") else 0
+                minutes = 0 if reason.lasting else options.wait if options.wait is not None else max(reason.minutes, queued)
                 if time.monotonic() - waiting >= minutes * 60:
                     raise
                 if str(reason) != told:
@@ -1926,7 +2065,7 @@ def variables(options):
 
 def project_id(top):
     """The same for all worktrees of a repository: jobs of one project never see another's files."""
-    found = subprocess.run([*GIT, "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=top, check=True,
+    found = subprocess.run([*GIT, "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=top, env={**os.environ, **CLOSED}, check=True,
                            stdout=subprocess.PIPE).stdout
     return hashlib.sha256(found.strip()).hexdigest()[:16]
 
@@ -2157,8 +2296,9 @@ def layer_snapshot(top, temp, project, revision, verdicts=None):
     return snapshot, commit
 
 
-def given_files(snapshot, tree, wanted):
-    """What the container gets of the project: (path, mode, contents) of the plain files at and below these paths."""
+def given_files(snapshot, tree, wanted, patches=False, left=None):
+    """What the container gets of the project: (path, mode, contents) of the plain files at and below these paths. patches: of a folder
+    only patches, for a branch can put anything there, also a lock file with a program beside it; left: a list for the names of the others."""
     files = []
     for row in snapshot.git("ls-tree", "-r", "-z", tree).decode("utf8", "surrogateescape").split("\0"):
         about, _, path = row.partition("\t")
@@ -2166,6 +2306,9 @@ def given_files(snapshot, tree, wanted):
             continue
         if leads_out(path):  # git itself makes no such tree, but a tree can come from anywhere
             raise Refused("the project has a file with the name %s, and it could land outside of its folder" % name_of(path))
+        if patches and path not in wanted and not path.endswith((".patch", ".diff")):
+            left.append(path)
+            continue
         files.append((path, about.split(" ")[0], snapshot.git("cat-file", "blob", about.split(" ")[2])))
     return files
 
@@ -2191,12 +2334,15 @@ def build_layer(name, revision):
                                               if not revision and all(snapshot.item(path, snapshot.commit("HEAD")) for path in absent) else
                                               ". Commit it, or correct \"inputs\" of %s in %s" % (name, CONFIG / "environments.json")))
         read = [*inputs, *project["layer"]["reads"]]  # what the recipe also reads, without making the packages old
-        files = given_files(snapshot, tree, read)
+        files = given_files(snapshot, tree, read, patches=(project["layer"]["recipe"] or name) in RECIPES, left=(left := []))
+        if left:
+            say("of a folder that the entry names this recipe gets only the .patch and .diff files. %d more do not go into the build, and packages that need them will be missing. "
+                "Name each one that is needed in \"reads\" of %s in %s: %s" % (len(left), name, CONFIG / "environments.json", some(sorted(map(name_of, left)))))
         say("beside the packages the layer holds all %d files of %s, and they go to the PC with it" % (
             len(files_of(snapshot, tree)), commit[:9] if revision == commit else "%s %s" % (revision or "main", commit[:9])))
         try:
             image, known = layer.build(name, project["layer"]["recipe"] or name, Path(config()["layer_folder"]).expanduser() / name, tree, commit, snapshot.pack([]), inputs, files,
-                                       config()["home"])
+                                       config()["home"], [path for path, _, _ in files if path in read])
         except layer.Failed as error:
             raise NotUsed("the layer was not built: %s" % error) from error
     known.update(rules=layer_rules(project), repository=repository(top))
@@ -2239,14 +2385,13 @@ def lead(options, mode):
     print(json.dumps(answer))
     if answer["status"] not in ("ok", "created", "exists"):
         raise NotUsed("%s did not work: %s" % (mode, {
-            "open": open_to_others(answer),
+            "open": open_to_others(answer), "starting": STARTING,
             "foreign": "the folder %s holds other files, or a virtual machine %s is there that pc-run did not make; choose another "
                        "\"folder\" or \"vm\" in config.json" % (config()["folder"], config()["vm"])}.get(answer["status"], answer["status"])))
 
 
 # --- the first missing step of the installation ---------------------------------------------------------
 
-DIRECT = [*SSH, "-o", "ControlPath=none"]  # to look at the connection itself, not at one that is open already
 # PowerShell answers this with a line of ours, cmd.exe and other shells with an error.
 WHICH_SHELL = "Write-Output ('PC-RUN ' + $PSVersionTable.PSEdition + ' ' + $PSVersionTable.PSVersion.Major)"
 
@@ -2406,8 +2551,8 @@ def miss_refresh():
 
 
 def check():
-    """The first step that is missing for a job, with the command that mends it. Starts no guest and changes nothing."""
-    tell("This only looks: it logs in to the PC, but starts and changes nothing there.")
+    """The first step that is missing for a job, with the command that mends it. Starts no guest."""
+    tell("This only looks: it logs in to the PC, brings its script there, and starts and changes nothing else.")
     for title, step in (
             ("programs on this machine", miss_programs), ("config.json", miss_config), ("ssh to the PC without a question", miss_ssh),
             ("Windows PowerShell as the shell of ssh", miss_shell), ("Hyper-V, the virtual machine and its image", miss_guest),
@@ -2430,7 +2575,7 @@ def check():
 BIG = 1024**2
 # What a person should see before a repository may go. The search for keys finds no customer in a table.
 NOTABLE = [(kind, re.compile(r".+\.(?:%s)(?:\.(?:gz|bz2|xz|zst))?" % endings, re.I | re.S)) for kind, endings in (
-    ("a table", "csv|tsv|xlsx?|xlsm|xlsb|ods|parquet|feather|avro"), ("a database", "db|db3|sqlite3?|mdb|accdb|rdb|realm|duckdb"),
+    ("a table", "csv|tsv|xlsx?|xlsm|xlsb|ods|parquet|feather|avro"), ("a database", "db(?:3|-wal|-shm|-journal)?|sqlite3?(?:-wal|-shm|-journal)?|mdb|accdb|rdb|realm|duckdb"),
     ("a dump or a backup", "dump|dmp|bak|backup|pgdump|bson|ldif"), ("mail or a recording", "eml|mbox|msg|pst|har|pcap(?:ng)?|cast"),
     ("an archive, which is not opened", "zip|tar|tgz|tbz2|txz|7z|rar|gz|bz2|xz|zst"))]
 DUMP = re.compile(r".*(?:dump|backup|export|snapshot).*\.(?:sql|jsonl?|ndjson|xml|txt|ya?ml)(?:\.(?:gz|bz2|xz|zst))?|.+\.sql\.(?:gz|bz2|xz|zst)", re.I | re.S)

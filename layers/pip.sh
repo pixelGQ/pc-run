@@ -5,9 +5,9 @@
 
 # As one list, so that pip refuses two that want different versions of a package.
 while IFS= read -r -d '' list; do
-    cat "$list"
+    cat "$given/$list"
     echo
-done < <(find "$given" -name '*.txt' -print0 | sort -z) >/tmp/packages.txt
+done < <(named '*.txt' | sort -z) >/tmp/packages.txt
 grep -q '[^[:space:]]' /tmp/packages.txt || { echo 'no .txt file with packages is among the "inputs"' >&2; exit 1; }
 python3 -m venv "$tools/venv"
 wheels "$tools/venv/bin/python" /tmp/packages.txt

@@ -7,11 +7,11 @@
 python3 -m venv /tmp/uv
 echo 'uv==0.14.0 --hash=sha256:db600d1278ae358b79cad74f956e1e147a9d234303dbf67c2749bb9f0446bb66' >/tmp/uv.txt
 wheels /tmp/uv/bin/python /tmp/uv.txt
-mapfile -d '' -t locks < <(find "$given" -name uv.lock -print0)
+mapfile -d '' -t locks < <(named uv.lock)
 [[ ${#locks[@]} == 1 ]] || { echo "one uv.lock has to be among the \"inputs\", not ${#locks[@]}" >&2; exit 1; }
 (
     export UV_OFFLINE=1 UV_PYTHON_DOWNLOADS=never UV_CACHE_DIR=/tmp/uv-cache
-    cd "$(dirname "${locks[0]}")"
+    cd "$given/$(dirname "${locks[0]}")"
     /tmp/uv/bin/uv export --quiet --frozen --no-emit-workspace --all-extras --all-groups --no-annotate --no-header --output-file /tmp/packages.txt
 )
 python3 -m venv "$tools/venv"

@@ -3,12 +3,13 @@
 # file, "reads" its package.json and those of its workspaces. Several lock files give one node_modules beside each.
 . "$(dirname "$0")/common.sh"
 
-[[ -n $(find "$given" -name package-lock.json -print -quit) ]] || { echo 'no package-lock.json is among the "inputs"' >&2; exit 1; }
+mapfile -d '' -t locks < <(named package-lock.json)
+[[ ${#locks[@]} != 0 ]] || { echo 'no package-lock.json is among the "inputs"' >&2; exit 1; }
 guest_node /tmp/node
 export PATH=/tmp/node/bin:$PATH
 bring_files
-while IFS= read -r -d '' lock; do
+for lock in "${locks[@]}"; do
     (cd "$project/$(dirname "$lock")" && npm ci --loglevel=error)
-done < <(cd "$given" && find . -name package-lock.json -print0)
+done
 take_files_back
 hand_over

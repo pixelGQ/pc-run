@@ -6,7 +6,7 @@ $errors = $null
 $tree = [Management.Automation.Language.Parser]::ParseFile($source, [ref]$null, [ref]$errors)
 foreach ($one in $errors) { throw "host.ps1, line $($one.Extent.StartLineNumber): $($one.Message)" }
 $wanted = @('Test-Link', 'Test-LinkedWay', 'Get-Rights', 'Test-Trusted', 'Test-Open', 'Find-Open', 'Test-OpenInside', 'New-ClosedFolder', 'Get-GuestSize', 'Get-Missing',
-    'Get-ProjectLayers', 'Remove-ProjectLayers', 'Clear-Uploads', 'Get-LayerPath', 'Save-Layer')
+    'Get-ProjectLayers', 'Remove-ProjectLayers', 'Clear-Uploads', 'Clear-Scripts', 'New-Relay', 'Test-NewRelay', 'Get-LayerPath', 'Save-Layer')
 foreach ($part in $tree.EndBlock.Statements) {
     if (($part -is [Management.Automation.Language.FunctionDefinitionAst] -and $wanted -contains $part.Name) -or
         $part.Extent.Text -cmatch '\A\$(writing|replacing) =') { . ([scriptblock]::Create($part.Extent.Text.Replace('@FORGET@', 'shop').Replace('@UPLOAD@', 'now'))) }
@@ -66,6 +66,45 @@ try {
     Get-ChildItem -LiteralPath $layerFolder | ForEach-Object { $_.IsReadOnly = $false }
     Remove-Item -Recurse -Force -LiteralPath $layerFolder
 }
+
+# The relay gets its name only when it is whole.
+if ($PSVersionTable.PSEdition -ne 'Core') {
+    & {
+        function Stop-Relay {}
+        $root = [IO.Path]::Combine([IO.Path]::GetTempPath(), 'pc-run-relay-' + [guid]::NewGuid().ToString('n'))
+        $relay = [IO.Path]::Combine($root, 'pc-run-relay.exe')
+        $null = [IO.Directory]::CreateDirectory($root)
+        try {
+            Set-Content -LiteralPath ([IO.Path]::Combine($root, 'relay.cs')) 'class A { static int Main() { return 7; } }'
+            Set-Content -LiteralPath ([IO.Path]::Combine($root, 'pc-run-relay-new.exe')) 'half a program'
+            Check 'half a relay is none' (Test-NewRelay) 'True'
+            New-Relay
+            Check 'the relay is there, and nothing half' ((Get-ChildItem -LiteralPath $root | ForEach-Object Name | Sort-Object) -join ' ') 'pc-run-relay.exe relay.cs'
+            Check 'it is not built again' (Test-NewRelay) 'False'
+            & $relay
+            Check 'it runs under its own name' $LASTEXITCODE 7
+        } finally { Remove-Item -Recurse -Force -LiteralPath $root }
+    }
+}
+
+# The versions of host.ps1 that pc-run brought: old ones go, --remove takes all of them, and what is not ours stays.
+$scripts = [IO.Path]::Combine([IO.Path]::GetTempPath(), 'pc-run-scripts-' + [guid]::NewGuid().ToString('n'))
+$null = [IO.Directory]::CreateDirectory($scripts)
+try {
+    $put = { param($Name, $Days) $file = [IO.Path]::Combine($scripts, $Name); Set-Content -LiteralPath $file 'x'; (Get-Item -LiteralPath $file).LastWriteTimeUtc = [DateTime]::UtcNow.AddDays(-$Days) }
+    $names = { (Get-ChildItem -LiteralPath $scripts | ForEach-Object { $_.Name.Substring(0, 6) } | Sort-Object) -join ' ' }
+    & $put ('host-' + 'a' * 64 + '.ps1') 6; & $put ('host-' + 'b' * 64 + '.ps1') 8; & $put 'host-mine.ps1' 9
+    & $put ('upload-pcr-' + '1' * 16 + '.ps1') 0; & $put ('upload-pcr-' + '2' * 16 + '.ps1') 1; & $put ('busy-pcr-' + '1' * 16) 0; & $put ('busy-pcr-' + '2' * 16) 1
+    Clear-Scripts $false
+    Check 'old scripts go' (& $names) 'busy-p host-a host-m upload'
+    Clear-Scripts $true
+    Check 'with --remove all of ours go, and the folder stays for what is not ours' (& $names) 'host-m'
+    Remove-Item -LiteralPath ([IO.Path]::Combine($scripts, 'host-mine.ps1'))
+    & $put ('host-' + 'a' * 64 + '.ps1') 0
+    Clear-Scripts $true
+    Check 'the empty folder goes too' (Test-Path -LiteralPath $scripts) 'False'
+    Clear-Scripts $true
+} finally { if (Test-Path -LiteralPath $scripts) { Remove-Item -Recurse -Force -LiteralPath $scripts } }
 
 # What a broken upload left goes: its own client asks with no sum, and a later one finds what is old.
 $root = [IO.Path]::Combine([IO.Path]::GetTempPath(), 'pc-run-uploads-' + [guid]::NewGuid().ToString('n'))

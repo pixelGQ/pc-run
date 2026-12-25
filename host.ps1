@@ -1,5 +1,5 @@
-# The guest of pc-run on the PC: up, status, check, off, folder, setup, layer, layers, forget, remove. Sent over ssh's standard input by pc-run, which
-# fills in the @names@ from its checked configuration. Touches only its own VM and its own folder; it reads the base
+# The guest of pc-run on the PC: up, status, check, off, folder, setup, layer, layers, forget, remove. pc-run brings it here as a
+# file under its hash and fills in the @names@ from its checked configuration when it runs. Touches only its own VM and its own folder; it reads the base
 # image and never writes it.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -31,6 +31,8 @@ $neighbourNames = @($neighbours | ForEach-Object { $_.vm })
 # A guest above the smallest size leaves what the largest neighbour wants to find.
 $memoryNeighbour = [int64](@(0) + @($neighbours | ForEach-Object { $_.memory }) | Measure-Object -Maximum).Maximum
 $image = '@IMAGE@'
+# Where pc-run brings this script, in the profile of the account: also before there is a $root.
+$scripts = [IO.Path]::Combine([Environment]::GetFolderPath('UserProfile'), '.pc-run')
 $boot = [IO.Path]::Combine($root, 'boot.vhdx')
 $work = [IO.Path]::Combine($root, 'work.vhdx')
 $vmid = [IO.Path]::Combine($root, 'vmid')
@@ -67,7 +69,7 @@ function Get-Guest {
 function Test-Foreign {
     if (@(Get-VM | Where-Object Name -eq $name).Count -ne @(Get-Guest).Count) { return $true }
     if (@(Get-Guest).Count -ne 0) { return $false }
-    $own = '\A(relay\.cs|pc-run-relay\.exe|vmid|key|up\.lock|hold|guest-memory|layers|(boot|work)\.vhdx|(seed|upload|layer)-.*|' + $name + ')\z'
+    $own = '\A(relay\.cs|pc-run-relay(-new)?\.exe|vmid|key|up\.lock|hold|guest-memory|layers|(boot|work)\.vhdx|(seed|upload|layer)-.*|' + $name + ')\z'
     return @(Get-ChildItem -Force -LiteralPath $root | Where-Object Name -notmatch $own).Count -ne 0
 }
 
@@ -208,12 +210,28 @@ function Clear-Uploads {
     }
 }
 
+# Uploads that nobody waits for, and versions of this script that came more than a week ago: one that is still in use comes again
+# with the next command. With $All, for --remove, every one of them and the folder, unless something else lies in it.
+function Clear-Scripts([bool]$All) {
+    if (!(Test-Path -LiteralPath $scripts) -or (Test-Link $scripts)) { return }
+    foreach ($file in [IO.Directory]::GetFiles($scripts)) {
+        $age = [DateTime]::UtcNow - [IO.File]::GetLastWriteTimeUtc($file)
+        $part = [IO.Path]::GetFileName($file)
+        if (($part -cmatch '\Ahost-[0-9a-f]{64}\.ps1\z' -and ($All -or $age.TotalDays -gt 7)) -or
+            ($part -cmatch '\A(upload-pcr-[0-9a-f]{16}\.ps1|busy-pcr-[0-9a-f]{16})\z' -and ($All -or $age.TotalMinutes -gt 15))) {
+            try { Remove-Item -LiteralPath $file } catch {}
+        }
+    }
+    if ($All) { try { [IO.Directory]::Delete($scripts) } catch {} }
+}
+
 # Only our own files, and only while our guest is off.
 function Clear-Leftovers($Machine) {
     # Hyper-V can hold a disk for some seconds after the guest stopped.
     Get-VMHardDiskDrive -VM $Machine | Remove-VMHardDiskDrive
     Invoke-Again { foreach ($path in @($boot, $work) + @(Get-LayerDisks)) { if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path } } }
     Clear-Uploads
+    Clear-Scripts $false
 }
 
 # Whether setup has brought a relay that is not built yet.
@@ -396,8 +414,11 @@ function New-Guest {
 function New-Relay {
     Stop-Relay
     Start-Sleep -Milliseconds 500
-    if (Test-Path -LiteralPath $relay) { Remove-Item -LiteralPath $relay }
-    Add-Type -Path ([IO.Path]::Combine($root, 'relay.cs')) -OutputType ConsoleApplication -OutputAssembly $relay
+    # Under another name until it is whole: a start can be ended in the middle, and half a program would count as a new one.
+    $new = [IO.Path]::Combine($root, 'pc-run-relay-new.exe')
+    foreach ($file in @($new, $relay)) { if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file } }
+    Add-Type -Path ([IO.Path]::Combine($root, 'relay.cs')) -OutputType ConsoleApplication -OutputAssembly $new
+    Move-Item -LiteralPath $new -Destination $relay
 }
 
 function Stop-Guest {
@@ -467,8 +488,9 @@ try {
         if ($state -eq 'Running') { $answer.size = [math]::Round($vm[0].MemoryAssigned / 1GB, 1) }
         if ($now.commit -lt $now.memory) { $answer.commit = [math]::Round($now.commit / 1GB, 1) }
     } else {
-        $lock = Open-StartLock
-        if ($mode -ceq 'up' -and $seed -cmatch '\A[0-9a-f]{16}\z') { $answer = Start-Guest }
+        try { $lock = Open-StartLock } catch [IO.IOException] { $lock = $null }
+        if ($null -eq $lock) { $answer = @{ status = 'starting' } }
+        elseif ($mode -ceq 'up' -and $seed -cmatch '\A[0-9a-f]{16}\z') { $answer = Start-Guest }
         elseif ($mode -cin @('folder', 'setup', 'remove') -and (Test-Foreign)) { $answer = @{ status = 'foreign' } }
         elseif ($mode -ceq 'folder') {
             $answer = @{ status = 'ok' }
@@ -503,4 +525,5 @@ try {
 } finally {
     if ($null -ne $lock) { $lock.Dispose() }
 }
+if ($mode -ceq 'remove' -and $answer.status -cin @('ok', 'missing')) { Clear-Scripts $true }
 Write-Output ('PC-RUN ' + (ConvertTo-Json -Compress -InputObject $answer))

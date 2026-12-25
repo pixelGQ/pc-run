@@ -11,7 +11,7 @@ From nothing to the first job, in about half an hour. Most of it is one download
 5. [Build its system image](#5-build-its-system-image)
 6. [Run a first job](#6-run-a-first-job)
 
-Lost? **`pc-run --check`** works from step 3 on. It names the first thing that is missing and the command that mends it, and it changes nothing.
+Lost? **`pc-run --check`** works from step 3 on. It names the first thing that is missing and the command that mends it. It only looks: all that it brings to the PC is its own script.
 
 ## 1. Prepare the PC
 
@@ -104,7 +104,7 @@ Now `pc-run --check` should say `ok` as far as `Windows PowerShell as the shell 
 pc-run --setup
 ```
 
-It makes the folder `C:\PC-Run\run`, closed to other accounts of the PC, a small program that passes the data on, and a virtual machine that is switched off. It takes seconds and changes nothing else: no firewall rule, no registry key, no service.
+It makes the folder `C:\PC-Run\run`, closed to other accounts of the PC, a small program that passes the data on, and a virtual machine that is switched off. It takes seconds. The script that does this stays in `.pc-run` of your account there. Nothing else changes: no firewall rule, no registry key, no service.
 
 Do not make `C:\PC-Run` by hand. Windows lets every account change what is made directly below `C:\`, so `pc-run` refuses such a folder.
 
@@ -167,7 +167,7 @@ That is all. From now on: `pc-run -- <your command>`.
 
 ## Undo
 
-1. `pc-run --remove` deletes the virtual machine, its small program and `C:\PC-Run\run` with all packages in it.
+1. `pc-run --remove` deletes the virtual machine, its small program, `C:\PC-Run\run` with all packages in it, and its scripts in `.pc-run` of your account on the PC.
 2. `./install.sh --undo` takes the program off the Linux machine. Your settings in `~/.config/pc-run` and the caches in `~/.cache/pc-run` stay; delete them if you want.
 3. What you put on the PC yourself is left. In PowerShell as administrator: `Remove-Item -Recurse -Force C:\PC-Run, ~\pc-run-image-scripts`
 4. If you set up ssh only for this, take your key out of `C:\ProgramData\ssh\administrators_authorized_keys`: whoever has it can still log in to the PC. Hyper-V and the ssh server stay as they are until you turn them off in Windows.

@@ -20,7 +20,7 @@ The system image was also built whole on Windows Server 2025, on a machine of Gi
 
 ## Not tried yet
 
-- **After that run the client was changed in one place:** which `.gitignore` of main decides about new files and about `--get`. Its tests cover that, the PC has not seen it.
+- **The client changed after that run.** 0.1.1 went through its first and last part again on 25 December: installation, `--setup`, the system image, first jobs with their exit codes, `--status`, `--off` and removing everything. Not repeated on a real PC: a project with packages, files brought back, eight jobs side by side, a renewal under a job and `--urgent`. New in 0.1.0 and tried by tests only: which `.gitignore` of main decides about new files and about `--get`. New in 0.1.1 and tried by tests only: how long a command from the queue tries again, the repairs of its security, and which files the recipes take; those of npm and pnpm have built packages with a real Docker.
 - The default settings: the run used 8 processors, the default is 4.
 - A second PC, Windows 10, a PC where something of Windows is missing, days of use.
 - Somebody who follows the guides without knowing the program.

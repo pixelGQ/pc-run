@@ -7,7 +7,7 @@
 - [What goes](#what-goes), [what stays on your machine](#what-stays-on-your-machine), [who approves](#who-approves)
 - [Known gaps](#known-gaps)
 
-**State:** early. It has run whole on one real PC, once; the client was changed in one place since ([State](docs/state.md)). AI agents have reviewed its security, and what they found is repaired or stands under [Known gaps](#known-gaps); no person has reviewed it.
+**State:** early. It has run whole on one real PC, once; the client has changed since ([State](docs/state.md)). AI agents have reviewed its security, and what they found is repaired or stands under [Known gaps](#known-gaps); no person has reviewed it.
 
 ## Report a hole
 
@@ -33,6 +33,7 @@ Know these too:
 
 - Every program on the PC can reach the relay's loopback port (`relay_port`), or take it while the relay is not running. Both ends therefore prove that they have the key, without sending it, before anything is sent or believed. Without the key a program learns the version of the guest and can keep `pc-run` from getting through, nothing else.
 - Programs that run under your own account on the PC, or as administrator, can read the key.
+- `pc-run` brings its script for the PC as a file into `.pc-run` in the profile of that account. A command reads it, compares the SHA-256 of the bytes that it read and runs those: a file that somebody changed there does not run. The values of your configuration stand in that command and may hold no quote, `$` or other sign that PowerShell reads.
 - Members of the group Hyper-V Administrators can stop, change and look into every virtual machine of the PC. Who may write into the `folder` of one of the `neighbours` can keep the guest off with new files there.
 - A job decides its own exit code and output. What `--get` brings back was written by the job: look at it before you run it.
 - The secret search knows common patterns only. It can miss a secret, see [Known gaps](#known-gaps).
@@ -72,7 +73,7 @@ An exact path in `send` passes rules 3, 4 and 5; a pattern there passes only rul
 
 A command, variable or path with a key or token in it is refused.
 
-To find copies, `pc-run` computes a hash of the originals on your machine at each job. Neither these files nor their hashes are sent or kept.
+To find copies, `pc-run` computes a hash of the originals on your machine at each job. Neither these files nor their hashes are sent or kept. What it found in the files that may go is remembered by their git id, for all projects, and only after it has computed that id from what it read; a repository is refused when `pc-run` reads a file in it where the two differ.
 
 ## Who approves
 
@@ -87,7 +88,9 @@ The jobs do follow that file: its `prepare` runs before each job and its `env` s
 
 `pc-run --forget NAME` takes the approval back, and the layer with the files of main on both machines. The work disk of the guest and its boot CD stay on the PC until the guest starts the next time. The file from before stays beside `environments.json` and still has the entry.
 
-Packages are put together on your Linux machine, in a throwaway container without a folder, a secret or the Docker socket of that machine. It has the network of that machine: it reaches the internet, your local network, what the Linux machine itself offers on the network, its VPN, and in a cloud the address 169.254.169.254, which can hand out keys of the machine's role. [Rules for the firewall](docs/connect-a-project.md#the-network-while-packages-are-built), not tried by us, are meant to close all but the internet. Docker also puts the proxy settings of `~/.docker/config.json` into the container, with the password if one is in them. Install scripts are turned off, npm takes no package from git, and pnpm runs no pnpmfile that the entry does not name; still, count on code of packages running there.
+Packages are put together on your Linux machine, in a throwaway container without a folder, a secret or the Docker socket of that machine. It has the network of that machine: it reaches the internet, your local network, what the Linux machine itself offers on the network, its VPN, and in a cloud the address 169.254.169.254, which can hand out keys of the machine's role. [Rules for the firewall](docs/connect-a-project.md#the-network-while-packages-are-built), not tried by us, are meant to close all but the internet. Docker also puts the proxy settings of `~/.docker/config.json` into the container, with the password if one is in them. Install scripts are turned off, npm takes no package from git, and pnpm runs no pnpmfile unless the entry names one itself; then also those that `pnpm-workspace.yaml` names. Still, count on code of packages running there.
+
+**What `pc-run` does not check:** from which hosts npm and pnpm fetch, whether the lock file has a checksum for each package, and whether pnpm takes one from a git repository. They take what the lock file says, and a changed lock file can say something else. `--connect` shows the recipe, not these addresses. So build packages only from a commit whose lock file you trust. pip and uv take only packages with a sha256.
 
 Building packages and sending them is a question of its own. A program that runs under your account can type `yes` into a terminal of its own, just as it can change the file: the approval protects against mistakes and against a repository, not against such a program.
 
@@ -97,7 +100,7 @@ Building packages and sending them is a question of its own. A program that runs
 
 - A branch that has a file of an ignored name committed makes git know it; what you write into that file then goes.
 - **A folder that came with a `.git` of its own**, as in an unpacked archive, is as dangerous for `pc-run` as for git: its `.git/config` can name commands (filters, and since git 2.54 hooks), and also the address of a repository that you approved. As long as a repository is not approved, `--look` and `--connect` start none of its commands; afterwards a job runs the filters, on your Linux machine, as `git status` would. Hooks never run. Clone a repository instead, or read that file first. Files of a project that only look like a git directory are refused.
-- The search for keys and tokens knows common patterns. A password in a sentence, or a token of an unknown service, is not found.
+- The search for keys and tokens knows common patterns. A password in a sentence, or a token of an unknown service, is not found. A `?token=` in an address is found only in the lock files of npm, pnpm, yarn 1 and uv, and after pip's `--index-url`.
 - A changed copy of a held-back file is a new file: only rule 5 can still stop it. The same goes for a copy inside an archive, a picture or another encoding, and archives are not opened.
 - Very small and common contents (an empty file, `{}`) are not treated as copies. Nor does a held-back file count as an original while it has the content of a template on main that may go (a `.env` just made from `.env.example`), or of a file there that `send` frees.
 - **Older history is not searched for originals.** Looked at are main, the merge base, and every commit of your branch. A `.env` that an old commit of main renamed to `notes.txt` is an ordinary file, and only rule 5 can stop it.

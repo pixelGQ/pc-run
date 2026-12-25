@@ -1,6 +1,7 @@
 """Offline tests of pc-run: the configuration, the snapshot, the queue, the framing and what may come back. No PC, no root."""
 import ast
 import contextlib
+import hashlib
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 import io
@@ -18,9 +19,11 @@ import tarfile
 import tempfile
 import threading
 import time
+import tracemalloc
 import types
 import unittest
 import unittest.mock
+import zlib
 
 HERE = Path(__file__).resolve().parent
 
@@ -530,13 +533,37 @@ class SnapshotTest(RepositoryCase):
         for text in ("-----BEGIN PGP PUBLIC KEY BLOCK-----", "age1" + "q3z7" * 14, "AGE-SECRET-KEY-1..."):
             self.assertEqual(client.secret_in(text.encode()), "", text)
 
+    def test_a_login_for_a_registry_of_packages(self):
+        value = "Zk3pq9" * 5
+        address = "https://npm.corp/a.tgz?x=1&access_token=" + value
+        for text in ("//npm.corp/:_authToken=" + value, "'//npm.corp/:_authToken': " + value, "npmAuthToken: " + value, 'npmAuthToken: "%s"' % value, "npmAuthIdent: bot" + ":Zk3pq9x", 'npmAuthIdent: "%s"' % ("Ym90Olpr" * 2),
+                     '"resolved": "%s"' % address, '  resolved "%s#a1"' % address, "resolution: {integrity: sha512-x, tarball: %s}" % address, "--extra-index-url " + address,
+                     'sdist = { url = "%s", hash = "sha256:a" }' % address, "tarball: https://npm.corp/a.tgz?token=" + value):
+            self.assertEqual(client.secret_in(text.encode()), "a login", text)
+        for text in ("npmAuthToken: ${NPM_TOKEN}", "_authToken: process.env.THE_TOKEN_OF_THE_REGISTRY_1", "_authToken: string_without_any_digit_in_it", "npmAuthIdent: ${NPM_IDENT}", "npmAuthIdent: aWordOfLettersWithNoDigit",
+                     '"resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"', '"resolved": "https://npm.corp/a.tgz?token=${TOKEN}"', 'const picture = "%s"' % address):
+            self.assertEqual(client.secret_in(text.encode()), "", text)
+
+    def test_the_search_needs_little_memory(self):
+        """A stranger's repository is searched before the approval, and one file of 60 MB ended that with a MemoryError."""
+        address = b"postgres" + b"://app:Zk3pq9x@"
+        for name, text in (("UTF-16", ("INSERT a line\r\n" * 280_000).encode("utf-16-le")), ("big endian", ("a line\r\n" * 500_000).encode("utf-16-be")),
+                           ("a long host", address + b"a." * 4_000_000 + b"!"), ("a host of one part", address + b"a" * 8_000_000 + b".test")):
+            tracemalloc.start()
+            try:
+                client.secret_in(text)
+                self.assertLess(tracemalloc.get_traced_memory()[1], 5 * len(text), name)  # was 30 to 75 times as much
+            finally:
+                tracemalloc.stop()
+
     def test_a_password_in_an_address(self):
         at = "://%s:%s@%s/db"
-        for user, password, host in (("app", "Zk3_pq9%40x", "db"), ("", "r3dis-pw", "10.0.0.4:6379"), ("bot", "h7Tq2", "localhost")):
+        for user, password, host in (("app", "Zk3_pq9%40x", "db"), ("", "r3dis-pw", "10.0.0.4:6379"), ("bot", "h7Tq2", "localhost"),
+                                     ("me", "hunter22", "my-example.com"), ("me", "hunter22", "notexample.com"), ("me", "hunter22", "example.com.de")):
             self.assertEqual(client.secret_in(("URL=postgres" + at % (user, password, host)).encode()),
                              "a password in an address", (user, host))
         for user, password, host in (("user", "password", "192.168.1.4"), ("app", "app", "db"), ("me", "hunter22", "db.example.com"),
-                                     ("me", "hunter22", "x.test"), ("$USER", "$PASS", "db"), ("u", "${PASS}", "db"),
+                                     ("me", "hunter22", "x.test"), ("me", "hunter22", "a-b.c_d.example.org:5432"), ("me", "hunter22", "example"), ("$USER", "$PASS", "db"), ("u", "${PASS}", "db"),
                                      ("%s", "%s", "%s"), ("u", "%(password)s", "db")):
             self.assertEqual(client.secret_in(("postgres" + at % (user, password, host)).encode()), "", (user, password, host))
         self.assertEqual(client.secret_in(b"see https://host:8080/a and mail me@example.org"), "")
@@ -1470,6 +1497,27 @@ class StrictTest(RepositoryCase):
                 self.assertFalse({"NOTES.md", "customers/new.txt"} & self.files(shot, tree))
             self.assertIn("docs/NOTES.md", self.files(shot, shot.tree))
 
+    def test_an_object_under_a_wrong_id_frees_no_file_of_another_project(self):
+        """Git does not compare them when it reads, and what was found in an object is remembered for every project."""
+        secret = ("x = '%s'\n" % self.token).encode()
+        item = hashlib.sha1(b"blob %d\0" % len(secret) + secret).hexdigest()
+        other = self.root / "other"
+        other.mkdir()
+        git(other, "init", "-q", "-b", "main")
+        place = other / ".git/objects" / item[:2] / item[2:]
+        place.parent.mkdir(exist_ok=True)
+        place.write_bytes(zlib.compress(b"blob 9\0harmless\n"))
+        (other / "a.py").write_text("harmless\n")
+        git(other, "update-index", "--add", "--cacheinfo", "100644,%s,a.py" % item)
+        git(other, "commit", "-qm", "wrong")
+        with self.assertRaisesRegex(client.NotUsed, "damaged: git holds something else under the id of a.py"):
+            client.Snapshot(other, Path(tempfile.mkdtemp(dir=self.root))).take()
+        self.assertNotIn(item, client.Verdicts().known)
+        shot = self.take()  # its old.py has that id
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD:old.py"), item)
+        self.assertIn("old.py (holds a token)", shot.left_out)
+        self.assertNotIn("old.py", self.files(shot, shot.tree))
+
     def watch_reads(self):
         """A PATH whose git writes down each command and each object it is asked for. A filter of the repositories does
         the same with each file that git reads in a worktree."""
@@ -1724,6 +1772,27 @@ class StrictTest(RepositoryCase):
         self.assertEqual(client.given_files(tree(b"docs/../x"), "t", ["lib"]), [])
         for name in (b"docs/../../recipe/npm.sh", b"docs//x", b"docs/.git/config"):
             self.assertRaises(client.Refused, client.given_files, tree(name), "t", ["docs"])
+            self.assertRaises(client.Refused, client.given_files, tree(name), "t", ["docs"], patches=True, left=[])
+
+    def test_a_recipe_of_ours_gets_only_patches_from_a_folder(self):
+        git(self.repo, "remote", "add", "origin", "https://github.com/octo/web.git")
+        given = {"package-lock.json": "{}", "patches/a.patch": "x", "patches/x/b.diff": "x", "patches/x/package-lock.json": "{}", "patches/x/.pnpmfile.cjs": "x", "patches/run.sh": "x"}
+        for path, text in given.items():
+            (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / path).write_text(text)
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "packages")
+        for recipe, wanted in (("npm", {"package-lock.json", "patches/a.patch", "patches/x/b.diff"}), ("mine", set(given))):
+            self.configure({"app": {"repositories": ["octo/web"], "layer": {"recipe": recipe, "inputs": ["package-lock.json", "patches"]}}})
+            with unittest.mock.patch.object(layer, "build", side_effect=layer.Failed("stop")) as build, unittest.mock.patch.dict(sys.modules, layer=layer), \
+                    unittest.mock.patch.object(client, "say") as said, \
+                    working_in(self.repo), self.assertRaises(client.NotUsed):
+                client.build_layer("app", "HEAD")
+            files, named = build.call_args.args[7], build.call_args.args[9]
+            self.assertEqual({path for path, _, _ in files}, wanted)
+            self.assertEqual(named, ["package-lock.json"])
+            words = " ".join(str(call.args[0]) for call in said.call_args_list)
+            self.assertEqual("3 more do not go into the build" in words and "patches/run.sh" in words, recipe == "npm", words)
 
     def test_text_in_utf_16_is_searched_too(self):
         key = "-----BEGIN OPENSSH " + "PRIVATE KEY-----\n"
@@ -2032,6 +2101,38 @@ class LookTest(ProjectCase):
         self.pc_run("--look", code=75)
         self.assertFalse(mark.exists())
 
+    def test_no_missing_object_starts_a_command_of_the_repository(self):
+        """An archive can name the command that fetches one: as its HEAD, or as a list of attributes that is in the index only."""
+        self.write(".gitattributes", "*.md -text\n")
+        git(self.repo, "add", ".gitattributes")
+        git(self.repo, "commit", "-qm", "attributes")
+        mark = self.root / "ran"
+        for key, value in (("core.repositoryFormatVersion", "1"), ("extensions.partialClone", "origin"), ("remote.origin.promisor", "true"),
+                           ("remote.origin.url", "ssh://git@github.com/octo/web.git"), ("core.sshCommand", "touch '%s'; false" % mark)):
+            git(self.repo, "config", key, value)
+        self.configure({"plain": {"repositories": []}})
+        lost, head = git(self.repo, "rev-parse", "HEAD:.gitattributes"), git(self.repo, "rev-parse", "HEAD")
+
+        def look():
+            for words in (["--look"], ["--connect"]):
+                done = subprocess.run([str(HERE / "pc-run"), *words], cwd=self.repo, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+                                      env={"PATH": "%s:%s" % (self.bin, os.environ["PATH"]), "HOME": str(self.root)})
+                self.assertFalse(mark.exists(), done.stdout + done.stderr)
+        (self.repo / ".git/objects" / lost[:2] / lost[2:]).unlink()
+        (self.repo / ".gitattributes").unlink()
+        look()
+        (self.repo / ".git/objects" / head[:2] / head[2:]).unlink()
+        look()
+
+    def test_a_name_in_the_lists_cannot_pass_for_two_or_for_a_reason(self):
+        for name in ("a.key (looks secret), b.key", "c.md, and all others stay", "d\n  e.key"):
+            self.write(name, "x of " + name)
+        git(self.repo, "add", "-A")
+        seen = self.pc_run("--look", "--verbose")
+        for line in ('"a.key (looks secret), b.key" (looks secret)', '"d?  e.key" (looks secret)'.replace("?  ", "? ")):
+            self.assertIn("\n  %s\n" % line, seen)
+        self.assertIn('\n  "c.md, and all others stay" (', seen)
+
     def test_it_names_what_goes_and_what_stays_and_touches_nothing(self):
         for environments in ({"plain": {"repositories": []}}, {"web": {"repositories": ["octo/web"], "keep": ["data/*"], "layer": {"inputs": ["src/a.py"]}}}, None):
             if environments is None:
@@ -2163,7 +2264,7 @@ class LookTest(ProjectCase):
         self.assertIn("no commit yet", self.pc_run("--look", code=78))
 
     def test_what_a_person_should_look_at(self):
-        for name, size, kind in (("a.csv", 1, "a table"), ("x/A.CSV.gz", 1, "a table"), ("db.sqlite3", 1, "a database"), ("prod.dump", 1, "a dump or a backup"),
+        for name, size, kind in (("a.csv", 1, "a table"), ("x/A.CSV.gz", 1, "a table"), ("db.sqlite3", 1, "a database"), ("app.db-wal", 1, "a database"), ("a.db-journal", 1, "a database"), ("a.db3", 1, "a database"), ("a.sqlite-shm", 1, "a database"), ("prod.dump", 1, "a dump or a backup"),
                                  ("migrations/1.sql", 900, ""), ("migrations/2.sql", 200_000, "a dump or a backup"), ("users-export.json", 1, "a dump or a backup"), ("a.sql.gz", 1, "a dump or a backup"),
                                  ("dump.py", 1, ""), ("a.har", 1, "mail or a recording"), ("a.tar.gz", 1, "an archive, which is not opened"), ("logo.png", 2**20, "big"), ("logo.png", 9, "")):
             self.assertEqual(client.notable(name, size), kind, name)
@@ -2531,7 +2632,7 @@ class CheckTest(Case):
         self.bin, self.built = self.root / "bin", self.root / "built"
         self.bin.mkdir()
         self.built.mkdir()
-        self.program("ssh", 'case "$*" in *PSEdition*) echo "PC-RUN Desktop 5";; *" exit") ;; *) cat >%s/script; echo \'PC-RUN {"status":"ok","missing":""}\';; esac' % self.root)
+        self.program("ssh", 'case "$*" in *PSEdition*) echo "PC-RUN Desktop 5";; *" exit"|*"-O check"*) ;; *) echo "$*" >%s/script; echo PC-RUN-BEGIN; echo \'PC-RUN {"status":"ok","missing":""}\';; esac' % self.root)
         self.program("scp", "exit 1")
         self.program("docker", "echo 27.0")
         self.program("mksquashfs", "echo 'mksquashfs version 4.6.1 (2023/03/25)'")
@@ -2574,7 +2675,7 @@ class CheckTest(Case):
         after = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
         script = after.pop(self.root / "script").decode()
         self.assertEqual(after, before)
-        self.assertIn("$mode = 'check'", script)
+        self.assertIn(".Replace('@MODE@', 'check')", script)
         self.program("docker", "exit 1")
         self.assertRegex(self.check(), "Nothing is missing(.*\n)Only for a project with packages: Docker does not run")
 
@@ -2695,6 +2796,22 @@ class LayerTest(Case):
         self.assertTrue(kept.startswith(b"[the output before this is not kept]\n") and output.endswith(kept.split(b"\n", 1)[1]))
         self.assertTrue(str(failed.exception).endswith("line 99999\n"))
 
+    def test_a_file_that_goes_while_docker_counts_ends_no_build(self):
+        asked = []
+
+        def docker(*args, **_):
+            asked.append(args[0])
+            if len(asked) <= failing:
+                raise layer.Failed("lstat: no such file or directory")
+            return "7"
+
+        with unittest.mock.patch.multiple(layer, docker=docker, COUNT_SECONDS=0):
+            failing = 4
+            self.assertEqual((layer.written("c"), len(asked)), (7, 5))
+            asked, failing = [], 99  # a build that keeps Docker from counting has no limit, so it ends
+            self.assertRaises(layer.Failed, layer.written, "c")
+            self.assertEqual(len(asked), 5)
+
     def test_packing_ends_in_time(self):
         real, made = subprocess.Popen, []
         start = lambda argv, **options: made.append(real(["sleep", "50"], **options)) or made[-1]
@@ -2759,17 +2876,18 @@ class LayerTest(Case):
     def test_the_image_of_the_build_is_named_by_its_content(self):
         self.assertRegex((HERE / "layers/Dockerfile").read_text(), r"(?m)^FROM ubuntu:24\.04@sha256:[0-9a-f]{64}$")
 
-    def recipe(self, name, files):
-        """Runs a recipe that comes with pc-run, its folders below a temporary one, with stand-ins for what it downloads. Returns
-        its exit code and output, and a folder with "out", what it handed over."""
+    def recipe(self, name, files, named=None):
+        """Runs a recipe that comes with pc-run, its folders below a temporary one, with stand-ins for what it downloads. named: the files
+        that the entry names one by one, else all. Returns its exit code and output, and a folder with "out", what it handed over."""
         place = Path(tempfile.mkdtemp(dir=self.root))
         for folder in ("tmp", "out", "opt/env", "home", "in/project", "recipe", "bin"):
             (place / folder).mkdir(parents=True)
         for path, text in files.items():
             (place / "in/project" / path).parent.mkdir(parents=True, exist_ok=True)
             (place / "in/project" / path).write_text(text)
+        (place / "in/named").write_text("".join(path + "\0" for path in (files if named is None else named)))
         for file in ("common.sh", name + ".sh"):
-            text = re.sub(r"(?<![\w$/.])/(in/project|opt/env|out|tmp)\b", r"%s/\1" % place, (HERE / "layers" / file).read_text())
+            text = re.sub(r"(?<![\w$/.])/(in/project|in/named|opt/env|out|tmp)\b", r"%s/\1" % place, (HERE / "layers" / file).read_text())
             (place / "recipe" / file).write_text(text)
         with open(place / "recipe/common.sh", "a") as common:
             common.write('get() { [[ $3 =~ ^[0-9a-f]{64}$ ]] && cp "%s/pnpm.tgz" "$1"; }\nfetch_node() { mkdir -p "$2/bin"; }\n' % place)
@@ -2815,6 +2933,22 @@ class LayerTest(Case):
         code, text, place = self.recipe("pnpm", {**files, "pnpm-lock.yaml": "lockfileVersion: '6.0'\n"})
         self.assertTrue(code and "not of version 9.0" in text and not (place / "ran").exists(), text)
 
+    def test_a_file_that_only_lies_in_a_folder_of_the_entry_starts_nothing(self):
+        lock, line = "lockfileVersion: '9.0'\n", "--hash=sha256:" + "b" * 64
+        trap = {"patches/x/pnpm-lock.yaml": lock, "patches/x/.pnpmfile.cjs": "", ".pnpmfile.cjs": ""}
+        code, text, place = self.recipe("pnpm", {"pnpm-lock.yaml": lock, **trap}, ["pnpm-lock.yaml"])
+        self.assertEqual(code, 0, text)
+        self.assertEqual(["--ignore-pnpmfile" in row for row in (place / "ran").read_text().splitlines()], [True])
+        code, text, place = self.recipe("npm", {"package-lock.json": "{}", "patches/x/package-lock.json": "{}"}, ["package-lock.json"])
+        self.assertEqual((code, (place / "ran").read_text()), (0, "npm ci --loglevel=error\n"), text)
+        code, text, place = self.recipe("pip", {"a.txt": "b==2 " + line, "patches/x.txt": "c==2 " + line}, ["a.txt"])
+        self.assertEqual((code, (place / "pip").read_text().split()[0], "c==2" in (place / "pip").read_text()), (0, "b==2", False), text)
+        code, text, place = self.recipe("uv", {"app/uv.lock": "", "patches/uv.lock": ""}, ["app/uv.lock"])
+        self.assertEqual(code, 0, text)
+        for name, file in (("npm", "package-lock.json"), ("pnpm", "pnpm-lock.yaml"), ("pip", "a.txt"), ("uv", "uv.lock")):
+            code, text, place = self.recipe(name, {"patches/" + file: lock}, [])
+            self.assertTrue(code and 'among the "inputs"' in text, text)
+
     def test_the_recipes_for_python_install_only_what_has_a_hash(self):
         line = "b==2 --hash=sha256:%s" % ("b" * 64)
         code, text, place = self.recipe("pip", {"requirements.txt": line, "more/dev.txt": line.replace("b==", "c==")})
@@ -2834,10 +2968,11 @@ class LayerTest(Case):
         self.assertTrue(self.recipe("uv", {"uv.lock": "", "a/uv.lock": ""})[0])
 
     def test_the_container_gets_the_recipe_and_the_named_files_only(self):
-        layer.write_inputs(self.root / "in.tar", "app", [("a/lock", "100644", b"x"), ("a/run", "100755", b"y")])
+        layer.write_inputs(self.root / "in.tar", "app", [("a/lock", "100644", b"x"), ("a/run", "100755", b"y")], ["a/lock"])
         with tarfile.open(self.root / "in.tar") as tar:
             self.assertEqual({entry.name: entry.mode for entry in tar if entry.name.startswith("project/")},
                              {"project/a/lock": 0o644, "project/a/run": 0o755})
+            self.assertEqual(tar.extractfile("named").read(), b"a/lock\0")
             self.assertEqual({name for name in tar.getnames() if name.startswith("recipe/")},
                              {"recipe/" + name for name in ("Dockerfile", "common.sh", "app.sh", "app-requirements.txt")})
 
@@ -3453,36 +3588,283 @@ class JobTest(Case):
                     client.main(argv)
         self.assertIn("a fault that people have", client.__doc__)
 
-    def test_clients_share_one_connection_and_a_script_arrives_whole_or_not_at_all(self):
-        # A stand-in for ssh: the connection is a file, making it takes a moment, each one made is a line.
-        (self.root / "ssh").write_text(
-            '#!/bin/sh\ncase "$*" in\n*"-O check"*) test -e "%(r)s/up" ;;\n*-fN*) sleep 0.4; echo made >>"%(r)s/made"; touch "%(r)s/up" ;;\n'
-            '*) for word; do :; done; echo "$word" >"%(r)s/start"; cat >"%(r)s/input"; echo "PC-RUN {}" ;;\nesac\n' % {"r": self.root})
-        (self.root / "ssh").chmod(0o755)
-        with unittest.mock.patch.dict(client.os.environ, {"PATH": "%s:%s" % (self.root, os.environ["PATH"]),
-                                                          "XDG_RUNTIME_DIR": str(self.root)}):
+    # A PC made of files. "shared" and "alone" say how it takes a session over that connection: ok, full (refused at once), hang (never
+    # begins), stuck (begins, never ends). A script that waits for the end of its input waits for ever, as Windows' ssh now and then
+    # does not pass it on. "log" has a line for every step.
+    SSH = """#!/bin/bash
+cd "$PC_ROOT"; said="${@: -1}"; way=shared; [[ "$*" == *ControlPath=none* ]] && way=alone
+name=$(grep -o "pcr-[0-9a-f]\\{16\\}" <<<"$said" | head -1)
+case "$*" in
+*"-O check"*) [ -e master ] && { echo "Master running (pid=$(cat master))" >&2; exit 0; }; exit 255 ;;
+*"-O stop"*) echo "stop $(cat master)" >>log; rm -f master; exit 0 ;;
+*-fN*) sleep 0.3; echo made >>log; echo $$ >master; echo ok >shared; exit 0 ;;
+*Stop-Process*) echo "$name" >>asked; [ -e "folder/busy-$name" ] || echo "$name" >>ended; exit 0 ;;
+*findstr*) echo "waits for its input" >>log; exec sleep 60 ;;
+esac
+how=$(cat $way); echo "$way $how" >>log
+[ "$how" = full ] && exit 255
+echo "$name" >>began; [ "$how" = hang ] && exec sleep 60
+echo PC-RUN-BEGIN; mkdir -p folder
+hash=$(grep -o "'[0-9a-f]\\{64\\}'" <<<"$said" | tr -d "'")
+for file in "host-$hash.ps1" "upload-$name.ps1"; do
+  [ -e "folder/$file" ] && [ "$(sha256sum <"folder/$file" | cut -c1-64)" = "$hash" ] && { [ "$file" = "host-$hash.ps1" ] || mv -f "folder/$file" "folder/host-$hash.ps1"; found=1; break; }
+done
+[ -z "$found" ] && { echo "PC-RUN-FILE $(cat where)"; exit 0; }
+grep -q "'1' -eq '1'" <<<"$said" && touch "folder/busy-$name"
+[ "$how" = stuck ] && exec sleep 60
+[ "$how" = held ] && { echo 'PC-RUN {"status": "starting"}'; exit 0; }
+grep -o "Replace('@[A-Z_]*@', '[^']*')" <<<"$said" >values
+echo "$name" >>through; echo 'PC-RUN {"status": "ok"}'
+"""
+    SCP = """#!/bin/bash
+cd "$PC_ROOT"; way=shared; [[ "$*" == *ControlPath=none* ]] && way=alone
+echo "copy $way" >>log; [ "$(cat $way)" = ok ] || exit 255
+echo "${@: -1}" >target; [ -e lost ] || cp "${@: -2:1}" "folder/$(basename "${@: -1}")"
+"""
+
+    @contextlib.contextmanager
+    def files_as_pc(self, shared="ok", alone="ok", begin=(1, 3)):
+        shutil.rmtree(self.root / "pc", ignore_errors=True)
+        root = self.root / "pc"
+        root.mkdir()
+        for name, text in (("ssh", self.SSH), ("scp", self.SCP), ("shared", shared), ("alone", alone), ("master", "77"), ("log", ""), ("where", "C:\\x\\.pc-run")):
+            (root / name).write_text(text)
+        for name in ("ssh", "scp"):
+            (root / name).chmod(0o755)
+        with unittest.mock.patch.dict(client.os.environ, {"PATH": "%s:%s" % (root, os.environ["PATH"]), "PC_ROOT": str(root), "XDG_RUNTIME_DIR": str(root)}), \
+                unittest.mock.patch.object(client, "BEGIN_SECONDS", begin, create=True):
+            yield root, [*client.SSH, "-o", "ControlPath=%s/pc-run/%%C" % root], lambda name: (root / name).read_text().split("\n")[:-1] if (root / name).exists() else []
+
+    def ended(self, lines, count):
+        """What the second commands were asked to end; they run by themselves, so it may take a moment."""
+        for _ in range(100):
+            if len(lines("ended")) >= count:
+                break
+            time.sleep(0.05)
+        return lines("ended")
+
+    def test_a_script_does_not_depend_on_the_end_of_its_input(self):
+        with self.files_as_pc() as (root, options, lines):
+            started = time.monotonic()
+            self.assertEqual(client.host(options, "status", layers=("a-1", "b-2"), timeout=4), {"status": "ok"})
+            self.assertEqual(client.host(options, "up", "0123456789abcdef", "0123-45", timeout=4), {"status": "ok"})
+            self.assertLess(time.monotonic() - started, 4)
+            self.assertEqual(lines("log"), ["shared ok", "copy shared", "shared ok", "shared ok"])  # the file travels once
+            self.assertIn("Replace('@MODE@', 'up')\nReplace('@SEED@', '0123456789abcdef')\nReplace('@UPLOAD@', '0123-45')", (root / "values").read_text())
+            (file,), whole = (root / "folder").iterdir(), (HERE / "host.ps1").read_bytes()
+            self.assertEqual((file.read_bytes(), file.name), (whole, "host-%s.ps1" % hashlib.sha256(whole).hexdigest()))
+            file.write_bytes(whole.replace(b"guest", b"other", 1))  # somebody else on the PC changed it: it does not run
+            self.assertEqual(client.host(options, "status", timeout=4), {"status": "ok"})
+            self.assertEqual((file.read_bytes(), lines("log")[4:]), (whole, ["shared ok", "copy shared", "shared ok"]))
+            self.assertEqual(self.ended(lines, 0), [])
+
+    def test_a_full_or_dead_shared_connection_costs_seconds_and_is_given_up(self):
+        for how, least, most in (("full", 0, 1), ("hang", 1, 2.5)):
+            with self.subTest(how), self.files_as_pc(shared=how) as (root, options, lines):
+                started = time.monotonic()
+                self.assertEqual(client.host(options, "status", timeout=4), {"status": "ok"})
+                self.assertGreaterEqual(time.monotonic() - started, least)
+                self.assertLess(time.monotonic() - started, most + 1.5)
+                self.assertEqual(lines("log"), ["shared " + how, "stop 77", "alone ok", "copy alone", "alone ok"])
+                hung = [name for name in lines("began") if name not in lines("through") and lines("began").count(name) == 1]
+                self.assertEqual(self.ended(lines, len(hung)), hung)  # what hangs there is ended, and nothing else
+                self.assertEqual(len(hung), how == "hang")
+                client.shared_connection()
+                self.assertEqual(lines("log")[-1], "made")  # the next command gets a new one
+        with self.files_as_pc(shared="full") as (root, options, lines):
+            with unittest.mock.patch.object(client, "master", side_effect=[77, None, 78]):  # another command did it already
+                client.host(options, "status", timeout=4)
+            self.assertNotIn("stop 77", lines("log"))
+
+    def test_a_pc_that_begins_nothing_is_given_up_after_seconds(self):
+        for shared, alone, count in (("hang", "hang", 2), ("full", "full", 0)):
+            with self.subTest(shared), self.files_as_pc(shared, alone, (0.5, 1)) as (root, options, lines):
+                started = time.monotonic()
+                with self.assertRaisesRegex(client.NotUsed, "began no script, over two connections"):
+                    client.host(options, "status", timeout=30)
+                self.assertLess(time.monotonic() - started, 4)
+                self.assertEqual(sorted(self.ended(lines, count)), sorted(lines("began")))
+                self.assertEqual(len(lines("began")), count)
+
+    def test_what_begins_and_hangs_is_ended_on_the_pc_when_the_client_gives_up_or_is_ended(self):
+        with self.files_as_pc() as (root, options, lines):
+            client.host(options, "status", timeout=4)
+            (root / "shared").write_text("stuck")
+            with self.assertRaisesRegex(client.NotUsed, "did not answer in 1 s"):
+                client.host(options, "status", timeout=1)
+            self.assertEqual(self.ended(lines, 1), lines("began")[-1:])
+            child = subprocess.Popen([str(HERE / "pc-run"), "--status"], env={**os.environ, "HOME": str(self.root)}, stdout=subprocess.DEVNULL)
+            count = len(lines("began"))
+            for _ in range(200):
+                if len(lines("began")) > count:
+                    break
+                time.sleep(0.05)
+            time.sleep(0.2)
+            child.terminate()
+            self.assertEqual(child.wait(10), 143)
+            self.assertEqual(self.ended(lines, 2), lines("began")[-2:])
+
+    def test_a_step_that_hangs_with_the_lock_is_ended_by_the_next_that_waits_for_it(self):
+        """Nobody gives up on it, so nobody would look for what is older than 15 minutes."""
+        self.assertIn("catch [IO.IOException] { $lock = $null }\n        if ($null -eq $lock) { $answer = @{ status = 'starting' } }", (HERE / "host.ps1").read_text())
+        with self.files_as_pc() as (root, options, lines):
+            client.host(options, "status", timeout=4)
+            self.assertEqual(lines("asked"), [])
+            (root / "shared").write_text("held")
+            with self.assertRaisesRegex(client.NotUsed, "another command has been starting") as raised, unittest.mock.patch.object(client, "seed_facts", return_value={"layers": {}}):
+                client.start_guest(options, "0" * 16)
+            self.assertTrue(raised.exception.full)  # so it is worth to wait for
+            for _ in range(100):
+                if lines("asked"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(len(lines("asked")), 1)
+            self.assertNotIn(lines("asked")[0], lines("began"))  # its own scripts and those of others go on
+
+    def test_whether_a_script_is_busy_is_asked_when_its_process_is_found(self):
+        """Asked before the list, it could begin in between and be ended in the middle."""
+        before, _, chosen = client.END.partition("Where-Object {")
+        self.assertNotIn("busy-", before)
+        self.assertIn("-like '*@NAME@*' -and ![IO.File]::Exists($d + '\\busy-@NAME@')", chosen.partition("ForEach-Object")[0])
+
+    def test_a_file_made_to_keep_the_search_busy_does_not(self):
+        """A pattern that reads the same text once for each place where it could begin needs hours for one file of 5 MB."""
+        begun = time.monotonic()
+        for text in (b"-eyJ", b"_eyJaaaaaaaaaaaaaaaaaaaa", b"-----BEGIN ", b"://a:", b"tskey-a ", b"\n", b" ", b"\0a"):
+            for _, pattern in client.CONTENT:
+                self.assertIsNone(pattern.search(text * (1_000_000 // len(text))), text)
+        self.assertLess(time.monotonic() - begun, 20)
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        for text in (b"eyJ" + b"abcdefg1" * 500_000, b"-eyJ" * 1_000_000, b".eyJabcdefghijklmnopq" * 200_000):  # the first is as a source map in a line
+            for _, pattern in client.CONTENT:
+                self.assertIsNone(pattern.search(text))
+        self.assertLess(tracemalloc.get_traced_memory()[1], 30 * 1024**2)  # the texts themselves have 4 MB each
+        part = b"abcdefghijklmnop-qrs_tuv"
+        for before in (b"", b"token-", b"x-eyJ-", b"-eyJ" * 3 + b"-"):  # and a token is still found, also after such a row
+            self.assertTrue(any(pattern.search(before + b"eyJ" + part + b".eyJ" + part + b"." + part * 2) for _, pattern in client.CONTENT), before)
+
+    def test_a_mode_that_must_not_stop_in_the_middle_is_left_alone_on_the_pc(self):
+        """Between the making of the virtual machine and the note of its id, for example."""
+        modes = set(re.findall(r"\$mode -ceq '([a-z]+)'", (HERE / "host.ps1").read_text()))
+        self.assertEqual(modes - client.MAY_END, {"folder", "setup", "layer", "forget", "off", "remove"})
+        with self.files_as_pc() as (root, options, lines):
+            client.host(options, "status", timeout=4)
+            (root / "shared").write_text("stuck")
+            for mode in sorted(modes):
+                with self.subTest(mode), self.assertRaisesRegex(client.NotUsed, "did not answer in 1 s" + (r" \(%s\)$" % mode if mode in client.MAY_END else ".*goes on there by itself")):
+                    client.host(options, mode, timeout=1)
+                name = lines("began")[-1]
+                for _ in range(100):
+                    if name in lines("asked"):
+                        break
+                    time.sleep(0.05)
+                time.sleep(0.1)
+                self.assertEqual(name in lines("ended"), mode in client.MAY_END, mode)
+
+    def test_a_script_that_does_not_arrive_is_no_script_that_does_not_begin(self):
+        with self.files_as_pc() as (root, options, lines):
+            (root / "lost").touch()  # scp says yes, and the file lies somewhere else
+            with self.assertRaisesRegex(client.NotUsed, "PowerShell began on the PC, but the script .* did not arrive in the folder .pc-run"):
+                client.host(options, "status", timeout=4)
+            self.assertRegex((root / "target").read_text(), r"^nowhere.invalid:C:/x/.pc-run/upload-pcr-[0-9a-f]{16}.ps1$")
+            (root / "lost").unlink()
+            for where in ("C:\\x y\\.pc-run", "C:\\x\u00e4\\.pc-run", ""):  # what a shell there could read as something else
+                (root / "where").write_text(where)
+                shutil.rmtree(root / "folder", ignore_errors=True)
+                self.assertEqual(client.host(options, "status", timeout=4), {"status": "ok"})
+                self.assertRegex((root / "target").read_text(), r"^nowhere.invalid:.pc-run/upload-")
+
+    def test_a_slow_start_has_its_time(self):
+        limits = []
+
+        def host(options, mode, *_, timeout=90, **__):
+            limits.append((mode, timeout))
+            return {"status": "seed"} if len(limits) == 1 else {"status": "running", "started": True}
+        with unittest.mock.patch.multiple(client, host=host, copy=lambda *_: None, say=lambda *_: None, seed_facts=lambda: {"layers": {}}):
+            client.start_guest([], "v")
+        self.assertEqual(limits, [("up", 150), ("up", 150)])
+
+    def test_a_copy_that_the_shared_connection_refuses_goes_over_one_of_its_own(self):
+        with self.files_as_pc(shared="full") as (root, options, lines):
+            (root / "scp").write_text(self.SCP.split("[ \"$(cat")[0] + "[ \"$(cat $way)\" = ok ]\n")
+            client.copy(options, HERE / "relay.cs", "relay.cs")
+            self.assertEqual(lines("log"), ["copy shared", "copy alone"])
+            (root / "alone").write_text("full")
+            with self.assertRaisesRegex(client.NotUsed, "copying relay.cs to the PC failed"):
+                client.copy(options, HERE / "relay.cs", "relay.cs")
+
+    def test_a_command_for_the_pc_is_plain_and_short_enough(self):
+        with self.files_as_pc() as (root, options, lines):
+            for script, values, words in (("a\n\u00e4", {}, "not plain ASCII"), ("a\0", {}, "not plain ASCII"), ("a\r\nb", {}, "not plain ASCII"),
+                                          ("a", {"X": "b'; exit"}, "X for the script"), ("a", {"X": "$b"}, "X for the script"), ("a", {"X": 'b"'}, "X for the script"), ("a", {"X": "b" * 20000}, "too long")):
+                with self.assertRaisesRegex(client.Refused, words):
+                    client.powershell(options, script, 4, values)
+            self.assertEqual(lines("log"), [])
+        self.assertNotIn('"', client.START + client.END)  # sshd changes them
+        for text in (client.START, client.END):
+            self.assertNotRegex(text, "(?i)encoded|base64|gzip|deflate|invoke-expression|iex")
+
+    def test_clients_share_one_connection(self):
+        with self.files_as_pc() as (root, options, lines):
+            (root / "master").unlink()
             threads = [threading.Thread(target=client.shared_connection) for _ in range(6)]
             for thread in threads:
                 thread.start()
             for thread in threads:
                 thread.join(20)
-            self.assertEqual((self.root / "made").read_text(), "made\n")
-            self.assertEqual(client.host([], "status"), {})
-            self.assertEqual((self.root / "start").read_text(), "$text = @(findstr.exe '^'); if ($text[-1] -ceq '#END') "
-                             "{ & ([scriptblock]::Create($text -join [char]10)) }\n")
-            sent = (self.root / "input").read_text()
-            self.assertTrue(sent.startswith("# The guest of pc-run on the PC") and sent.endswith(" $answer))\n#END\n"))
-            (self.root / "input").unlink()
-            client.powershell([], "a" * 8000, 9)
-            self.assertEqual((self.root / "input").read_text(), "a" * 8000 + "\n#END\n")
-            (self.root / "input").unlink()
-            for script, words in (("a\n" + "b" * 8001, "line 2 of the script for the PC has 8001 characters"),
-                                  ("a\n\u00e4", "line 2 of the script for the PC is not plain ASCII"), ("a\0", "not plain ASCII"),
-                                  ("a\r\nb", "not plain ASCII")):
-                with self.assertRaises(client.Refused) as refused:
-                    client.powershell([], script, 9)
-                self.assertIn(words, str(refused.exception))
-            self.assertFalse((self.root / "input").exists())
+            self.assertEqual(lines("log"), ["made"])
+
+    def test_who_had_a_place_in_the_queue_waits_twenty_minutes_for_the_guest_and_keeps_its_age(self):
+        git(self.root, "init", "-q")
+        shot = types.SimpleNamespace(left_out=set(), names=set(), new=[], unknown=[], no_way_back=lambda *_, **__: "", ignored_paths=list, tree="a", head="b", base="c")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        gone = client.NotUsed("the PC did not answer (up)")
+        for had, wait, tried in ((False, None, 1), (True, None, 81), (True, 5, 21), (False, 5, 21)):  # every 15 s
+            clock, ages = [1000.0], []
+
+            def run_job(options, top, snapshot, job, tries):
+                ages.append(job["waited"])
+                if len(ages) == 1 and had:
+                    tries["placed"] = 1
+                    clock[0] += 900  # in the queue
+                raise gone
+            options = types.SimpleNamespace(env=[], pictures=None, get=[], minutes=15, old_deps=False, wait=wait, urgent="", verbose=False)
+            with self.subTest(had=had, wait=wait), \
+                    unittest.mock.patch.multiple(client, run_job=run_job, quiet_warm=lambda: None, say=lambda *_: None, PAUSE=self.root / "none", snapshot_of=lambda *_: shot,
+                                                 configuration=lambda top: {"environment": "web", "send": [], "ignored": False, "layer": None}), \
+                    unittest.mock.patch.multiple(client.time, monotonic=lambda: clock[0], sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds)):
+                self.assertRaises(client.NotUsed, client.run, options, "true")
+                self.assertEqual(len(ages), tried)
+                self.assertEqual(ages[1:3], [915, 930] if had else [15, 30] if wait else [])
+
+    def test_a_new_place_in_the_queue_starts_the_twenty_minutes_anew(self):
+        guest = unittest.mock.Mock(outdated=False)
+        news = json.dumps({"place": 3, "waiting": 4, "running": []}).encode()
+        guest.receive.side_effect = [(b"N", b'{"have": []}'), (b"Q", news), (b"Q", news.replace(b"3", b"2")), client.Lost()]
+        tries = {"started": 0}
+        with unittest.mock.patch.multiple(client, connect=lambda *_: guest, seed_facts=dict, leave_queue_at_pause=lambda *_: None, say=lambda *_: None), self.assertRaises(client.Lost):
+            client.run_job(types.SimpleNamespace(pictures=None), self.root, unittest.mock.Mock(pack=lambda *_: b""), {"environment": "web", "layer": None, "get": [], "clock": 0}, tries)
+        self.assertEqual(tries["placed"], 1)
+        git(self.root, "init", "-q")
+        shot = types.SimpleNamespace(left_out=set(), names=set(), new=[], unknown=[], no_way_back=lambda *_, **__: "", ignored_paths=list, tree="a", head="b", base="c")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        clock, places = [1000.0], []
+
+        def run_job(options, top, snapshot, job, tries):
+            if len(places) < 7:  # each time 25 minutes in the queue, then the guest leaves
+                tries["placed"] = len(places) + 1
+                places.append(clock[0])
+                clock[0] += 1500
+                raise client.NotUsed("gone")
+            return 0
+        options = types.SimpleNamespace(env=[], pictures=None, get=[], minutes=15, old_deps=False, wait=None, urgent="", verbose=False)
+        with unittest.mock.patch.multiple(client, run_job=run_job, quiet_warm=lambda: None, say=lambda *_: None, PAUSE=self.root / "none", snapshot_of=lambda *_: shot,
+                                          configuration=lambda top: {"environment": "web", "send": [], "ignored": False, "layer": None}), \
+                unittest.mock.patch.multiple(client.time, monotonic=lambda: clock[0], sleep=lambda _: None):
+            self.assertEqual(client.run(options, "true"), 0)
 
     def test_environments_and_help_fit(self):
         self.assertLessEqual(len(client.__doc__.strip().splitlines()), 30)
@@ -3742,19 +4124,20 @@ class HostTest(Case):
     def rendered(self, mode="up", **options):
         asked = []
 
-        def run(argv, **given):
-            asked.append((argv, given.get("input", b"").decode("ascii")))
-            return types.SimpleNamespace(returncode=0, stdout=b'PC-RUN {"status":"ok"}\r\n')
+        def powershell(way, script, timeout, values, may_end):
+            for name, value in values.items():
+                script = script.replace("@%s@" % name, str(value))
+            asked.append((script, timeout))
+            return b'PC-RUN-BEGIN\r\nPC-RUN {"status":"ok"}\r\n', 0
 
-        with unittest.mock.patch.object(client.subprocess, "run", run):
+        with unittest.mock.patch.object(client, "powershell", powershell):
             self.assertEqual(client.host([], mode, **options), {"status": "ok"})
         return asked[0]
 
     def test_the_script_holds_the_configuration_and_no_open_name(self):
         self.configure(vm="My-VM", folder="D:/a/b", image="E:/i/u.vhdx", processors=6, memory_gb=7, memory_most_gb=11, memory_free_gb=8, commit_free_gb=2, disk_free_gb=90, relay_port=2000,
                        guest_port=3000, neighbours=[{"vm": "Big", "folder": "C:/Big", "files": "up-*", "memory_gb": 12}, {"vm": "Two"}])
-        argv, text = self.rendered(seed="a" * 16, upload="u-1", layers=["app-" + "b" * 16], digest="c" * 64)
-        self.assertEqual(argv[-2], "nowhere.invalid")
+        text, _ = self.rendered(seed="a" * 16, upload="u-1", layers=["app-" + "b" * 16], digest="c" * 64)
         self.assertNotRegex(text, "@[A-Z_]+@")
         for line in ("$name = 'My-VM'", "$root = 'D:\\a\\b'", "$image = 'E:\\i\\u.vhdx'", "$processors = [int]'6'", "$memorySmallest = [int64]'7' * 1GB",
                      "$memoryLargest = [int64]'11' * 1GB", "$commitLess = $memoryReserve - [int64]'2' * 1GB",
@@ -3778,8 +4161,17 @@ class HostTest(Case):
 
     def test_a_wrong_configuration_stops_before_the_pc_is_asked(self):
         self.configure(vm="x'; Remove-Item C:\\")
-        with unittest.mock.patch.object(client.subprocess, "run", side_effect=AssertionError("asked")), self.assertRaises(client.Refused):
+        with unittest.mock.patch.multiple(client.subprocess, run=unittest.mock.Mock(side_effect=AssertionError("asked")), Popen=unittest.mock.Mock(side_effect=AssertionError("asked"))), \
+                self.assertRaises(client.Refused):
             client.host([], "status")
+
+    def test_half_a_relay_does_not_count_as_a_new_one(self):
+        """The start of the guest builds it too, and that can be ended in the middle."""
+        script = (HERE / "host.ps1").read_text(encoding="ascii")
+        build = script[script.index("function New-Relay"):script.index("function Stop-Guest")]
+        order = [build.index(part) for part in ("Remove-Item -LiteralPath $file", "-OutputAssembly $new", "Move-Item -LiteralPath $new -Destination $relay")]
+        self.assertEqual(order, sorted(order))
+        self.assertNotIn("-OutputAssembly $relay", script)
 
     def test_the_folder_is_closed_to_other_accounts_before_anything_lies_in_it(self):
         steps, answers = [], {"folder": {"status": "ok"}, "setup": {"status": "created"}}

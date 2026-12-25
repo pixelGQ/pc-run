@@ -75,6 +75,15 @@ carry() {  # $1 folder, the rest programs of Ubuntu that the guest lacks: with t
     done
 }
 
+named() {  # $1 pattern: the files with such a name, each with a 0 at its end, that the entry names one by one
+    # A file that only lies in a folder that it names does not count: a branch can put anything there.
+    local path
+    while IFS= read -r -d '' path; do
+        # shellcheck disable=SC2053
+        [[ ${path##*/} != $1 ]] || printf './%s\0' "$path"
+    done </in/named
+}
+
 hand_over() {  # moves the home and the named folders to /out, from where the caller packs them
     rm -rf "$HOME/.npm" "$HOME/.cache/pip"
     mkdir -p /out/home /out/root
