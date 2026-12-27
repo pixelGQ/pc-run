@@ -1,0 +1,68 @@
+# Builds the installer on GitHub's Windows machine, tests it, and installs and removes the program there.
+name: build
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: 0
+  TAURI_CLI: 2.13.1
+  TAURI_CLI_SHA256: b4ecddd30c3150e0c9ca829a2b65d8c56e03adfb94bb9bb2437cafb2c0b32f3c
+defaults:
+  run:
+    shell: bash
+jobs:
+  installer:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Rust, as pinned in rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Tauri CLI
+        run: |
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/tauri.zip" "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v$TAURI_CLI/cargo-tauri-x86_64-pc-windows-msvc.zip"
+          echo "$TAURI_CLI_SHA256 *$(cygpath -u "$RUNNER_TEMP")/tauri.zip" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/tools"
+          unzip -q "$RUNNER_TEMP/tauri.zip" -d "$RUNNER_TEMP/tools"
+          cygpath -w "$(cygpath -u "$RUNNER_TEMP")/tools" >>"$GITHUB_PATH"
+      - name: Form and warnings
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --locked --no-fail-fast -p queue-engine -p queue-core
+      - name: Installer
+        working-directory: src-tauri
+        run: cargo tauri build --ci --bundles nsis -- --locked
+      - name: Install, start, remove
+        shell: pwsh
+        run: ./build/check-installer.ps1 (Get-Item target/release/bundle/nsis/*-setup.exe)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer
+          path: target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+  examples:
+    name: the scripts of the guides
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { on: ubuntu-24.04, shell: pwsh }
+          - { on: windows-2025, shell: pwsh }
+          - { on: windows-2025, shell: powershell }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: build/check-examples.sh ${{ matrix.shell }}

@@ -1,0 +1,15 @@
+name: An idea
+description: Идея или пожелание. English or Russian, as you like.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you want to do that does not work today?
+      description: The situation helps more than a finished solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could it look?

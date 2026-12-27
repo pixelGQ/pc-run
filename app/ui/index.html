@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Test Queue</title>
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="fluent/web-components.min.js"></script>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<!-- Microsoft's Fluent System Icons, see fluent/LICENSE -->
+<svg hidden>
+  <symbol id="i-back" viewBox="0 0 20 20"><path d="M9.16 16.87a.5.5 0 1 0 .67-.74L3.67 10.5H17.5a.5.5 0 0 0 0-1H3.67l6.16-5.63a.5.5 0 0 0-.67-.74L2.24 9.44a.75.75 0 0 0 0 1.11z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 20 20"><path d="M5 2a2 2 0 0 0-2 2v12c0 1.1.9 2 2 2h2a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm8 0a2 2 0 0 0-2 2v12c0 1.1.9 2 2 2h2a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2z"/></symbol>
+  <symbol id="i-resume" viewBox="0 0 20 20"><path d="M17.22 8.68a1.5 1.5 0 0 1 0 2.63l-10 5.5A1.5 1.5 0 0 1 5 15.5v-11A1.5 1.5 0 0 1 7.22 3.2z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 20 20"><path d="M4.5 3C3.67 3 3 3.67 3 4.5v11c0 .83.67 1.5 1.5 1.5h11c.83 0 1.5-.67 1.5-1.5v-11c0-.83-.67-1.5-1.5-1.5z"/></symbol>
+  <symbol id="i-down" viewBox="0 0 16 16"><path d="M3.15 5.65c.2-.2.5-.2.7 0L8 9.79l4.15-4.14a.5.5 0 0 1 .7.7l-4.5 4.5a.5.5 0 0 1-.7 0l-4.5-4.5a.5.5 0 0 1 0-.7"/></symbol>
+  <symbol id="i-up" viewBox="0 0 16 16"><path d="M3.15 10.35c.2.2.5.2.7 0L8 6.21l4.15 4.14a.5.5 0 0 0 .7-.7l-4.5-4.5a.5.5 0 0 0-.7 0l-4.5 4.5a.5.5 0 0 0 0 .7"/></symbol>
+  <symbol id="i-plan" viewBox="0 0 20 20"><path d="M4.5 7a.5.5 0 0 0 0 1h4a.5.5 0 0 0 0-1zM9 9.5c0-.28.22-.5.5-.5h4a.5.5 0 0 1 0 1h-4a.5.5 0 0 1-.5-.5m3.5 1.5a.5.5 0 0 0 0 1h3a.5.5 0 0 0 0-1zm-8-7A2.5 2.5 0 0 0 2 6.5v7A2.5 2.5 0 0 0 4.5 16h11a2.5 2.5 0 0 0 2.5-2.5v-7A2.5 2.5 0 0 0 15.5 4zM3 6.5C3 5.67 3.67 5 4.5 5H7v1h1V5h4v3h1V5h2.5c.83 0 1.5.67 1.5 1.5v7c0 .83-.67 1.5-1.5 1.5H13v-2h-1v2H8V9H7v6H4.5A1.5 1.5 0 0 1 3 13.5z"/></symbol>
+  <symbol id="i-today" viewBox="0 0 20 20"><path d="M10 4a6 6 0 1 1-5.98 5.54.5.5 0 1 0-1-.08L3 10a7 7 0 1 0 2-4.9V3.5a.5.5 0 0 0-1 0v3c0 .28.22.5.5.5h3a.5.5 0 0 0 0-1H5.53c1.1-1.23 2.7-2 4.47-2m0 2.5a.5.5 0 0 0-1 0v4c0 .28.22.5.5.5h3a.5.5 0 0 0 0-1H10z"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 20 20"><path d="M1.91 7.38A8.5 8.5 0 0 1 3.7 4.3a.5.5 0 0 1 .54-.13l1.92.68a1 1 0 0 0 1.32-.76l.36-2a.5.5 0 0 1 .4-.4 9 9 0 0 1 3.55 0q.32.08.38.4l.37 2a1 1 0 0 0 1.32.76l1.92-.68a.5.5 0 0 1 .54.13 8.5 8.5 0 0 1 1.78 3.08q.08.31-.15.54l-1.56 1.32a1 1 0 0 0 0 1.52l1.56 1.32a.5.5 0 0 1 .15.54 8.5 8.5 0 0 1-1.78 3.08.5.5 0 0 1-.54.13l-1.92-.68a1 1 0 0 0-1.32.76l-.37 2a.5.5 0 0 1-.38.4 8.5 8.5 0 0 1-3.56 0 .5.5 0 0 1-.39-.4l-.36-2a1 1 0 0 0-1.32-.76l-1.92.68a.5.5 0 0 1-.54-.13 8.5 8.5 0 0 1-1.78-3.08.5.5 0 0 1 .15-.54l1.56-1.32a1 1 0 0 0 0-1.52L2.06 7.92a.5.5 0 0 1-.15-.54m1.06 0 1.3 1.1a2 2 0 0 1 0 3.04l-1.3 1.1q.45 1.19 1.25 2.16l1.6-.58a2 2 0 0 1 2.63 1.53l.3 1.67a8 8 0 0 0 2.5 0l.3-1.67a2 2 0 0 1 2.64-1.53l1.6.58a8 8 0 0 0 1.24-2.16l-1.3-1.1a2 2 0 0 1 0-3.04l1.3-1.1a8 8 0 0 0-1.25-2.16l-1.6.58a2 2 0 0 1-2.63-1.53l-.3-1.67a8 8 0 0 0-2.5 0l-.3 1.67A2 2 0 0 1 5.81 5.8l-1.6-.58a8 8 0 0 0-1.24 2.16M7.5 10a2.5 2.5 0 1 1 5 0 2.5 2.5 0 0 1-5 0m1 0a1.5 1.5 0 1 0 3 0 1.5 1.5 0 0 0-3 0"/></symbol>
+  <symbol id="i-good" viewBox="0 0 16 16"><path d="M1 8a7 7 0 1 1 14 0A7 7 0 0 1 1 8m9.85-1.15a.5.5 0 0 0-.7-.7l-2.9 2.9-1.4-1.4a.5.5 0 1 0-.7.7L6.9 10.1c.2.2.5.2.7 0z"/></symbol>
+  <symbol id="i-bad" viewBox="0 0 16 16"><path d="M8 15A7 7 0 1 0 8 1a7 7 0 0 0 0 14M6.35 5.65 8 7.29l1.65-1.64a.5.5 0 0 1 .7.7L8.71 8l1.64 1.65a.5.5 0 0 1-.7.7L8 8.71l-1.65 1.64a.5.5 0 0 1-.7-.7L7.29 8 5.65 6.35a.5.5 0 1 1 .7-.7"/></symbol>
+  <symbol id="i-none" viewBox="0 0 16 16"><path d="M2 8a6 6 0 1 1 12 0A6 6 0 0 1 2 8m6-7a7 7 0 1 0 0 14A7 7 0 0 0 8 1M5 7.5a.5.5 0 0 0 0 1h6a.5.5 0 0 0 0-1z"/></symbol>
+  <symbol id="i-unknown" viewBox="0 0 16 16"><path d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1m0 1a6 6 0 1 0 0 12A6 6 0 0 0 8 2m0 8.5A.75.75 0 1 1 8 12a.75.75 0 0 1 0-1.5M8 4a2 2 0 0 1 1.67 3.09c-.17.25-.42.46-.57.6q-.26.24-.41.54c-.1.22-.19.53-.19 1.02a.5.5 0 0 1-1 0q0-.89.28-1.45c.18-.37.42-.62.62-.82.23-.22.35-.32.46-.47A1 1 0 0 0 9 6a1 1 0 0 0-2 0 .5.5 0 0 1-1 0c0-1.1.9-2 2-2"/></symbol>
+  <symbol id="i-game" viewBox="0 0 20 20"><path d="M6 7.5a.5.5 0 0 1 1 0V9h1.5a.5.5 0 0 1 0 1H7v1.5a.5.5 0 0 1-1 0V10H4.5a.5.5 0 0 1 0-1H6zm9 .5a1 1 0 1 1-2 0 1 1 0 0 1 2 0m-3 4a1 1 0 1 0 0-2 1 1 0 0 0 0 2M2 9.5A5.5 5.5 0 0 1 7.5 4h5a5.5 5.5 0 1 1 0 11h-5A5.5 5.5 0 0 1 2 9.5M7.5 5a4.5 4.5 0 0 0 0 9h5a4.5 4.5 0 1 0 0-9z"/></symbol>
+  <symbol id="i-power" viewBox="0 0 20 20"><path d="M10.5 2.5a.5.5 0 0 0-1 0v6a.5.5 0 0 0 1 0zM13.74 4a.5.5 0 1 0-.5.87 6.5 6.5 0 1 1-6.49 0 .5.5 0 1 0-.5-.87 7.5 7.5 0 1 0 7.5 0"/></symbol>
+  <symbol id="i-language" viewBox="0 0 20 20"><path d="M9.5 2a.5.5 0 0 0 0 1H13v1.86C13 6.03 11.83 7 10.5 7a.5.5 0 0 0 0 1C12.21 8 14 6.74 14 4.86V2.5a.5.5 0 0 0-.5-.5zM7.96 5.3a.5.5 0 0 0-.92 0l-5 12a.5.5 0 1 0 .92.4L4.5 14h6l1.54 3.7a.5.5 0 1 0 .92-.39l-1.66-3.99v-.02zm2.12 7.7H4.92L7.5 6.8zM15.5 2c.28 0 .5.22.5.5V6h1.5a.5.5 0 0 1 0 1H16v6.5a.5.5 0 1 1-1 0v-11c0-.28.23-.5.5-.5"/></symbol>
+  <symbol id="i-on" viewBox="0 0 20 20"><path d="M17.85 2.85a.5.5 0 0 0-.7-.7L14.48 4.8a4.04 4.04 0 0 0-5.33.34l-.3.3a1.5 1.5 0 0 0 0 2.1l3.6 3.6c.58.59 1.52.59 2.1 0l.3-.3a4.04 4.04 0 0 0 .34-5.33zm-4 7.6c-.2.19-.5.19-.7 0l-3.6-3.6c-.19-.2-.19-.5 0-.7l.3-.3a3.04 3.04 0 0 1 4.3 4.3zm-6.3-1.6a1.5 1.5 0 0 0-2.1 0l-.3.3a4.04 4.04 0 0 0-.34 5.33l-2.66 2.67a.5.5 0 0 0 .7.7l2.67-2.66a4.04 4.04 0 0 0 5.33-.34l.3-.3c.59-.58.59-1.52 0-2.1zm-1.4.7c.2-.19.5-.19.7 0l3.6 3.6c.19.2.19.5 0 .7l-.3.3a3.04 3.04 0 1 1-4.3-4.3z"/></symbol>
+  <symbol id="i-off" viewBox="0 0 20 20"><path d="M17.85 2.15c.2.2.2.5 0 .7L16.2 4.52a4.04 4.04 0 0 1-.34 5.33l-.3.3-.3.31c-.42.41-1.08.41-1.5 0L9.55 6.24a1.05 1.05 0 0 1 0-1.48l.6-.61a4.04 4.04 0 0 1 5.34-.34l1.67-1.66c.2-.2.5-.2.7 0m-2.71 2.7a3.04 3.04 0 0 0-4.29 0l-.3.3c-.19.2-.19.5 0 .7l3.6 3.6c.2.19.5.19.7 0l.3-.3a3.04 3.04 0 0 0 0-4.29zm-5.79 3.8c.2.2.2.5 0 .7L7.71 11 9 12.3l1.65-1.65a.5.5 0 0 1 .7.7L9.71 13l.44.45c.59.58.59 1.52 0 2.1l-.3.3a4.04 4.04 0 0 1-5.33.34l-1.67 1.66a.5.5 0 0 1-.7-.7l1.66-1.67a4.04 4.04 0 0 1 .34-5.33l.3-.3a1.5 1.5 0 0 1 2.1 0l.45.44 1.65-1.64c.2-.2.5-.2.7 0m-4.5 6.5a3.04 3.04 0 0 0 4.3 0l.3-.3c.19-.2.19-.5 0-.7l-3.6-3.6c-.2-.19-.5-.19-.7 0l-.3.3a3.04 3.04 0 0 0 0 4.3"/></symbol>
+  <symbol id="i-file" viewBox="0 0 20 20"><path d="M6 2a2 2 0 0 0-2 2v12c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V7.41c0-.4-.16-.78-.44-1.06l-3.91-3.91A1.5 1.5 0 0 0 10.59 2zM5 4a1 1 0 0 1 1-1h4v3.5c0 .83.67 1.5 1.5 1.5H15v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1zm9.8 3h-3.3a.5.5 0 0 1-.5-.5V3.2z"/></symbol>
+  <symbol id="i-warning" viewBox="0 0 20 20"><path d="M7.37 3.56a3 3 0 0 1 5.26 0l5.5 10A3 3 0 0 1 15.5 18h-11a3 3 0 0 1-2.63-4.44zM10 12.75a.75.75 0 1 0 0 1.5.75.75 0 0 0 0-1.5m0-6.25a.5.5 0 0 0-.5.5v4a.5.5 0 0 0 1 0V7a.5.5 0 0 0-.5-.5"/></symbol>
+</svg>
+
+<template id="paused">
+  <div class="act over">
+    <fluent-button appearance="primary" class="big grow" data-do="resume"><svg class="i" slot="start" aria-hidden="true"><use href="#i-resume"/></svg><span data-word="resume"></span></fluent-button>
+    <fluent-button class="big" data-do="extend"><span data-word="more30"></span></fluent-button>
+  </div>
+  <div class="act ending">
+    <fluent-button class="big grow" data-do="stop"><svg class="i" slot="start" aria-hidden="true"><use href="#i-stop"/></svg><span data-word="stop"></span></fluent-button>
+    <fluent-button class="big" data-do="resume"><span data-word="cancel"></span></fluent-button>
+  </div>
+</template>
+
+<main class="view" id="queue" aria-labelledby="queue-title">
+  <div class="scroll" role="region" aria-labelledby="queue-title"><div class="inner">
+    <div id="head">
+      <h1 id="queue-title" tabindex="-1" aria-live="polite"></h1>
+      <p class="soft" id="queue-lead"></p>
+      <p id="rest" role="timer"></p>
+    </div>
+    <div class="act" id="offer">
+      <fluent-menu split class="grow">
+        <fluent-button slot="primary-action" class="big grow" data-do="pause" data-minutes="60"><svg class="i" slot="start" aria-hidden="true"><use href="#i-pause"/></svg><span data-word="pauseHour"></span></fluent-button>
+        <fluent-menu-button slot="trigger" class="big" icon-only></fluent-menu-button>
+        <fluent-menu-list>
+          <fluent-menu-item data-do="pause" data-minutes="30"></fluent-menu-item>
+          <fluent-menu-item data-do="pause" data-minutes="60"></fluent-menu-item>
+          <fluent-menu-item data-do="pause" data-minutes="120"></fluent-menu-item>
+          <fluent-menu-item data-do="pause"></fluent-menu-item>
+        </fluent-menu-list>
+      </fluent-menu>
+    </div>
+    <div class="paused"></div>
+    <div class="act" id="set-up"><fluent-button appearance="primary" class="big grow" data-do="set-up"><span data-word="setUp"></span></fluent-button></div>
+    <p class="error" role="alert"></p>
+    <p class="note" id="note"><svg class="i" aria-hidden="true"><use href="#i-warning"/></svg><span></span></p>
+    <section id="welcome"><h2 data-word="file"></h2><p class="path"></p></section>
+    <section id="running"><h2></h2><ul class="runs"></ul></section>
+    <section id="waiting"><h2></h2><ul class="lines"></ul>
+      <fluent-button appearance="subtle" size="small" id="more" data-do="more"><span></span><svg class="i small" slot="end" aria-hidden="true"><use href="#i-down"/></svg></fluent-button></section>
+    <section id="last"><h2></h2><ul class="lines"></ul></section>
+    <p class="small soft demo"></p>
+  </div></div>
+  <footer>
+    <fluent-button appearance="subtle" data-do="go" data-page="plan"><svg class="i" slot="start" aria-hidden="true"><use href="#i-plan"/></svg><span data-word="plan"></span></fluent-button>
+    <fluent-button appearance="subtle" data-do="go" data-page="today"><svg class="i" slot="start" aria-hidden="true"><use href="#i-today"/></svg><span data-word="today"></span></fluent-button>
+    <fluent-button appearance="subtle" icon-only data-do="go" data-page="settings" data-label="settings"><svg class="i" aria-hidden="true"><use href="#i-settings"/></svg></fluent-button>
+  </footer>
+</main>
+
+<main class="view" id="plan" aria-labelledby="plan-title" hidden>
+  <header>
+    <fluent-button appearance="subtle" icon-only data-do="go" data-page="queue" data-label="back"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></fluent-button>
+    <h1 id="plan-title" tabindex="-1" data-word="plan"></h1>
+  </header>
+  <div class="scroll" role="region" aria-labelledby="plan-title"><div class="inner">
+    <p class="soft" id="plan-lead"></p>
+    <div id="chart">
+      <svg role="img" width="328"><g></g><g></g><svg x="32" width="296"></svg><g></g></svg>
+      <div id="edge" role="slider" tabindex="0"></div>
+    </div>
+    <fieldset id="spans"><i></i>
+      <label><input type="radio" name="span" value="30"><span></span></label>
+      <label><input type="radio" name="span" value="60"><span></span></label>
+      <label><input type="radio" name="span" value="120"><span></span></label>
+      <label><input type="radio" name="span" value="240"><span></span></label>
+    </fieldset>
+    <div class="act" id="offer-until"><fluent-button appearance="primary" class="big grow" data-do="pause-until"><svg class="i" slot="start" aria-hidden="true"><use href="#i-pause"/></svg><span></span></fluent-button></div>
+    <div class="paused"></div>
+    <p class="error" role="alert"></p>
+  </div></div>
+</main>
+
+<main class="view" id="today" aria-labelledby="today-title" hidden>
+  <header>
+    <fluent-button appearance="subtle" icon-only data-do="go" data-page="queue" data-label="back"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></fluent-button>
+    <h1 id="today-title" tabindex="-1" data-word="today"></h1>
+  </header>
+  <div class="scroll" role="region" aria-labelledby="today-title"><div class="inner">
+    <p class="soft" id="today-lead"></p>
+    <ul class="runs"></ul>
+    <p class="small soft" id="today-note"></p>
+    <p class="error" role="alert"></p>
+  </div></div>
+</main>
+
+<main class="view" id="settings" aria-labelledby="settings-title" hidden>
+  <header>
+    <fluent-button appearance="subtle" icon-only data-do="go" data-page="queue" data-label="back"><svg class="i" aria-hidden="true"><use href="#i-back"/></svg></fluent-button>
+    <h1 id="settings-title" tabindex="-1" data-word="settings"></h1>
+  </header>
+  <div class="scroll" role="region" aria-labelledby="settings-title"><div class="inner">
+    <p class="error" role="alert"></p>
+    <section id="own-pause">
+      <h2 data-word="pauses"></h2>
+      <label class="card"><svg class="i" aria-hidden="true"><use href="#i-game"/></svg><div><b data-word="whilePlaying"></b><p class="small soft" data-word="whilePlayingNote"></p></div><fluent-switch id="pause-while-playing"></fluent-switch></label>
+    </section>
+    <section>
+      <h2 data-word="program"></h2>
+      <label class="card"><svg class="i" aria-hidden="true"><use href="#i-power"/></svg><b data-word="autostart"></b><fluent-switch id="autostart"></fluent-switch></label>
+      <div class="card"><svg class="i" aria-hidden="true"><use href="#i-language"/></svg><b data-word="language"></b>
+        <fluent-dropdown size="small" id="language"><fluent-listbox>
+          <fluent-option value="auto"></fluent-option>
+          <fluent-option value="ru" lang="ru">Русский</fluent-option>
+          <fluent-option value="en" lang="en">English</fluent-option>
+        </fluent-listbox></fluent-dropdown></div>
+    </section>
+    <section><h2 data-word="sources"></h2><div id="sources"></div></section>
+    <section>
+      <h2 data-word="files"></h2>
+      <div class="card"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg><div><b data-word="file"></b><p class="path" id="file"></p><p class="error" id="problems"></p></div></div>
+      <div class="card" id="history"><svg class="i" aria-hidden="true"><use href="#i-today"/></svg><div><b data-word="history"></b><p class="small soft" data-word="historyNote"></p><p class="path"></p><p class="error"></p></div></div>
+    </section>
+    <p class="small soft" id="version"></p>
+  </div></div>
+</main>
+</body>
+</html>

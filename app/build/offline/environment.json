@@ -1,0 +1,21 @@
+{
+  "tray": {
+    "repositories": [],
+    "layer": {
+      "inputs": ["Cargo.lock", "rust-toolchain.toml"],
+      "mounts": ["/opt/env", "/usr/share/nsis"]
+    },
+    "env": {
+      "PATH": "/opt/env/bin:/opt/env/rust/bin:/opt/env/llvm/bin:/usr/local/bin:/usr/bin:/bin",
+      "LD_LIBRARY_PATH": "/opt/env/lib",
+      "CARGO_NET_OFFLINE": "true",
+      "CARGO_INCREMENTAL": "0",
+      "XWIN_ARCH": "x86_64",
+      "XWIN_VERSION": "17",
+      "XWIN_SDK_VERSION": "10.0.26100",
+      "XWIN_CRT_VERSION": "14.44.17.14",
+      "XWIN_HTTP_RETRIES": "0",
+      "CI": "true"
+    }
+  }
+}
