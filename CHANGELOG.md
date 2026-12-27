@@ -15,7 +15,7 @@ Update: `git pull`, `./install.sh`, then `pc-run --setup` and `pc-run --refresh`
 
 **The PC**
 
-- **The owner of the PC can pause the jobs there**, with the button of [Test Queue](https://github.com/pixelGQ/test-queue) or any program that writes its small file. No job starts then, running ones end or are stopped at once and begin again later, and the virtual machine gives its memory back. `pc-run` looks for the file without any setting; `"pause_file"` names another place, or `""` turns it off.
+- **The owner of the PC can pause the jobs there**, with the button of [Test Queue](app/README.md) or any program that writes its small file. No job starts then, running ones end or are stopped at once and begin again later, and the virtual machine gives its memory back. `pc-run` looks for the file without any setting; `"pause_file"` names another place, or `""` turns it off.
 - **The jobs in the tray:** with `"tray_port"`, off by default, the PC tells there which jobs run and wait. Every program on the PC can read that list. [Settings for both sides, and who sees what](docs/tray.md).
 - Values in a command that look secret are left out where the queue shows it.
 

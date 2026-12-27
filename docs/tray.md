@@ -1,6 +1,6 @@
 # See your jobs in the tray
 
-[Test Queue](https://github.com/pixelGQ/test-queue) is a small program in the Windows tray. With it you see on the PC which jobs run and wait, and one button gives the PC back to you: jobs wait until you are done. `pc-run` works without it.
+[Test Queue](../app/README.md) is a small program in the Windows tray. With it you see on the PC which jobs run and wait, and one button gives the PC back to you: jobs wait until you are done. `pc-run` works without it.
 
 [Русский](ru/tray.md)
 
@@ -31,7 +31,7 @@ From the next job on, the PC tells its jobs at that port. `--setup` is needed be
 
 ## Settings on the PC
 
-Install [Test Queue](https://github.com/pixelGQ/test-queue#readme) in the Windows account that you use every day. Open its settings file, `%APPDATA%\local.test-queue.tray\settings.json`, and make it this, with your name in place of `NAME`:
+Install [Test Queue](../app/README.md) in the Windows account that you use every day. Open its settings file, `%APPDATA%\local.test-queue.tray\settings.json`, and make it this, with your name in place of `NAME`:
 
 ```json
 {
@@ -52,7 +52,7 @@ If the file has other `sources` or `projects` already, add only the two inner li
 
 **Two accounts.** If `pc-run` logs in with another Windows account than the one you sit at, your account may not write into that folder. Then take a folder that both know, and name it on both sides: `"pause_file": "C:/Tests/pc-run-pause.json"` in `config.json` on Linux, `"C:\\Tests\\pc-run-pause.json"` in the program. The folder must be there, its path may have no spaces, and it may not lie in the `folder` of `pc-run`. Both accounts must be able to read the file and yours to write it. Nobody needs more rights than that.
 
-**Several projects.** All jobs count as the one project `tests` here. With `"owners": { "blog-": "blog" }` in the source, jobs from worktree folders whose names begin with `blog-` belong to the project `blog`. More: [settings of Test Queue](https://github.com/pixelGQ/test-queue/blob/main/docs/settings.md).
+**Several projects.** All jobs count as the one project `tests` here. With `"owners": { "blog-": "blog" }` in the source, jobs from worktree folders whose names begin with `blog-` belong to the project `blog`. More: [settings of Test Queue](../app/docs/settings.md).
 
 ## What the pause does
 
@@ -64,11 +64,11 @@ If the file has other `sources` or `projects` already, add only the two inner li
 - It holds for everybody who runs jobs on this PC with `pc-run` 0.3 or later. `--pause` on Linux holds only for your account there. `pc-run --status` shows both.
 - `--setup`, `--refresh`, `--layer` and the other commands for whoever looks after it do not wait for it.
 
-You can write the file without the program too; its [form](https://github.com/pixelGQ/test-queue/blob/main/docs/pause.md#the-file) is one line of JSON. To look for it, `pc-run` asks the PC over the open ssh connection: once before a job, then every 9 seconds as long as jobs run or wait. `"pause_file": ""` in `config.json` turns that off.
+You can write the file without the program too; its [form](../app/docs/pause.md#the-file) is one line of JSON. To look for it, `pc-run` asks the PC over the open ssh connection: once before a job, then every 9 seconds as long as jobs run or wait. `"pause_file": ""` in `config.json` turns that off.
 
 ## Who can see the jobs
 
-**With `tray_port` every program on the PC can read the list**, those of other Windows accounts too. That is why it is off by default. The port answers on the PC only, not on the network, and it takes no orders. The list holds:
+**With `tray_port` every program on the PC can read the list**, those of other Windows accounts too. That is why it is off by default. The port answers on the PC only, not on the network, and it takes no orders. The [form of the list](../app/docs/greeting.md) is written down for other programs too. It holds:
 
 - the names of your worktree folders and the reasons that you give with `--urgent` and `--first`;
 - the first 60 letters of each command. Values after `=`, after words such as `token` or `password`, and what looks like a key are replaced by `...`. A secret that stands in a command as a plain word is not recognised;
