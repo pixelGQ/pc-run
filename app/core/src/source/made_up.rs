@@ -11,6 +11,8 @@ pub enum Scene {
     Running,
     /// Paused, nothing runs any more.
     Paused,
+    /// The same, until the person goes on.
+    Open,
     /// Paused, the jobs that ran are being waited for.
     Finishing,
     Idle,
@@ -25,9 +27,10 @@ pub enum Scene {
 }
 
 impl Scene {
-    pub const ALL: [(Self, &str); 8] = [
+    pub const ALL: [(Self, &str); 9] = [
         (Self::Running, "running"),
         (Self::Paused, "paused"),
+        (Self::Open, "open"),
         (Self::Finishing, "finishing"),
         (Self::Idle, "idle"),
         (Self::Fresh, "fresh"),
@@ -42,8 +45,9 @@ impl Scene {
 
     pub fn pause(self, now: Seconds) -> Option<Pause> {
         match self {
-            Self::Paused => Some(Pause::new(now, Some(60), false)),
-            Self::Finishing => Some(Pause::new(now, None, false)),
+            Self::Paused => Some(Pause::new(now - 11 * 60, Some(60), false)),
+            Self::Open => Some(Pause::new(now - 11 * 60, Some(12 * 60), false)),
+            Self::Finishing => Some(Pause::new(now - 20, Some(60), false)),
             _ => None,
         }
     }
@@ -87,9 +91,21 @@ impl MadeUp {
             title: title.into(),
             detail: detail.into(),
             at: self.start - minutes * 60,
+            started: Some(self.start - (minutes + 3 + minutes % 4) * 60),
             result,
             ..Ended::default()
         }
+    }
+
+    /// What has ended in the last minutes, for the timetable.
+    fn before(&self) -> Vec<Ended> {
+        vec![
+            self.ended("shop", "Backend tests", "cart", 2, Outcome::Passed),
+            self.ended("blog", "Type check", "search", 5, Outcome::Passed),
+            self.ended("notes", "Pictures", "editor", 9, Outcome::Failed),
+            self.ended("maps", "Site build", "front page", 13, Outcome::Passed),
+            self.ended("shop", "All tests", "PR 201", 16, Outcome::Unknown),
+        ]
     }
 
     fn queue(&self) -> Facts {
@@ -109,9 +125,11 @@ impl MadeUp {
                     self.job("blog", "Backend tests", "search", 30, 2).waits_for(Why::Tree, None, false),
                     self.job("shop", "Pictures", "cart", 5, 1).waits_for(Why::Turn, None, false),
                 ];
+                facts.ended = self.before();
                 facts.holds = vec![share("shop", 12_000), share("blog", 1400)];
             }
-            Scene::Paused => {
+            Scene::Paused | Scene::Open => {
+                facts.ended = self.before().into_iter().map(|job| Ended { at: job.at - 300, ..job }).collect();
                 facts.waiting = vec![
                     self.job("blog", "All tests", "PR 683", 720, 6),
                     self.job("notes", "Windows installer", "version 0.1.1", 540, 9),
@@ -122,15 +140,10 @@ impl MadeUp {
             Scene::Finishing => {
                 facts.running = vec![self.job("shop", "All tests", "checkout, PR 204", 192, 5)];
                 facts.waiting = vec![self.job("blog", "All tests", "PR 683", 720, 6)];
+                facts.ended = self.before();
                 facts.holds = vec![share("shop", 12_000)];
             }
-            Scene::Idle => {
-                facts.ended = vec![
-                    self.ended("shop", "All tests", "checkout, PR 204", 108, Outcome::Passed),
-                    self.ended("blog", "Backend tests", "comments", 110, Outcome::Failed),
-                    self.ended("maps", "Site build", "front page", 119, Outcome::Unknown),
-                ];
-            }
+            Scene::Idle => facts.ended = self.before(),
             Scene::Fresh | Scene::Welcome => {}
             Scene::Silent => facts.answer = Answer::Failed,
             Scene::Crowded => {
@@ -173,7 +186,7 @@ impl MadeUp {
     fn memory(&self) -> Facts {
         let free_mb = match self.scene {
             Scene::Running => 5900,
-            Scene::Paused => 8200,
+            Scene::Paused | Scene::Open => 8200,
             Scene::Finishing | Scene::Crowded => 900,
             Scene::Idle | Scene::Fresh | Scene::Silent | Scene::Welcome => 21_500,
         };

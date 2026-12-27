@@ -4,12 +4,12 @@
 use crate::program::{Ask, Program};
 use crate::{autostart as entry, flyout, tray, words};
 use queue_core::board::Picture;
-use queue_core::desk;
-use queue_core::now;
+use queue_core::desk::{self, Desk};
 use queue_core::settings::Language;
 use queue_core::source::made_up::Scene;
+use queue_core::{Seconds, now};
 use serde::Serialize;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::sync::atomic::Ordering;
 use tauri::{AppHandle, State};
 
@@ -24,6 +24,7 @@ pub struct View {
     settings_file: String,
     settings_exist: bool,
     problems: Vec<String>,
+    trouble: Option<&'static str>,
     autostart: bool,
 }
 
@@ -35,15 +36,16 @@ type Answer = Result<View, Failed>;
 
 /// Fails until the first look is done, and the page asks again.
 fn answer(program: &Program) -> Answer {
-    let (picture, choice, problems) = {
+    let (picture, choice, problems, trouble) = {
         let desk = program.desk();
-        (desk.picture.clone(), desk.settings.language, desk.settings.problems.clone())
+        (desk.picture.clone(), desk.settings.language, desk.settings.problems.clone(), desk.trouble)
     };
     if picture.now == 0 {
         return Err(Failed);
     }
     Ok(View {
-        picture,
+        // The page counts on from here, and the look may be some seconds old.
+        picture: Picture { now: now(), ..picture },
         language: words::language(choice),
         language_choice: choice.word(),
         version: env!("CARGO_PKG_VERSION"),
@@ -51,6 +53,7 @@ fn answer(program: &Program) -> Answer {
         settings_file: program.settings_file.display().to_string(),
         settings_exist: !program.demo && program.settings_file.exists(),
         problems,
+        trouble,
         autostart: if program.demo { program.demo_autostart.load(Ordering::Relaxed) } else { entry::is_on() },
     })
 }
@@ -60,18 +63,21 @@ pub fn view(program: State<'_, Program>) -> Answer {
     answer(&program)
 }
 
+fn switch(app: &AppHandle, program: &Program, how: impl FnOnce(&mut Desk) -> io::Result<()>) -> Answer {
+    how(&mut program.desk()).map_err(|_| Failed)?;
+    tray::show(app);
+    answer(program)
+}
+
+/// `until` in seconds since 1970, or none: until the person goes on. The same command changes the end of a pause.
 #[tauri::command(async)]
-pub fn pause(app: AppHandle, program: State<'_, Program>, minutes: u32) -> Answer {
-    program.desk().pause(minutes, now()).map_err(|_| Failed)?;
-    tray::show(&app);
-    answer(&program)
+pub fn pause(app: AppHandle, program: State<'_, Program>, until: Option<Seconds>) -> Answer {
+    switch(&app, &program, |desk| desk.pause(until, now()))
 }
 
 #[tauri::command(async)]
 pub fn resume(app: AppHandle, program: State<'_, Program>) -> Answer {
-    program.desk().resume(now()).map_err(|_| Failed)?;
-    tray::show(&app);
-    answer(&program)
+    switch(&app, &program, |desk| desk.resume(now()))
 }
 
 #[tauri::command(async)]

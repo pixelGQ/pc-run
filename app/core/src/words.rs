@@ -7,13 +7,31 @@ pub const ENGLISH: &str = "en";
 
 pub struct Menu {
     pub open: &'static str,
+    pub one_hour: &'static str,
+    pub two_hours: &'static str,
+    pub until_resumed: &'static str,
+    pub resume: &'static str,
     pub quit: &'static str,
 }
 
 pub fn menu(language: &str) -> Menu {
     match language {
-        RUSSIAN => Menu { open: "Открыть", quit: "Выйти" },
-        _ => Menu { open: "Open", quit: "Quit" },
+        RUSSIAN => Menu {
+            open: "Открыть",
+            one_hour: "Пауза на 1 час",
+            two_hours: "Пауза на 2 часа",
+            until_resumed: "Пауза, пока не продолжу",
+            resume: "Продолжить тесты",
+            quit: "Выйти",
+        },
+        _ => Menu {
+            open: "Open",
+            one_hour: "Pause for 1 hour",
+            two_hours: "Pause for 2 hours",
+            until_resumed: "Pause until I resume",
+            resume: "Resume the tests",
+            quit: "Quit",
+        },
     }
 }
 

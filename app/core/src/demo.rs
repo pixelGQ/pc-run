@@ -1,6 +1,7 @@
 //! The demo: made-up jobs of made-up projects, a pause that lives in memory, nothing read and nothing written.
 
 use crate::Seconds;
+use crate::board::Ends;
 use crate::pause::PauseStore;
 use crate::settings::{Connector, Kind, Machine, Mark, Project, Settings, Shape};
 use crate::source::Source;
@@ -59,8 +60,23 @@ pub fn today(scene: Scene, now: Seconds) -> Option<Day> {
     Some(day)
 }
 
-pub fn pause(scene: Scene, now: Seconds) -> PauseStore {
-    PauseStore::Memory(scene.pause(now))
+/// In percent of all processors.
+pub fn busy(scene: Scene) -> Option<u8> {
+    match scene {
+        Scene::Running => Some(64),
+        Scene::Finishing => Some(41),
+        Scene::Crowded => Some(100),
+        Scene::Silent => None,
+        _ => Some(3),
+    }
+}
+
+/// The pause, and what the program knows about its end.
+pub fn pause(scene: Scene, now: Seconds) -> (PauseStore, Option<(Seconds, Ends)>) {
+    let pause = scene.pause(now);
+    let ends = if scene == Scene::Open { Ends::Person } else { Ends::Time };
+    let known = pause.as_ref().and_then(|pause| Some((pause.until?, ends)));
+    (PauseStore::Memory(pause), known)
 }
 
 /// The button is offered here without a file behind it.

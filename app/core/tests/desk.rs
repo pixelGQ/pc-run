@@ -1,6 +1,7 @@
-use queue_core::board::Icon;
+use queue_core::board::{Ends, Icon};
 use queue_core::desk::{Desk, Watcher, clean_up, set_up};
 use queue_core::language::LanguageStore;
+use queue_core::pause::Pause;
 use queue_core::settings::{Language, Settings};
 use queue_core::source::Answer;
 use queue_core::source::made_up::Scene;
@@ -13,6 +14,8 @@ mod common;
 use common::Folder;
 
 const NOW: i64 = 1_798_000_000;
+
+const HOUR: i64 = 3600;
 
 /// Its history lies beside the settings.
 fn watcher(file: &Path) -> Watcher {
@@ -59,14 +62,16 @@ fn the_switch() {
     write(false);
     desk.take(watcher.look(NOW), NOW);
     assert!(!desk.picture.can_pause);
-    assert!(desk.pause(60, NOW).is_err() && desk.resume(NOW).is_err());
+    assert!(desk.pause(Some(NOW + HOUR), NOW).is_err() && desk.pause(None, NOW).is_err() && desk.resume(NOW).is_err());
     assert!(!pause.exists());
 
     write(true);
     desk.take(watcher.look(NOW), NOW);
-    assert!(desk.pause(61, NOW).is_err());
+    for until in [NOW - HOUR, NOW, NOW + 59, NOW + 12 * HOUR + 1] {
+        assert!(desk.pause(Some(until), NOW).is_err());
+    }
     assert!(!pause.exists());
-    desk.pause(60, NOW).unwrap();
+    desk.pause(Some(NOW + HOUR), NOW).unwrap();
     assert_eq!(desk.picture.icon, Icon::Paused);
     assert!(pause.exists());
     // Whoever writes the file, the picture follows it.
@@ -81,11 +86,76 @@ fn the_switch() {
     desk.take(late, NOW + 3);
     assert_eq!((desk.picture.pause.clone(), pause.exists()), (None, false));
 
-    desk.pause(720, NOW).unwrap();
+    desk.pause(None, NOW).unwrap();
     clean_up(&file).unwrap();
     assert!(!pause.exists());
     clean_up(&file).unwrap();
     clean_up(&folder.0.join("none.json")).unwrap();
+}
+
+/// Settings with a pause file, and a desk that has looked at them.
+fn ready(folder: &Folder) -> (Watcher, Desk) {
+    let file = folder.0.join("settings.json");
+    let settings = json!({"pause_file": folder.0.join("pause.json"), "pause_readers_installed": true});
+    fs::write(&file, settings.to_string()).unwrap();
+    let mut watcher = watcher(&file);
+    let mut desk = Desk::new(LanguageStore::beside(file));
+    desk.take(watcher.look(NOW), NOW);
+    (watcher, desk)
+}
+
+fn pause(since: i64, until: i64) -> Option<Pause> {
+    Some(Pause { since, until: Some(until), stop: false })
+}
+
+#[test]
+fn a_pause_gets_another_end() {
+    let folder = Folder::new("desk-another-end");
+    let (_, mut desk) = ready(&folder);
+    desk.pause(Some(NOW + 60), NOW).unwrap();
+    desk.pause(Some(NOW + 3 * HOUR), NOW + 30).unwrap();
+    assert_eq!(desk.picture.pause, pause(NOW, NOW + 3 * HOUR));
+    desk.pause(Some(NOW + HOUR), NOW + 40).unwrap();
+    assert_eq!(desk.picture.pause, pause(NOW, NOW + HOUR));
+    // Whoever reads the file counts 12 hours from the beginning, so it follows a late end.
+    let now = NOW + HOUR - 1;
+    desk.pause(Some(now + 12 * HOUR), now).unwrap();
+    assert_eq!(desk.picture.pause, pause(now, now + 12 * HOUR));
+    // The one after it is a new one.
+    desk.resume(now).unwrap();
+    desk.pause(Some(now + 2 * HOUR), now + HOUR).unwrap();
+    assert_eq!(desk.picture.pause, pause(now + HOUR, now + 2 * HOUR));
+}
+
+#[test]
+fn until_the_person_goes_on() {
+    let folder = Folder::new("desk-open");
+    let (mut watcher, mut desk) = ready(&folder);
+    desk.pause(None, NOW).unwrap();
+    assert_eq!(desk.picture.pause, pause(NOW, NOW + 12 * HOUR)); // in the file it has an end all the same
+    desk.take(watcher.look(NOW + 5), NOW + 5);
+    assert_eq!(desk.picture.pause_ends, Ends::Person);
+    // Somebody else has written another one.
+    fs::remove_file(folder.0.join("pause.json")).unwrap();
+    let other = r#"{"protocol":1,"since":"2026-12-23T04:26:40Z","until":"2026-12-23T05:26:40Z","stop":false}"#;
+    fs::write(folder.0.join("pause.json"), other).unwrap();
+    desk.take(watcher.look(NOW + 10), NOW + 10);
+    assert_eq!((desk.picture.pause.clone(), desk.picture.pause_ends), (pause(NOW, NOW + HOUR), Ends::Time));
+    desk.pause(None, NOW + 20).unwrap();
+    desk.pause(Some(NOW + HOUR), NOW + 30).unwrap();
+    assert_eq!(desk.picture.pause_ends, Ends::Time);
+}
+
+#[test]
+fn what_went_wrong_unseen_is_told_until_it_goes_well() {
+    let folder = Folder::new("desk-trouble");
+    let (_, mut desk) = ready(&folder);
+    fs::create_dir(folder.0.join("pause.json")).unwrap();
+    assert!(desk.pause(None, NOW).is_err() && desk.picture.pause.is_none());
+    desk.trouble = Some("pause");
+    fs::remove_dir(folder.0.join("pause.json")).unwrap();
+    desk.pause(None, NOW).unwrap();
+    assert_eq!(desk.trouble, None);
 }
 
 #[test]
@@ -221,15 +291,16 @@ fn every_scene_of_the_demo() {
         let mut desk = Desk::demo(scene, NOW, Language::English);
         desk.take(Watcher::demo(scene, NOW).look(NOW), NOW);
         let expected = match scene {
-            Scene::Paused | Scene::Finishing => Icon::Paused,
+            Scene::Paused | Scene::Open | Scene::Finishing => Icon::Paused,
             Scene::Running | Scene::Crowded => Icon::Running,
             _ => Icon::Idle,
         };
         assert_eq!((desk.picture.icon, desk.settings.language), (expected, Language::English), "{name}");
         assert_eq!(Scene::named(name), Some(scene));
+        assert_eq!(desk.picture.pause_ends == Ends::Person, scene == Scene::Open);
         if desk.picture.can_pause {
-            desk.pause(720, NOW).unwrap();
-            assert_eq!(desk.picture.icon, Icon::Paused);
+            desk.pause(None, NOW).unwrap();
+            assert_eq!((desk.picture.icon, desk.picture.pause_ends), (Icon::Paused, Ends::Person));
             desk.resume(NOW).unwrap();
             assert_ne!(desk.picture.icon, Icon::Paused);
         }

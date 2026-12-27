@@ -2,26 +2,27 @@
 //! the desk holds the latest picture and the switch.
 
 use crate::Seconds;
-use crate::board::{Board, Kept, Picture, Reading};
+use crate::board::{Board, Ends, Kept, Picture, Reading};
 use crate::clock::Zone;
 use crate::demo;
 use crate::language::LanguageStore;
-use crate::pause::{Pause, PauseStore};
+use crate::pause::{LONGEST, Pause, PauseStore};
 use crate::settings::{Language, Settings};
 use crate::source::made_up::Scene;
 use crate::source::memory::SystemMemory;
-use crate::source::processors::Processors;
+use crate::source::processors::{self, Processors};
 use crate::source::{Answer, Facts, Source, connect};
 use crate::watch::{Around, Watch};
 use queue_engine::history::Day;
 use queue_engine::journal::Journal;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::thread;
 
-/// The lengths of a pause that the page offers. All have an end, so that a forgotten one does not hold the tests for days.
-const MINUTES: [u32; 4] = [30, 60, 120, 720];
+/// So long a pause can still take. All have an end, so that a forgotten one does not hold the tests for days.
+const LENGTHS: RangeInclusive<Seconds> = 60..=LONGEST;
 /// The history keeps so many days, and at most so many bytes for each; a busy day needs a tenth of that.
 const DAYS: usize = 30;
 const DAY_BYTES: u64 = 4 * 1024 * 1024;
@@ -39,7 +40,7 @@ pub struct Watcher {
 /// Where the sum of the day comes from.
 enum History {
     Kept { watch: Box<Watch>, processors: Processors },
-    MadeUp(Option<Day>),
+    MadeUp { day: Option<Day>, busy: Option<u8> },
 }
 
 /// One look at everything.
@@ -70,7 +71,7 @@ impl Watcher {
             sources: demo::sources(scene, now),
             memory: demo::memory(scene, now),
             board: Board::default(),
-            history: History::MadeUp(demo::today(scene, now)),
+            history: History::MadeUp { day: demo::today(scene, now), busy: demo::busy(scene) },
         }
     }
 
@@ -90,17 +91,19 @@ impl Watcher {
         });
         let mut sources: Vec<_> = self.settings.sources.iter().cloned().zip(facts).collect();
         let memory = self.memory.read(now);
-        let (today, history) = match &mut self.history {
-            History::MadeUp(day) => (day.clone(), None),
+        let (today, history, busy) = match &mut self.history {
+            History::MadeUp { day, busy } => (day.clone(), None, *busy),
             History::Kept { watch, processors } => {
                 let pause = self.settings.pause_file.clone().and_then(|file| PauseStore::File(file).read(now));
-                let around = Around { memory: memory.memory, busy: processors.busy(), paused: pause.is_some() };
+                let busy = processors.busy();
+                let around = Around { memory: memory.memory, busy, paused: pause.is_some() };
                 let day = watch.see(now, Zone::here(), &mut sources, around);
-                (Some(day), Some(Kept { folder: watch.folder(), works: watch.works() }))
+                let kept = Kept { folder: watch.folder(), works: watch.works() };
+                (Some(day), Some(kept), busy.map(|busy| (100.0 * busy / processors::all()).round().min(100.0) as u8))
             }
         };
         let picture = self.board.merge(&self.settings, now, Reading { sources, memory, today });
-        Look { picture: Picture { history, ..picture }, settings: self.settings.clone() }
+        Look { picture: Picture { history, busy, ..picture }, settings: self.settings.clone() }
     }
 }
 
@@ -108,6 +111,10 @@ pub struct Desk {
     pub settings: Settings,
     pub picture: Picture,
     pause: PauseStore,
+    /// What this program knows about a pause of its own beyond the file, by the time that stands there.
+    ends: Option<(Seconds, Ends)>,
+    /// What failed while no page was there to say so: `pause` or `resume`.
+    pub trouble: Option<&'static str>,
     language: LanguageStore,
 }
 
@@ -115,12 +122,14 @@ impl Desk {
     /// The language is known from the first moment on, before anybody has looked.
     pub fn new(language: LanguageStore) -> Self {
         let settings = Settings { language: language.read().unwrap_or_default(), ..Settings::default() };
-        Self { settings, picture: Picture::default(), pause: PauseStore::Memory(None), language }
+        let (picture, pause) = (Picture::default(), PauseStore::Memory(None));
+        Self { settings, picture, pause, ends: None, trouble: None, language }
     }
 
     pub fn demo(scene: Scene, now: Seconds, language: Language) -> Self {
         let settings = Settings { language, ..demo::settings(scene) };
-        Self { settings, pause: demo::pause(scene, now), ..Self::new(LanguageStore::Memory(language)) }
+        let (pause, ends) = demo::pause(scene, now);
+        Self { settings, pause, ends, ..Self::new(LanguageStore::Memory(language)) }
     }
 
     /// The pause and the language are read here, at the last moment, so that a slow look cannot bring back one that was just
@@ -132,25 +141,45 @@ impl Desk {
         let language = self.language.read().unwrap_or(self.settings.language);
         self.settings = Settings { language, ..look.settings };
         self.picture = look.picture;
-        self.picture.set_pause(self.pause.read(now));
+        self.show_pause(now);
     }
 
-    pub fn pause(&mut self, minutes: u32, now: Seconds) -> io::Result<()> {
-        if !self.settings.can_pause() || !MINUTES.contains(&minutes) {
-            return Err(io::ErrorKind::PermissionDenied.into());
+    fn show_pause(&mut self, now: Seconds) {
+        let pause = self.pause.read(now);
+        let until = pause.as_ref().and_then(|pause| pause.until);
+        let known = self.ends.filter(|(time, _)| Some(*time) == until);
+        self.picture.set_pause(pause);
+        self.picture.pause_ends = known.map_or(Ends::Time, |(_, ends)| ends);
+    }
+
+    /// Begins a pause, or gives the one that is on another end. None: until the person goes on.
+    pub fn pause(&mut self, until: Option<Seconds>, now: Seconds) -> io::Result<()> {
+        let ends = if until.is_some() { Ends::Time } else { Ends::Person };
+        self.pause_until(until.unwrap_or(now + LONGEST), ends, now)
+    }
+
+    fn pause_until(&mut self, until: Seconds, ends: Ends, now: Seconds) -> io::Result<()> {
+        self.may_pause()?;
+        if !LENGTHS.contains(&(until - now)) {
+            return Err(io::ErrorKind::InvalidInput.into());
         }
-        self.pause.write(&Pause::new(now, Some(minutes), false))?;
-        self.picture.set_pause(self.pause.read(now));
+        let pause = self.pause.read(now).unwrap_or(Pause::new(now, None, false));
+        self.pause.write(&pause.ending(until))?;
+        (self.ends, self.trouble) = (Some((until, ends)), None);
+        self.show_pause(now);
         Ok(())
     }
 
     pub fn resume(&mut self, now: Seconds) -> io::Result<()> {
-        if !self.settings.can_pause() {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
+        self.may_pause()?;
         self.pause.remove()?;
-        self.picture.set_pause(self.pause.read(now));
+        self.trouble = None;
+        self.show_pause(now);
         Ok(())
+    }
+
+    fn may_pause(&self) -> io::Result<()> {
+        if self.settings.can_pause() { Ok(()) } else { Err(io::ErrorKind::PermissionDenied.into()) }
     }
 
     pub fn choose(&mut self, language: Language) -> io::Result<()> {

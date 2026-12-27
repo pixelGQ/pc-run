@@ -9,6 +9,8 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 const MAX_BYTES: u64 = 4096;
+/// Whoever reads the file counts at most this from the beginning of a pause.
+pub const LONGEST: Seconds = 12 * 60 * 60;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Pause {
@@ -22,6 +24,11 @@ pub struct Pause {
 impl Pause {
     pub fn new(now: Seconds, minutes: Option<u32>, stop: bool) -> Self {
         Self { since: now, until: minutes.map(|minutes| now + Seconds::from(minutes) * 60), stop }
+    }
+
+    /// The same pause with another end. A late one moves the beginning, or its readers would not wait for it.
+    pub fn ending(&self, until: Seconds) -> Self {
+        Self { since: self.since.max(until - LONGEST), until: Some(until), ..self.clone() }
     }
 
     /// Anything but a whole and valid file is no pause.

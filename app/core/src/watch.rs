@@ -233,7 +233,8 @@ impl Watch {
         self.journal.folder().display().to_string()
     }
 
-    /// One look: takes in what the sources said and adds to their waiting jobs what they wait for.
+    /// One look: takes in what the sources said and adds what they do not know: how long a large job usually takes, and what the
+    /// waiting ones wait for.
     pub fn see(&mut self, now: Seconds, zone: Zone, sources: &mut [(Connector, Facts)], around: Around) -> Day {
         let step = self.last.map_or(Seconds::MAX, |last| now - last);
         let blind = !(0..=BLIND).contains(&step);
@@ -479,6 +480,11 @@ impl Watch {
             return; // whoever writes these files has rules of its own
         }
         let small = matches!(connector.kind, SourceKind::Greeting(_));
+        for job in facts.running.iter_mut().chain(&mut facts.waiting) {
+            if matches!(job.kind, Kind::Check | Kind::Build) {
+                job.expected = job.expected.or_else(|| self.usual(job)?.try_into().ok());
+            }
+        }
         let room = facts.room.unwrap_or_default();
         let state = self.state(&place, small, room, now, around);
         let decision = decide(&state);

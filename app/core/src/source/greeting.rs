@@ -328,6 +328,7 @@ impl Greeting {
             lost,
             came: started.or(Some(at)).zip(seconds(entry.waited_s)).map(|(start, waited)| start - waited),
             started,
+            ..Ended::default()
         }
     }
 }

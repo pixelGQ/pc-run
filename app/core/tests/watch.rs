@@ -67,6 +67,13 @@ impl Try {
         Watch::new(Journal::new(folder, 30, 100_000), now, Zone(0))
     }
 
+    /// How long the first running job of the first source usually takes, as far as the watch knows it.
+    fn usual(&mut self, at: Seconds, running: Job) -> Option<u32> {
+        let mut sources = vec![(self.sources[0].clone(), on(vec![running], vec![]))];
+        self.watch.see(NOW + at, Zone(0), &mut sources, self.around);
+        sources[0].1.running[0].expected
+    }
+
     /// One look so many seconds after noon. Gives back what the waiting jobs got to know.
     fn look(&mut self, at: Seconds, facts: Vec<Facts>) -> (Vec<Vec<Job>>, Day) {
         let mut sources: Vec<_> = self.sources.iter().cloned().zip(facts).collect();
@@ -113,6 +120,20 @@ fn a_full_check_from_its_arrival_to_its_end() {
     assert_eq!(second.waited_for, [(Why::Check, 95)].into());
     assert_eq!((second.rules.clone(), second.rules_start), (Some(Judged::Same), None));
     assert_eq!((second.kind, second.mb), (JobKind::Check, Some(12_288)));
+}
+
+#[test]
+fn a_large_job_takes_what_the_last_ones_took() {
+    let mut one = Try::new("usual", vec![queue()]);
+    assert_eq!(one.usual(0, check("1", "shop", NOW - 300)), None);
+    one.look(10, vec![on(vec![], vec![])]);
+    one.look(200, vec![on(vec![], vec![])]); // now it is over for good
+    assert_eq!(one.usual(210, check("2", "shop", NOW + 205)), Some(310));
+    assert_eq!(one.usual(220, check("3", "blog", NOW + 215)), None);
+    let known = Job { expected: Some(70), ..check("4", "shop", NOW + 225) };
+    assert_eq!(one.usual(230, known), Some(70));
+    let booking = Job { kind: JobKind::Booking, ..check("5", "shop", NOW + 235) };
+    assert_eq!(one.usual(240, booking), None);
 }
 
 #[test]

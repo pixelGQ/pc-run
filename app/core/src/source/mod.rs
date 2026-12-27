@@ -126,6 +126,7 @@ pub struct Ended {
     pub title: String,
     pub work: Option<Work>,
     pub detail: String,
+    pub kind: JobKind,
     pub at: Seconds,
     pub result: Outcome,
     /// Why there is no result, when the source knows it.

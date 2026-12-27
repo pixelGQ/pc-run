@@ -8,8 +8,11 @@ use queue_engine::history::Day;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// So many ended jobs are remembered; only while the program runs.
+/// So many ended jobs are remembered, only while the program runs.
+const ENDED: usize = 300;
+/// Of these the page lists the latest, and draws those of the last minutes.
 const LAST: usize = 5;
+const RECENT: Seconds = 20 * 60;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -20,6 +23,16 @@ pub enum Icon {
     Paused,
 }
 
+/// What ends a pause. The file always holds a time; that another end is meant only this program knows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ends {
+    #[default]
+    Time,
+    /// The person, who goes on with the tests.
+    Person,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Picture {
     pub now: Seconds,
@@ -28,11 +41,16 @@ pub struct Picture {
     pub waiting: Vec<Job>,
     /// The latest first.
     pub last: Vec<Ended>,
+    /// Those that ended a short time ago and whose beginning is known, the latest first.
+    pub recent: Vec<Ended>,
     pub memory: Option<Shares>,
+    /// Processors in use, in percent of all.
+    pub busy: Option<u8>,
     /// What was seen since midnight; None in a program that keeps no history.
     pub today: Option<Day>,
     pub history: Option<Kept>,
     pub pause: Option<Pause>,
+    pub pause_ends: Ends,
     pub can_pause: bool,
     /// Empty: the settings name none yet.
     pub sources: Vec<Connected>,
@@ -91,7 +109,7 @@ pub struct Reading {
 pub struct Board {
     /// The running jobs at the last answer, by the place of the source.
     ran: BTreeMap<String, Vec<Job>>,
-    last: Vec<Ended>,
+    ended: Vec<Ended>,
 }
 
 impl Board {
@@ -104,7 +122,7 @@ impl Board {
         self.ran.retain(|place, _| sources.iter().any(|(connector, _)| connector.kind.place() == *place));
         for (connector, facts) in &sources {
             let gone = self.gone(connector.kind.place(), facts, now);
-            self.last.extend(gone);
+            self.ended.extend(gone);
         }
         let mut picture = Picture { now, can_pause: settings.can_pause(), today, ..Picture::default() };
         picture.memory = memory.memory.map(|memory| shares(memory, &sources));
@@ -117,7 +135,9 @@ impl Board {
         // The one that started first stands first. The waiting ones keep the order of their source.
         picture.running.sort_by_key(|job| job.since.unwrap_or(Seconds::MAX));
         self.tidy(&picture);
-        picture.last = self.last.clone();
+        picture.last = self.ended.iter().take(LAST).cloned().collect();
+        let is_recent = |job: &&Ended| job.started.is_some() && now - job.at < RECENT;
+        picture.recent = self.ended.iter().filter(is_recent).cloned().collect();
         picture.projects = named(&picture, settings);
         picture.set_pause(None);
         picture
@@ -133,8 +153,8 @@ impl Board {
         let told = |id: &str| facts.ended.iter().any(|job| job.id == id);
         let ran = self.ran.insert(place, facts.running.clone()).unwrap_or_default();
         let gone = ran.into_iter().filter(|job| !there(&job.id) && !told(&job.id)).map(|job| {
-            let Job { id, project, title, work, detail, .. } = job;
-            Ended { id, project, title, work, detail, at: now, ..Ended::default() }
+            let Job { id, project, title, work, detail, kind, since, .. } = job;
+            Ended { id, project, title, work, detail, kind, at: now, started: since, ..Ended::default() }
         });
         facts.ended.iter().cloned().chain(gone).collect()
     }
@@ -143,14 +163,14 @@ impl Board {
     fn tidy(&mut self, picture: &Picture) {
         let open: BTreeSet<&str> = picture.running.iter().chain(&picture.waiting).map(|job| &*job.id).collect();
         let mut latest: BTreeMap<String, Ended> = BTreeMap::new();
-        for job in self.last.drain(..) {
+        for job in self.ended.drain(..) {
             if !open.contains(&*job.id) && picture.now - job.at < REMEMBERED {
                 latest.insert(job.id.clone(), job);
             }
         }
-        self.last.extend(latest.into_values());
-        self.last.sort_by_key(|job| std::cmp::Reverse(job.at));
-        self.last.truncate(LAST);
+        self.ended.extend(latest.into_values());
+        self.ended.sort_by_key(|job| std::cmp::Reverse(job.at));
+        self.ended.truncate(ENDED);
     }
 }
 
@@ -188,7 +208,7 @@ fn shares(memory: Memory, sources: &[(Connector, Facts)]) -> Shares {
 
 fn named(picture: &Picture, settings: &Settings) -> BTreeMap<String, Project> {
     let jobs = picture.running.iter().chain(&picture.waiting).map(|job| &job.project);
-    let ended = picture.last.iter().map(|job| &job.project);
+    let ended = picture.last.iter().chain(&picture.recent).map(|job| &job.project);
     let shares = picture.memory.iter().flat_map(|memory| &memory.tests).map(|share| &share.project);
     let today = picture.today.iter().flat_map(|day| &day.projects).map(|one| &one.project);
     jobs.chain(ended)
@@ -206,6 +226,7 @@ mod tests {
     use crate::source::Outcome;
     use crate::source::Source;
     use crate::source::made_up::{MadeUp, Part, Scene};
+    use queue_engine::ticket::Kind as JobKind;
 
     fn job(id: &str, since: Seconds) -> Job {
         Job { id: id.into(), project: "shop".into(), title: format!("job {id}"), since: Some(since), ..Job::default() }
@@ -265,6 +286,20 @@ mod tests {
         assert_eq!(merge(&mut board, 140, vec![Facts::only(Answer::Off)]).last.len(), 1);
         assert_eq!(merge(&mut board, 139 + REMEMBERED, vec![]).last.len(), 1);
         assert!(merge(&mut board, 140 + REMEMBERED, vec![]).last.is_empty());
+    }
+
+    #[test]
+    fn the_last_minutes_have_a_beginning_and_an_end() {
+        let mut board = Board::default();
+        let ended = |id: &str, at: Seconds, started| Ended { id: id.into(), at, started, ..Ended::default() };
+        let told = vec![ended("old", 1000, Some(900)), ended("unknown", 2000, None), ended("told", 2100, Some(1000))];
+        let facts = |running| Facts { ended: told.clone(), ..on(running, vec![]) };
+        merge(&mut board, 2190, vec![facts(vec![Job { kind: JobKind::Check, ..job("1", 1500) }])]);
+        let picture = merge(&mut board, 2200, vec![facts(vec![])]);
+        let times: Vec<_> = picture.recent.iter().map(|job| (&*job.id, job.started, job.at)).collect();
+        assert_eq!(times, [("a#1", Some(1500), 2200), ("a#told", Some(1000), 2100)]);
+        assert_eq!((picture.recent[0].kind, picture.last.len()), (JobKind::Check, 4));
+        assert_eq!(merge(&mut board, 2100 + RECENT, vec![facts(vec![])]).recent.len(), 1);
     }
 
     #[test]
