@@ -34,7 +34,7 @@ jobs:
           curl -fsSL --retry 5 -o "$RUNNER_TEMP/tauri.zip" "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v$TAURI_CLI/cargo-tauri-x86_64-pc-windows-msvc.zip"
           echo "$TAURI_CLI_SHA256 *$(cygpath -u "$RUNNER_TEMP")/tauri.zip" | sha256sum -c -
           mkdir "$RUNNER_TEMP/tools"
-          unzip -q "$RUNNER_TEMP/tauri.zip" -d "$RUNNER_TEMP/tools"
+          "$SYSTEMROOT/System32/tar.exe" -xf "$RUNNER_TEMP/tauri.zip" -C "$RUNNER_TEMP/tools"  # Windows' own reads zip files
           cygpath -w "$(cygpath -u "$RUNNER_TEMP")/tools" >>"$GITHUB_PATH"
       - name: Form and warnings
         run: |
