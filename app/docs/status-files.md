@@ -81,7 +81,9 @@ exit $code
 
 ## PowerShell (5.1 and 7)
 
-`.\status.ps1 -Project shop -Title 'All tests' -Command { npm test }`:
+`.\status.ps1 -Project shop -Title 'All tests' -Command { npm test }`
+
+Windows runs no script files unless you allow it. Once, in PowerShell: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`. This lets scripts run that were written on this PC.
 
 ```powershell
 param([string]$Project, [string]$Title, [scriptblock]$Command, [string]$Folder = $env:STATUS_FOLDER)

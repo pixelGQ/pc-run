@@ -17,6 +17,8 @@
 - **Git Bash, WSL, Linux:** `STATUS_FOLDER=<папка> sh status.sh shop "Все тесты" npm test`
 - **PowerShell 5.1 и 7:** `.\status.ps1 -Project shop -Title 'Все тесты' -Command { npm test }`
 
+Windows не запускает файлы сценариев, пока вы это не разрешите. Один раз в PowerShell: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`. После этого работают сценарии, написанные на этом ПК.
+
 `shop` здесь ключ проекта. Его имя, цвет и значок задаются [в настройках](settings.md), в `projects`.
 
 ## Если пишете свой скрипт

@@ -20,11 +20,13 @@
 - **Git Bash, WSL, Linux:** `PAUSE_FILE=/c/Tests/pause.json sh wait-for-pc.sh && npm test`
 - **PowerShell 5.1 и 7:** `.\wait-for-pc.ps1 -File C:\Tests\pause.json; npm test`
 
+Windows не запускает файлы сценариев, пока вы это не разрешите. Один раз в PowerShell: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`. После этого работают сценарии, написанные на этом ПК.
+
 Если паузы нет, скрипт сразу заканчивается и тесты начинаются. Если пауза есть, он проверяет файл каждые 15 секунд и отпускает тесты, когда она кончится.
 
 ## GitHub Actions с runner на этом ПК
 
-Поставьте ожидание первым шагом. Оно входит в `timeout-minutes` (6 часов, если вы не задали другое).
+Поставьте ожидание первым шагом. Оно входит в `timeout-minutes` (6 часов, если вы не задали другое). Учётной записи, под которой работает runner, тоже нужна команда `Set-ExecutionPolicy` из раздела выше.
 
 ```yaml
 steps:

@@ -41,7 +41,9 @@ fi
 
 ## PowerShell (5.1 and 7)
 
-`.\wait-for-pc.ps1 -File C:\Tests\pause.json; npm test`:
+`.\wait-for-pc.ps1 -File C:\Tests\pause.json; npm test`
+
+Windows runs no script files unless you allow it. Once, in PowerShell: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`. This lets scripts run that were written on this PC.
 
 ```powershell
 # wait-for-pc.ps1: waits while the PC is paused in Test Queue, then ends
@@ -69,7 +71,7 @@ if (Test-Paused) {
 
 ## GitHub Actions with a runner on this PC
 
-Make it the first step of the job. The time it waits counts for `timeout-minutes` (6 hours unless you set it).
+Make it the first step of the job. The time it waits counts for `timeout-minutes` (6 hours unless you set it). The account of the runner needs the `Set-ExecutionPolicy` from above, too.
 
 ```yaml
 steps:

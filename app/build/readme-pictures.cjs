@@ -19,6 +19,8 @@ const page = (names, language, theme) => {
 };
 
 app.commandLine.appendSwitch("force-device-scale-factor", "2");
+// Otherwise it ends with the first window, on Linux and Windows.
+app.on("window-all-closed", () => {});
 app.whenReady().then(async () => {
   fs.mkdirSync(to, { recursive: true });
   for (const [title, names] of Object.entries(PAIRS)) for (const language of ["en", "ru"]) for (const theme of ["light", "dark"]) {
