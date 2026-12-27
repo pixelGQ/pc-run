@@ -166,7 +166,7 @@ The guest is offline, so a job cannot install anything. A layer is one read-only
 
 The recipe runs in a throwaway Docker container on the Linux machine. It gets no folder of that machine, no secret and no Docker socket, and it has no network: a small proxy (`door.py`) lets it reach http and https on public addresses, [for the recipes that come with `pc-run` only on the hosts that you agreed to](connect-a-project.md#the-network-while-packages-are-built). It has 60 minutes and 16 GB. **Code of the packages may still run in it.** The shared part (`layers/common.sh`) turns off install scripts and npm packages from git, and pnpm runs no pnpmfile unless the entry names one itself. But a package manager may have other ways.
 
-`npm`, `pnpm`, `pip` and `uv` take only lock files with a checksum for each package; otherwise nothing is built, and the message names the package. `fetch_node` wants the sha256 of the Node archive. A job whose `inputs` differ from the layer's is refused; of a `package-lock.json` the project's own version number does not count. A `package.json` counts as a whole, so name it in `reads` and only the lock file in `inputs`.
+`npm`, `pnpm`, `pip` and `uv` take only lock files with a checksum for each package, or for the package in whose archive it is listed; otherwise nothing is built, and the message names the package. `fetch_node` wants the sha256 of the Node archive. A job whose `inputs` differ from the layer's is refused; of a `package-lock.json` the project's own version number does not count. A `package.json` counts as a whole, so name it in `reads` and only the lock file in `inputs`.
 
 ### The yes to packages
 

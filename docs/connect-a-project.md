@@ -264,7 +264,7 @@ systemctl --user enable --now ~/.local/libexec/pc-run/pc-run-renew.timer
 - Afterwards it runs `--refresh`, which also brings other changes of your settings into use.
 - Branches with the old lock file are refused from then on, until they have main's: `--old-deps`, or merge main.
 - Such a timer runs while you are logged in; `loginctl enable-linger` keeps it going. A key that only your desktop's ssh agent has is not there for it.
-- It renews only projects with the recipes `npm`, `pnpm`, `pip` and `uv`, and none at all when an entry has `"base"`.
+- It renews only projects with the recipes `npm`, `pnpm`, `pip` and `uv` as they come with `pc-run`, and none at all when an entry has `"base"`.
 
 ## A second project
 

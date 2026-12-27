@@ -101,7 +101,18 @@ class DoorTest(unittest.TestCase):
                    {"addr_info": [{"local": "8.8.8.8", "prefixlen": 0}, {"local": "2a02::1", "prefixlen": 128}, {"local": "8.8.4.4", "address": "9.9.9.1", "prefixlen": 30}]}]"""
         with unittest.mock.patch.object(door.subprocess, "run", lambda *_, **__: unittest.mock.Mock(stdout=text)):
             self.assertEqual(set(map(str, door.own_networks())), {
-                "5.6.7.8/32", "5.6.7.0/26", "2a01::9/128", "2a01::/64", "5.6.7.9/32", "8.8.8.8/32", "2a02::1/128", "8.8.4.4/32", "9.9.9.0/30"})
+                "5.6.7.8/32", "5.6.7.0/26", "2a01::9/128", "2a01::/64", "5.6.7.9/32", "8.8.8.8/32", "2a02::1/128", "2a02::/64", "8.8.4.4/32", "9.9.9.0/30"})
+
+    def test_without_the_addresses_of_this_machine_nothing_is_open(self):
+        self.names["site.example"] = "1.1.1.1"
+        for text in ("[]", "{}", '[{"ifname": "x"}]', '[{"addr_info": []}, {"addr_info": [{}]}]'):
+            with self.subTest(text), unittest.mock.patch.object(door.subprocess, "run", lambda *_, **__: unittest.mock.Mock(stdout=text)):
+                self.assertRaisesRegex(OSError, "names no address", door.own_networks)
+
+        def fails():
+            raise OSError("ip names no address of this machine")
+        with self.way(own_networks=fails) as (_, port):
+            self.assertEqual(self.get(port, "site.example", False), (502, 0))
 
     def test_a_download_goes_through_with_and_without_a_tunnel(self):
         self.names["site.example"] = "127.0.0.1"

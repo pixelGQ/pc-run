@@ -3990,6 +3990,13 @@ class LocksTest(Case):
         self.bad("npm", self.npm({**fine, "node_modules/npm": {**fine["node_modules/npm"], "dependencies": {"g": "1"}}, "node_modules/npm/node_modules/g": {"inBundle": True}}), "g has no sum")
         all_of_them = {**fine["node_modules/npm"], "bundleDependencies": True, "dependencies": {"d": "1", "outside": "1"}}
         self.assertEqual(locks.installs("npm", "x", self.npm({**fine, "node_modules/npm": all_of_them}))[0], {"a", "c", "npm"})
+
+    def test_an_odd_path_in_a_lock_file_keeps_nobody_busy_for_ever(self):
+        """In a process of its own: a search without an end would take the whole run with it."""
+        rows = {"node_modules/a": {"version": "1.0.0", "integrity": SUM, "bundleDependencies": ["node_modules/"]},
+                "node_modules/a/node_modules/node_modules/": {"inBundle": True, "dependencies": {"d": "1"}}}
+        done = subprocess.run([sys.executable, "-B", "-c", "import sys, locks\nlocks.installs('npm', 'x', sys.stdin.buffer.read())"], cwd=HERE, input=self.npm(rows), capture_output=True, timeout=20)
+        self.assertEqual((done.returncode, done.stderr), (0, b""))
         self.bad("npm", self.npm({"node_modules/a is fine; INSTALLS nothing": {}}), "'a is fine; INSTALLS nothing' has no sum")  # quoted, not a sentence of ours
         for data in (b"{", b"[]", b"[" * 100000, b"\xff"):
             self.bad("npm", data, "cannot be read")
@@ -4197,6 +4204,16 @@ class PackagesTest(ProjectCase):
         self.assertIsNone(client.noted_yes("web"))
         self.entry()
         self.assertIn("there is no yes for them yet", self.built())
+
+    def test_a_file_of_ones_own_in_place_of_a_recipe_is_never_renewed(self):
+        self.built(answer="yes")
+        commit = self.lock(version="2.0.0")
+        (self.config / "layers").mkdir()
+        for name in ("npm.sh", "common.sh"):
+            (self.config / "layers" / name).write_text("#")
+            self.assertEqual(self.round(), [], name)
+            (self.config / "layers" / name).unlink()
+        self.assertEqual(self.round(), ["--layer web --from " + commit])
 
     def test_a_recipe_of_ones_own_reaches_what_its_entry_names(self):
         (self.config / "layers").mkdir()

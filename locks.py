@@ -123,7 +123,7 @@ def needs(item):
 def nearest(folder, name, root, rows):
     """Where the package in that folder finds another one, as Node looks for it, or nothing when that is outside of root."""
     while "%s/node_modules/%s" % (folder, name) not in rows:
-        if folder == root:
+        if len(folder) <= len(root):  # one that ends in node_modules/node_modules/ jumps past it
             return None
         folder = folder.rpartition("/node_modules/")[0]
     return "%s/node_modules/%s" % (folder, name)

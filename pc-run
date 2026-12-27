@@ -3050,11 +3050,16 @@ def tell_packages(name, layer, now, packages):
         tell("  %d packages by %s from %s, out of %s" % (len(names), layer["recipe"], name_of(path), ", ".join(sorted(places)) or "nowhere"))
     for place in sorted(locks.FOR_EVERYBODY & set(now["hosts"])):
         tell("  %s: everybody can publish there, the yes covers all of it." % place)
-    tell("Each has its sum in that file, and one with another content is refused. They are put together here in a container that gets only the files named in the entry, by the recipe %s. It reaches nothing of "
+    tell("Each has its sum in that file, or is listed there as part of another one's archive, and one with another content is refused. They are put together here in a container that gets only the files named in the entry, by the recipe %s. It reaches nothing of "
          "this machine or your network, and of the internet only %s. Install scripts are turned off." % (
              recipe_file(layer["recipe"]), ", ".join(sorted(locks.way_out(layer["recipe"], now["hosts"])))))
     tell("Later builds take whatever the lock files then name from these places, also packages that are not there today, without asking. Another place or kind of file asks again, and so does "
          "a commit that is not on main or an older one.")
+
+
+def is_ours(recipe):
+    """Whether it comes with pc-run, and no file of the user stands in for a part of it."""
+    return recipe in RECIPES and all(path.parent == HERE / "layers" for path in layer_tools().recipe_files(recipe))
 
 
 def recipe_file(recipe):
@@ -3945,7 +3950,7 @@ def renew():
     if base_environment(known):
         raise Refused("--renew cannot work beside an entry with a base, because its --refresh needs a clone of that repository")
     notes = renewals()
-    for name in [name for name, item in known.items() if item.get("layer") and item["layer"]["recipe"] in RECIPES and built_layer(name) and (noted_yes(name) or {}).get("clone")]:
+    for name in [name for name, item in known.items() if item.get("layer") and is_ours(item["layer"]["recipe"]) and built_layer(name) and (noted_yes(name) or {}).get("clone")]:
         try:
             renew_one(name, Path(noted_yes(name)["clone"]), notes)
         except (NotUsed, Refused, OSError, subprocess.SubprocessError) as reason:

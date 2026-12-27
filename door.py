@@ -49,8 +49,13 @@ def own_networks():
     own = set()
     for item in (item for card in listed for item in card.get("addr_info", []) if "local" in item):
         own.add(ipaddress.ip_network(item["local"]))
-        if item.get("prefixlen"):  # 0 would be everybody. "address" is the other end of a tunnel, and then the length is of its network
-            own.add(ipaddress.ip_network("%s/%d" % (item.get("address", item["local"]), item["prefixlen"]), strict=False))
+        length = item.get("prefixlen", 0)
+        if ":" in item["local"]:  # an address from DHCPv6 comes with 128, and its neighbours are in the same 64
+            length = min(length or 64, 64)
+        if length:  # 0 would be everybody. "address" is the other end of a tunnel, and then the length is of its network
+            own.add(ipaddress.ip_network("%s/%d" % (item.get("address", item["local"]), length), strict=False))
+    if not own:
+        raise OSError("ip names no address of this machine")
     return own
 
 
