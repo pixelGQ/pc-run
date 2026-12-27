@@ -2,7 +2,7 @@
 
 use queue_core::board::{Icon, Picture};
 use queue_core::source::Job;
-use queue_core::words::{ENGLISH, RUSSIAN, hint, menu};
+use queue_core::words::{ENGLISH, Menu, RUSSIAN, hint, menu};
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter::Peekable;
 use std::str::Chars;
@@ -114,7 +114,7 @@ fn the_page_has_every_text_in_both_languages() {
     assert_eq!(languages.keys().collect::<Vec<_>>(), [ENGLISH, RUSSIAN]);
     let ((english, in_english), (russian, in_russian)) = (&languages[ENGLISH], &languages[RUSSIAN]);
     assert_eq!(english.symmetric_difference(russian).collect::<Vec<_>>(), Vec::<&String>::new());
-    assert!(english.len() > 100 && english.contains("why/turn") && english.contains("times/30"), "{english:?}");
+    assert!(english.len() > 100 && english.contains("why/turn") && english.contains("spans/30"), "{english:?}");
     for text in in_english {
         assert!(!is_russian(text) && text != RUSSIAN, "in the English texts: {text}");
     }
@@ -123,23 +123,30 @@ fn the_page_has_every_text_in_both_languages() {
     }
 }
 
+/// What stands behind each `start`, as long as it is one word.
+fn after<'a>(text: &'a str, start: &'a str) -> impl Iterator<Item = String> + 'a {
+    let is_part = |char: char| char.is_alphanumeric() || "_$.".contains(char);
+    text.match_indices(start)
+        .filter(move |(at, _)| !text[..*at].ends_with(is_part))
+        .map(move |(at, start)| text[at + start.len()..].chars().take_while(|char| char.is_alphanumeric()).collect())
+}
+
 #[test]
-fn the_page_asks_only_for_texts_that_are_there() {
+fn the_page_asks_for_each_text_and_no_other() {
     let languages = languages(include_str!("../../ui/texts.js"));
-    let script = include_str!("../../ui/app.js");
-    let mut asked = 0;
-    for (at, _) in script.match_indices("t.") {
-        let is_part = |char: char| char.is_alphanumeric() || "_$.".contains(char);
-        if script[..at].ends_with(is_part) {
-            continue;
-        }
-        let name: String = script[at + 2..].chars().take_while(|char| char.is_alphanumeric()).collect();
-        assert!(languages[ENGLISH].0.contains(&name), "t.{name}");
-        asked += 1;
-    }
-    assert!(asked > 60, "{asked}");
-    // In the page itself stand only the names of the languages, each in its own.
+    let there: BTreeSet<String> = languages[ENGLISH].0.iter().filter(|key| !key.contains('/')).cloned().collect();
     let page = include_str!("../../ui/index.html");
+    let mut asked: BTreeSet<String> = after(page, "data-word=\"").chain(after(page, "data-label=\"")).collect();
+    for script in [
+        include_str!("../../ui/app.js"),
+        include_str!("../../ui/plan.js"),
+        include_str!("../../ui/jobs.js"),
+        include_str!("../../ui/page.js"),
+    ] {
+        asked.extend(after(script, "t."));
+    }
+    assert_eq!(asked.symmetric_difference(&there).collect::<Vec<_>>(), Vec::<&String>::new());
+    // In the page itself stand only the names of the languages, each in its own.
     let texts =
         page.split('>').filter_map(|part| part.split('<').next()).map(str::trim).filter(|text| !text.is_empty());
     assert_eq!(texts.collect::<Vec<_>>(), ["Test Queue", "Русский", "English"]);
@@ -157,8 +164,8 @@ fn the_icon_speaks_both_languages() {
             assert_eq!((english.contains("long wait: 1"), russian.contains("долго ждут: 1")), (says_late, says_late));
         }
     }
-    let (english, russian) = (menu(ENGLISH), menu(RUSSIAN));
-    for (english, russian) in [(english.open, russian.open), (english.quit, russian.quit)] {
+    let words = |menu: Menu| [menu.open, menu.one_hour, menu.two_hours, menu.until_resumed, menu.resume, menu.quit];
+    for (english, russian) in words(menu(ENGLISH)).into_iter().zip(words(menu(RUSSIAN))) {
         assert!(!is_russian(english) && is_russian(russian) && foreign(russian).is_empty(), "{english} {russian}");
     }
 }

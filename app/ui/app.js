@@ -1,490 +1,379 @@
-"use strict";
-/* Shows what the program says and asks it for a few things; see src-tauri/src/commands.rs.
-   Texts of jobs come from outside: they are only ever set as text, never as markup. */
-const invoke = window.__TAURI__.core.invoke;
-const $ = selector => document.querySelector(selector);
-const $$ = selector => document.querySelectorAll(selector);
-const SVG = "http://www.w3.org/2000/svg";
+/* The pages, and what can be asked of the program; its side is src-tauri/src/commands.rs. */
+import { hint, known, named, sharedStart, tile } from "./jobs.js";
+import { $, $$, about, clock, counted, icon, keep, length, make, now, put, putTime, t, view } from "./page.js";
+import * as plan from "./plan.js";
+
+const { invoke } = window.__TAURI__.core;
 const POLL = 2000;
 const FIRST = 3;      // so many waiting jobs are shown until all are asked for
 const PROJECTS = 5;   // so many projects of a day
+const HALF_AN_HOUR = 30 * 60;
 
-let view = null;      // the last answer of the program
-let received = 0;     // when it came, on the clock of the page
-let t = null;         // the words in the language of the view
-let shown = "";       // what the page was drawn from
-let shownMemory = ""; // the same for the memory, which changes at every look
+let shown = "";       // what the pages were drawn from
 let all = false;      // whether all waiting jobs are shown
+let ticks = [];       // what changes every second in the drawn lists
 let height = 0;       // what the window was asked to be
+let asked = 0;        // so many requests that change something
+let asking = false;   // whether one of them is on its way
 
-/* Small helpers */
+for (const place of $$(".paused")) place.append($("#paused").content.cloneNode(true));
 
-function make(tag, className, text) {
-  const element = document.createElement(tag);
-  if (className) element.className = className;
-  if (text !== undefined) element.textContent = text;
-  return element;
-}
+/* The first page: lists */
 
-function shape(tag, attributes) {
-  const element = document.createElementNS(SVG, tag);
-  for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
-  return element;
-}
-
-/* Only a real change is written: a screen reader would read the line again. */
-function put(selector, text) {
-  const element = $(selector);
-  if (element.textContent !== text) element.textContent = text;
-}
-
-function now() {
-  return view.picture.now + Math.floor((performance.now() - received) / 1000);
-}
-
-function clock(seconds) {
-  return new Date(seconds * 1000).toLocaleTimeString(document.documentElement.lang, { hour: "numeric", minute: "2-digit" });
-}
-
-function age(since) {
-  const seconds = Math.max(0, now() - since);
-  const two = n => String(n).padStart(2, "0");
-  const [h, m, s] = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
-  return h ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
-}
-
-function chosen(name) {
-  return $(`[name=${name}]:checked`).value;
-}
-
-/* Projects: a tile in the project's colour with its mark, or with the first letter of its name */
-
-function known(key) {
-  const { projects } = view.picture;
-  return Object.hasOwn(projects, key) ? projects[key] : { name: key, color: "", mark: null };
-}
-
-function colour(key) {
-  const { color } = known(key);
-  return color === "ink" ? "var(--ink)" : color || "var(--other)";
-}
-
-function tile(key) {
-  const { name, color, mark } = known(key);
-  const svg = shape("svg", { viewBox: "0 0 24 24", class: "tile", role: "img", "aria-label": name });
-  const title = shape("title", {});
-  title.textContent = name;
-  const ground = shape("rect", { width: 24, height: 24, rx: 6 });
-  ground.style.fill = colour(key);
-  const drawing = mark ? marked(mark) : letter(name);
-  drawing.style.fill = color === "ink" ? "var(--inkmark)" : "#fff";
-  svg.append(title, ground, drawing);
-  return svg;
-}
-
-function letter(name) {
-  const text = shape("text", { x: 12, y: 16.6 });
-  text.textContent = (name.match(/[\p{L}\p{N}]/u) || ["?"])[0].toUpperCase();
-  return text;
-}
-
-function marked(mark) {
-  const [x, y, width, height] = mark.place;
-  const svg = shape("svg", { x, y, width, height, viewBox: mark.view.join(" ") });
-  for (const { path, rect } of mark.shapes) {
-    if (path) {
-      svg.append(shape("path", { d: path.data, "fill-rule": path.evenodd ? "evenodd" : "nonzero" }));
-    } else {
-      const [x, y, width, height, rx] = rect.at;
-      const turn = rect.turn ? { transform: `rotate(${rect.turn.join(" ")})` } : {};
-      svg.append(shape("rect", { x, y, width, height, rx, ...turn }));
-    }
-  }
-  return svg;
-}
-
-/* The lists */
-
-/* What most of the shown folders begin with, up to a "-" or "_", says nothing about one of them. */
-function sharedStart(jobs) {
-  const folders = [...new Set(jobs.filter(job => job.work).map(job => job.detail))];
-  let longest = "";
-  for (const folder of folders) {
-    for (const { index } of folder.matchAll(/[-_](?=.)/g)) {
-      const start = folder.slice(0, index + 1);
-      const count = folders.filter(other => other.startsWith(start) && other.length > start.length).length;
-      if (count > 1 && count * 2 > folders.length && start.length > longest.length) longest = start;
-    }
-  }
-  return longest;
-}
-
-/* The two lines of a job. A raw command is said in a word or two; when that tells little, its folder is the name. */
-function named({ work, title, detail, reason, project }, start) {
-  if (!work) return [title || known(project).name, detail];
-  const folder = start !== detail && detail.startsWith(start) ? detail.slice(start.length) : detail;
-  const does = `${t.work[work.kind]} ${work.name}`.trim();
-  const vague = folder && (work.kind === "script" || work.kind === "command");
-  const [first, second] = vague ? [folder, does[0].toLowerCase() + does.slice(1)] : [does, folder];
-  return [first, reason || second];
-}
-
-function row(job, when, start, third) {
-  const line = make("li");
-  const what = make("div", "what");
+const jobText = (job, start) => {
   const [first, second] = named(job, start);
-  // The pointer brings up the whole folder. A raw command is not here at all: it can hold a password.
-  const whole = job.work && [job.reason, job.detail].filter(Boolean).join("\n");
-  for (const [tag, text] of [["b", first], ["span", second], ["span", third]]) {
-    if (!text) continue;
-    const element = make(tag, text === third ? "why" : "", text);
-    element.title = text !== third && whole || text;
-    what.append(element);
+  const { name } = known(job.project);
+  return [first, [first === name ? "" : name, job.reason || second].filter(Boolean).join(", ")];
+};
+
+function runningLine(job, start) {
+  const line = make("li");
+  const [text, time] = [make("div", "text"), make("div", "time")];
+  const [first, second] = jobText(job, start);
+  const [ran, rest] = [make("b"), make("span")];
+  text.append(make("b", "", first), make("span", "", second));
+  text.title = hint(job);
+  time.append(ran, rest);
+  line.append(tile(job.project), text, time);
+  const length = job.expected ?? job.limit;
+  const bar = job.since !== null && job.expected !== null ? make("fluent-progress-bar") : null;
+  if (bar) {
+    bar.max = 100;
+    bar.setAttribute("shape", "rounded");
+    line.append(bar);
   }
-  line.append(tile(job.project), what, when);
+  const tick = () => {
+    const age = job.since === null ? 0 : now() - job.since;
+    const minutes = Math.ceil(length / 60);
+    put(ran, job.since === null ? "" : counted(age));
+    if (length !== null) {
+      const known = job.since === null ? t.usual(minutes) : t.left(about(length - age));
+      put(rest, age > length ? t.over(minutes) : job.expected === null ? t.limit(minutes) : known);
+    }
+    if (bar) bar.value = Math.min(100, age / length * 100);
+  };
+  tick();
+  ticks.push(tick);
   return line;
 }
 
-function runningTime(job) {
-  const when = make("div", "when");
-  if (job.since !== null) {
-    const time = make("div", "", age(job.since));
-    time.dataset.since = job.since;
-    when.append(time);
-  }
-  const length = job.expected ?? job.limit;
-  if (length !== null) {
-    const over = job.since !== null && now() - job.since > length;
-    const words = over ? t.over : job.expected !== null ? t.usual : t.limit;
-    when.append(make("span", "", words(Math.ceil(length / 60))));
-  }
-  return when;
+function shortLine(job, start, when) {
+  const line = make("li");
+  const text = make("p");
+  const [first, second] = named(job, start);
+  text.append(make("b", "", first), ` ${job.reason || second}`);
+  line.append(tile(job.project), text, make("span", "when", when));
+  line.title = hint(job);
+  return line;
 }
 
-function waitingTime(job) {
-  const when = make("div", "when");
-  // In a pause nothing starts, and nobody waits too long.
+function waitingLine(job, start) {
   const { pause } = view.picture;
-  if (!pause) when.append(make("span", "", job.starts_in === null ? t.place(job.turn) : t.startsIn(length(roundUp(job.starts_in)))));
-  if (job.since !== null) {
-    const waits = length(now() - job.since);
-    when.append(job.late && !pause ? make("span", "bad", t.waitsLong(waits)) : make("span", "", t.waits(waits)));
-  }
-  return when;
+  const waits = job.since === null ? "" : length(now() - job.since);
+  const when = pause ? "" : job.starts_in === null ? t.place(job.turn) : t.startsIn(about(job.starts_in));
+  // In a pause nothing starts, and nobody waits too long.
+  const why = pause || !job.why ? "" : t.why[job.why];
+  const isLate = job.late && !pause;
+  const words = [waits && (isLate ? t.waitsLong : t.waits)(waits), why].filter(Boolean).join(": ");
+  const line = shortLine(job, start, when);
+  if (isLate || why) line.append(make("span", isLate ? "why bad" : "why", words)); else line.title = hint(job, words);
+  return line;
 }
 
-/* What it waits for. In a pause the heading says it for all. */
-function reason({ why }) {
-  return why && !view.picture.pause ? t.why[why] : "";
+const RESULTS = { passed: ["good", "good"], failed: ["bad", "bad"], lost: ["unknown", "bad"], stopped: ["none", ""], no_result: ["none", ""], unknown: ["unknown", ""] };
+function endedLine(job, start) {
+  const line = shortLine({ reason: "", ...job }, start, clock(job.at));
+  const result = make("span", "result");
+  result.title = t.result[job.result];
+  result.setAttribute("role", "img");
+  result.setAttribute("aria-label", t.result[job.result]);
+  result.append(icon(...RESULTS[job.result]));
+  line.querySelector(".when").append(result);
+  return line;
 }
 
-function roundUp(seconds) {
-  return Math.ceil(seconds / 60) * 60;
-}
-
-function length(seconds) {
-  const minutes = Math.floor(Math.max(0, seconds) / 60);
-  return minutes < 1 ? t.lessThanMinute : minutes < 60 ? t.minutes(minutes) : t.hours(Math.floor(minutes / 60), minutes % 60);
-}
-
-function lastTime(job) {
-  const when = make("div", "when");
-  const bad = job.result === "failed" || job.result === "lost";
-  when.append(make("span", "", clock(job.at)), make("span", bad ? "bad" : "", t.result[job.result]));
-  return when;
-}
-
-function list(selector, heading, jobs, time, start, third = () => "") {
+function list(selector, heading, count, lines) {
   const section = $(selector);
-  section.hidden = jobs.length === 0;
-  const title = section.querySelector("h2");
-  title.textContent = heading;
-  title.hidden = heading === "";
-  section.querySelector("ul").replaceChildren(...jobs.map(job => row(job, time(job), start, third(job))));
+  section.hidden = !lines.length;
+  section.querySelector("h2").replaceChildren(heading, ...(count ? [make("em", "", String(count))] : []));
+  section.querySelector("ul").replaceChildren(...lines);
 }
 
-/* The three views */
+/* The first page: what it is about */
 
-function headline(silent) {
-  const { pause, running, sources } = view.picture;
-  if (pause) return pause.until === null ? t.yours : t.yoursUntil(clock(pause.until));
-  if (running.length) return t.runs(running.length);
-  if (!sources.length) return isBroken() ? t.broken : t.welcome;
+const isBroken = () => view.problems.includes("settings.json");
+const withAnswer = answer => view.picture.sources.filter(one => one.answer === answer);
+
+function situation() {
+  const { pause, running, waiting, sources } = view.picture;
+  if (pause) return running.length ? "ending" : "yours";
+  if (running.length) return "running";
+  if (!sources.length) return isBroken() ? "broken" : "welcome";
   // Nothing is known when the only ones that could tell do not answer.
-  return silent.length && !sources.some(one => one.answer === "on") ? t.silent : t.none;
+  if (withAnswer("failed").length && !withAnswer("on").length) return "silent";
+  return waiting.length ? "still" : "free";
 }
 
-function isBroken() {
-  return view.problems.includes("settings.json");
-}
-
-function showMemory(memory) {
-  $("#memory").hidden = memory === null;
-  if (!memory) return;
+/* The memory and the processors as they are now, which changes at every look. */
+function load() {
+  const { memory, busy } = view.picture;
+  if (!memory) return ["", ""];
   const gb = mb => Math.round(mb / 1024);
-  const tests = memory.tests.reduce((sum, share) => sum + share.mb, 0);
-  const part = (className, mb, background = "") => {
-    const element = make("div", className);
-    element.style.flexGrow = mb;
-    element.style.background = background;
-    return element;
+  const [total, free, tests] = [gb(memory.total_mb), gb(memory.free_mb), gb(memory.tests.reduce((sum, share) => sum + share.mb, 0))];
+  return [t.load(busy, total - free, total), t.shares(total - free - tests, tests, free)];
+}
+
+function showHead() {
+  const { pause, running, sources, last, waiting } = view.picture;
+  const state = situation();
+  const [used, shares] = load();
+  const { seconds, sure } = plan.lastEnd();
+  const count = running.length;
+  const words = {
+    running: () => [t.runs(count), used],
+    still: () => [t.still, used],
+    free: () => [t.free, t.quiet],
+    silent: () => [t.silent, ""],
+    welcome: () => [t.welcome, view.settings_exist ? t.welcomeEdit : t.welcomeText],
+    broken: () => [t.broken, t.brokenText],
+    ending: () => [t.ending, sure ? t.endingText(count, plan.soon(seconds)) : t.endingUnknown(count)],
+    yours: () => [t.yours, ""],
   };
-  // In the order of the list below.
-  const place = share => view.picture.running.findIndex(job => job.project === share.project);
-  const shares = [...memory.tests].sort((a, b) => place(a) - place(b));
-  $("#memory .strip").replaceChildren(part("own", memory.own_mb), ...shares.map(share => part("", share.mb, colour(share.project))),
-    part("free", memory.free_mb));
-  const words = [t.own(gb(memory.total_mb) - gb(tests) - gb(memory.free_mb))];
-  if (tests) words.push(t.tests(gb(tests)));
-  words.push(t.freeMemory(gb(memory.free_mb)));
-  $("#memory p").replaceChildren(...words.map(text => make("span", "", text)));
+  const [title, lead] = words[state]();
+  const isYours = state === "yours";
+  const hasEnd = isYours && !plan.isOpen(view.picture);
+  if (hasEnd) putTime("#queue-title", t.yoursUntil, clock(pause.until)); else put("#queue-title", title);
+  put("#queue-lead", lead);
+  $("#queue-lead").title = shares;
+  $("#head").classList.toggle("yours", isYours);
+  put("#rest", isYours ? counted(hasEnd ? pause.until - now() : now() - pause.since) : "");
+  $("#rest").title = isYours && !hasEnd && pause.until !== null ? t.atMost(clock(pause.until)) : "";
+
+  const isQuiet = !count && !waiting.length;
+  const silent = withAnswer("failed").map(one => one.name).join(", ");
+  const folder = sources.find(one => one.kind === "status" && one.answer === "on");
+  const isNew = isQuiet && !last.length && folder;
+  const note = silent ? t.noAnswer(silent) : isNew ? t.firstJob(folder.place) : "";
+  put("#note span", note);
+  $("#note").hidden = !note;
+  $("#note").classList.toggle("warning", Boolean(silent));
 }
 
 function showQueue() {
-  const { sources, running, waiting, last, pause, can_pause } = view.picture;
-  const quiet = !running.length && !waiting.length;
-  const names = answer => sources.filter(one => one.answer === answer).map(one => one.name).join(", ");
-  const silent = sources.filter(one => one.answer === "failed");
-  put("#queue-title", headline(silent));
-
-  const notes = [];
-  if (names("failed")) notes.push(t.noAnswer(names("failed")));
-  const folder = sources.find(one => one.kind === "status" && one.answer === "on");
-  if (quiet && !last.length && !silent.length && folder) notes.push(t.firstJob(folder.place));
-  else if (quiet && !pause && !silent.length && names("off")) notes.push(t.switchedOff(names("off")));
-  put("#note", notes.join(". "));
-
-  const welcome = !sources.length;
-  $("#welcome").hidden = !welcome;
-  const text = view.settings_exist ? (isBroken() ? t.brokenText : t.welcomeEdit) : t.welcomeText;
-  put("#welcome .note", text);
-  put("#welcome h2", t.file);
+  const { pause, can_pause, pause_ends, sources, running, waiting, last } = view.picture;
+  const isQuiet = !running.length && !waiting.length;
+  $("#offer").hidden = !can_pause || pause !== null;
+  for (const button of $$("#offer .big")) button.setAttribute("appearance", running.length ? "primary" : "secondary");
+  for (const [name, isOn] of [["over", !running.length], ["ending", running.length > 0]]) {
+    for (const act of $$(`.${name}`)) act.hidden = !can_pause || !pause || !isOn;
+  }
+  for (const button of $$("[data-do=extend]")) button.hidden = !pause || plan.isOpen(view.picture);
+  $("#welcome").hidden = sources.length > 0;
   put("#welcome .path", view.settings_file);
-  $("#set-up").hidden = !welcome || view.settings_exist;
+  $("#set-up").hidden = sources.length > 0 || view.settings_exist;
+  for (const name of ["plan", "today"]) $(`footer [data-page=${name}]`).hidden = !sources.length || name === "today" && !view.picture.today;
 
+  ticks = [];
   const start = sharedStart([...running, ...waiting]);
-  list("#running", pause ? t.finishing : "", running, runningTime, start);
+  list("#running", pause ? t.finishing : t.now, 0, running.map(job => runningLine(job, start)));
   // One more than the first ones is shown rather than named.
-  const few = !all && waiting.length > FIRST + 1;
-  list("#waiting", (pause ? t.later : t.wait)(waiting.length), few ? waiting.slice(0, FIRST) : waiting, waitingTime, start, reason);
-  $("#more").hidden = waiting.length <= FIRST + 1;
+  const isLong = waiting.length > FIRST + 1;
+  const some = isLong && !all ? waiting.slice(0, FIRST) : waiting;
+  list("#waiting", pause ? t.later : t.line, waiting.length, some.map(job => waitingLine(job, start)));
+  $("#more").hidden = !isLong;
   $("#more").setAttribute("aria-expanded", String(all));
-  put("#more", few ? t.more(waiting.length - FIRST, pause ? 0 : waiting.slice(FIRST).filter(job => job.late).length) : t.less);
-  const lost = last.filter(job => job.result === "lost");
-  list("#last", quiet ? t.last : t.lost, (quiet ? last : lost).slice(0, 3), lastTime, start);
-  showToday();
-  $("#open-free").hidden = !can_pause || pause !== null;
-  $("#give-back").hidden = !can_pause || pause === null;
+  put("#more span", all ? t.less : t.more(waiting.length - FIRST, pause ? 0 : waiting.slice(FIRST).filter(job => job.late).length));
+  $("#more use").setAttribute("href", all ? "#i-up" : "#i-down");
+  const ended = isQuiet ? last : last.filter(job => job.result === "lost");
+  list("#last", isQuiet ? t.last : t.lost, 0, ended.map(job => endedLine(job, start)));
 }
 
 /* The day so far: who used the PC, how long they waited, and what ended without a result */
 function showToday() {
   const { today } = view.picture;
-  $("#today").hidden = !today || !today.projects.some(one => one.runs);
-  if ($("#today").hidden) return;
-  put("#today h2", today.since === null ? t.today : t.todaySince(clock(today.since)));
-  const parts = today.projects.filter(one => one.percent > 0).map(one => {
-    const part = make("div");
-    part.style.flexGrow = one.percent;
-    part.style.background = colour(one.project);
-    return part;
-  });
-  $("#today .strip").hidden = !parts.length;
-  $("#today .strip").replaceChildren(...parts);
-  $("#today ul").replaceChildren(...today.projects.slice(0, PROJECTS).map(one => {
-    const when = make("div", "when");
-    when.append(make("div", "", t.percent(one.percent)), make("span", "", t.ran(one.runs)));
-    const [usual, longest] = [one.usual_wait, one.longest_wait].map(wait => wait === null ? null : length(wait));
-    const waits = longest === null ? "" : usual === null ? t.waitedOnly(longest) : usual === longest ? t.waitedSame(usual) : t.waited(usual, longest);
-    const line = row({ project: one.project, title: known(one.project).name, detail: "", reason: "" }, when, "", waits);
-    line.querySelector(".tile").setAttribute("aria-hidden", "true"); // the name stands beside it
+  const projects = today ? today.projects.filter(one => one.runs || one.percent) : [];
+  const runs = t.ran(projects.reduce((sum, one) => sum + one.runs, 0));
+  put("#today-lead", !projects.length ? t.noRuns : today.since === null ? runs : t.since(clock(today.since), runs));
+  $("#today ul").replaceChildren(...projects.slice(0, PROJECTS).map(({ project, percent, runs, usual_wait, longest_wait }) => {
+    const [usual, longest] = [usual_wait, longest_wait].map(wait => wait === null ? "" : length(wait));
+    const waited = !longest ? "" : !usual ? t.waitedOnly(longest) : usual === longest ? t.waitedSame(usual) : t.waited(usual, longest);
+    const line = make("li");
+    const text = make("div", "text");
+    text.append(make("b", "", known(project).name), make("span", "", [t.ran(runs), waited].filter(Boolean).join(", ")));
+    const bar = make("fluent-progress-bar");
+    bar.setAttribute("shape", "rounded");
+    [bar.max, bar.value] = [100, percent];
+    const mark = tile(project);
+    mark.setAttribute("aria-hidden", "true"); // the name stands beside it
+    line.append(mark, text, make("div", "time", t.percent(percent)), bar);
     return line;
   }));
-  const count = today.lost.reduce((sum, [, count]) => sum + count, 0);
-  const list = today.lost.map(([cause, count]) => `${t.cause[cause]}: ${count}`).join(", ");
-  const causes = list.charAt(0).toUpperCase() + list.slice(1);
+  const lost = today ? today.lost : [];
+  const count = lost.reduce((sum, [, count]) => sum + count, 0);
+  const causes = lost.map(([cause, count]) => `${t.cause[cause]}: ${count}`).join(", ");
   const notes = [];
-  if (parts.length) notes.push(t.reserved);
-  if (count) notes.push(t.noResult(count, causes));
-  if (today.unknown) notes.push(t.noWord(today.unknown));
-  put("#today .note", notes.join("\n"));
-}
-
-function showFree() {
-  const { running } = view.picture;
-  const foreseen = running.every(job => job.expected !== null && job.since !== null);
-  const left = Math.max(0, ...running.map(job => job.expected - (now() - job.since)));
-  const count = running.length;
-  $("#free-running").hidden = count === 0;
-  put("#free-running", `${t.runs(count)}, ${foreseen ? t.lastEnds(count, Math.ceil(left / 60)) : t.endUnknown(count)}.`);
-  put("#free-now", t.freeFor[chosen("minutes")]);
+  if (projects.some(one => one.percent)) notes.push(t.reserved);
+  if (count) notes.push(t.noResult(count, causes.charAt(0).toUpperCase() + causes.slice(1)));
+  if (today?.unknown) notes.push(t.noWord(today.unknown));
+  put("#today-note", notes.join("\n"));
 }
 
 function showSettings() {
-  const { sources } = view.picture;
+  const { sources, history } = view.picture;
   $("#autostart").checked = view.autostart;
-  $(`[name=language][value=${view.language_choice}]`).checked = true;
-  const lines = sources.map(one => {
-    const line = make("div");
+  $("#language").value = view.language_choice;
+  $("#sources").replaceChildren(...sources.map(one => {
+    const card = make("div", "card");
+    const text = make("div");
     const answer = one.unread ? `${t.answer[one.answer]}, ${t.unread(one.unread)}` : t.answer[one.answer];
-    line.append(make("dt", "", one.name), make("dd", "", answer), make("dd", "path", one.place));
-    return line;
-  });
-  if (!lines.length) {
-    lines.push(make("div"));
-    lines[0].append(make("dt", "", t.noSources));
-  }
-  $("#sources").replaceChildren(...lines);
-  put("#file-path", view.settings_file);
-  put("#file-problems", view.problems.length ? t.problems(view.problems.join(", ")) : "");
-  const { history } = view.picture;
-  put("#history-title", history ? t.history : "");
-  $("#history-title").hidden = !history;
-  put("#history-path", history ? history.folder : "");
-  put("#history-note", history ? t.historyNote : "");
-  put("#history-problem", history && !history.works ? t.historyFailed : "");
+    text.append(make("b", "", one.name), make("p", one.answer === "failed" ? "small bad" : "small soft", answer), make("p", "path", one.place));
+    card.append(icon(one.answer === "on" ? "on" : "off"), text);
+    return card;
+  }));
+  if (!sources.length) $("#sources").append(make("p", "soft", t.noSources));
+  put("#file", view.settings_file);
+  put("#problems", view.problems.length ? t.problems(view.problems.join(", ")) : "");
+  $("#history").hidden = !history;
+  put("#history .path", history ? history.folder : "");
+  put("#history .error", history && !history.works ? t.historyFailed : "");
   put("#version", t.version(view.version));
 }
 
 function showWords() {
-  t = TEXTS[view.language];
   document.documentElement.lang = view.language;
-  const label = (button, text) => {
-    button.setAttribute("aria-label", text);
-    button.title = text;
-  };
-  for (const button of $$(".back")) label(button, t.back);
-  label($("#open-settings"), t.settings);
-  put("#set-up", t.setUp);
-  put("#open-free", t.free);
-  put("#give-back", t.giveBack);
+  for (const element of $$("[data-word]")) put(element, t[element.dataset.word]);
+  for (const button of $$("[data-label]")) {
+    button.setAttribute("aria-label", t[button.dataset.label]);
+    button.title = t[button.dataset.label];
+  }
+  $("#offer fluent-menu-button").setAttribute("aria-label", t.howLong);
+  for (const item of $$("#offer fluent-menu-item")) put(item, t.lengths[item.dataset.minutes ?? "open"]);
+  $("#language").setAttribute("aria-label", t.language);
+  put("#language [value=auto]", t.sameAsWindows);
   put(".demo", view.demo ? t.demo : "");
-  put("#free-title", t.free);
-  put("#free-lead", t.lead);
-  put("#free-time", t.howLong);
-  for (const input of $$("[name=minutes]")) input.nextElementSibling.textContent = t.times[input.value];
-  put("#settings-title", t.settings);
-  put("#autostart-text", t.autostart);
-  put("#language-title", t.language);
-  put("#language-auto", t.sameAsWindows);
-  put("#sources-title", t.sources);
-  put("#file-title", t.file);
 }
 
-/* Drawn again only when something changed, or a minute has passed. The clocks of the running jobs go every second. */
+/* The lists are drawn again only when something changed, or a minute has passed. The clocks go every second. */
 function draw() {
-  const { now: _, memory, ...picture } = view.picture;
+  const { now: _, memory, busy, recent, ...picture } = view.picture;
   // Times that change at every look count in the minutes that are shown, or the lists would never stand still.
-  const minutes = seconds => seconds === null ? null : Math.floor(seconds / 60);
-  picture.waiting = picture.waiting.map(job => ({ ...job, starts_in: job.starts_in === null ? null : roundUp(job.starts_in) }));
+  const minutes = seconds => seconds === null ? null : Math.round(seconds / 60);
+  picture.waiting = picture.waiting.map(job => ({ ...job, starts_in: minutes(job.starts_in) }));
   picture.today &&= { ...picture.today, projects: picture.today.projects.map(one =>
     ({ ...one, usual_wait: minutes(one.usual_wait), longest_wait: minutes(one.longest_wait) })) };
   const state = JSON.stringify([{ ...view, picture }, Math.floor(now() / 60)]);
-  const changed = state !== shown;
-  if (changed) {
+  if (state !== shown) {
     shown = state;
-    if (t !== TEXTS[view.language]) showWords();
+    showWords();
     showQueue();
-    showFree();
+    showToday();
     showSettings();
   }
-  const amounts = JSON.stringify(memory);
-  if (changed || amounts !== shownMemory) {
-    shownMemory = amounts;
-    showMemory(memory);
-  }
-  for (const time of $$("[data-since]")) time.textContent = age(Number(time.dataset.since));
-  fit();
+  showHead();
+  for (const tick of ticks) tick();
+  if (!$("#plan").hidden) plan.show();
 }
 
-/* The program makes the window as high as the open view would like to be. */
+/* The program makes the window as high as the open page would like to be. */
 function fit() {
   const scroll = $(".view:not([hidden]) .scroll");
   const wanted = Math.ceil(document.documentElement.clientHeight - scroll.clientHeight + scroll.firstElementChild.offsetHeight);
   // Reachable with the keyboard only when there is something to scroll.
   scroll.tabIndex = scroll.scrollHeight > scroll.clientHeight + 1 ? 0 : -1;
-  if (wanted === height) return;
+  if (!view || wanted === height) return;
   height = wanted;
   invoke("fit", { height }).catch(() => { height = 0; });
 }
 
-function go(name, focus) {
-  for (const one of $$(".view")) one.hidden = one.id !== name;
-  for (const line of $$("[role=alert]")) line.textContent = "";
-  fit();
-  $(focus).focus();
+/* What the person does */
+
+const errorLine = () => $(".view:not([hidden]) [role=alert]");
+
+function go(name) {
+  const before = $(".view:not([hidden])").id;
+  for (const page of $$(".view")) page.hidden = page.id !== name;
+  put(errorLine(), "");
+  if (name === "plan") plan.show(true);
+  $(name === "queue" ? `footer [data-page=${before}]` : `#${name} header fluent-button`)?.focus();
 }
 
-/* What the user does */
-
-async function ask(control, command, input, problem) {
-  const line = control.closest(".view").querySelector("[role=alert]");
-  line.textContent = "";
-  control.disabled = true;
+/* Its answer is the whole view. `problem` are the words for a failure, or a function that finds them. */
+async function ask(command, input, problem) {
+  if (asking) return false;
+  [asking, asked] = [true, asked + 1];
+  const line = errorLine();
+  put(line, "");
   try {
     receive(await invoke(command, input));
     return true;
   } catch (error) {
-    line.textContent = problem(error);
-    fit();
+    put(line, typeof problem === "function" ? problem(error) : problem);
     return false;
   } finally {
-    control.disabled = false;
+    asking = false;
   }
 }
 
-$("#open-settings").addEventListener("click", () => go("settings", "#autostart"));
-$("#more").addEventListener("click", () => {
-  all = !all;
-  showQueue();
-  fit();
+/* The button that was pressed is gone afterwards. */
+async function change(command, input, problem) {
+  if (await ask(command, input, problem)) $(".view:not([hidden]) h1").focus();
+}
+
+const pause = until => change("pause", { until }, view.picture.pause ? t.notChanged : t.failed.pause);
+plan.start(until => ask("pause", { until }, t.notChanged));
+
+const DOES = {
+  "go": ({ page }) => go(page),
+  "more": () => {
+    all = !all;
+    showQueue();
+  },
+  "pause": ({ minutes }) => pause(minutes ? now() + Number(minutes) * 60 : null),
+  "pause-until": () => pause(Math.round(plan.end())),
+  "extend": () => ask("pause", { until: Math.min(view.picture.pause.until + HALF_AN_HOUR, now() + plan.LONGEST) }, t.notChanged),
+  "resume": () => change("resume", {}, t.failed.resume),
+  "set-up": () => change("set_up", {}, t.setUpFailed),
+};
+document.addEventListener("click", event => {
+  const pressed = event.target.closest("[data-do]");
+  if (pressed && view) DOES[pressed.dataset.do](pressed.dataset);
 });
-$("#open-free").addEventListener("click", () => {
-  showFree();
-  go("free", "[name=minutes]:checked");
-});
-$("#free .back").addEventListener("click", () => go("queue", "#open-free"));
-$("#settings .back").addEventListener("click", () => go("queue", "#open-settings"));
-$("#free").addEventListener("change", showFree);
-$("#set-up").addEventListener("click", async event => {
-  if (await ask(event.currentTarget, "set_up", {}, () => t.setUpFailed)) $("#queue-title").focus();
-});
-$("#free-now").addEventListener("click", async event => {
-  if (await ask(event.currentTarget, "pause", { minutes: Number(chosen("minutes")) }, () => t.pauseFailed)) go("queue", "#queue-title");
-});
-$("#give-back").addEventListener("click", async event => {
-  if (await ask(event.currentTarget, "resume", {}, () => t.resumeFailed)) $("#queue-title").focus();
-});
+
+const notSaved = error => error === "read_only" ? t.readOnly : t.notSaved;
 $("#autostart").addEventListener("change", async event => {
-  const input = event.currentTarget;
-  await ask(input, "autostart", { on: input.checked }, () => t.autostartFailed);
-  input.checked = view.autostart;
-  input.focus();
+  await ask("autostart", { on: event.target.checked }, t.autostartFailed);
+  $("#autostart").checked = view.autostart;
 });
-$("#languages").addEventListener("change", async event => {
-  await ask(event.currentTarget, "language", { name: chosen("language") }, error => error === "read_only" ? t.languageReadOnly : t.languageFailed);
-  const now = $(`[name=language][value=${view.language_choice}]`);
-  now.checked = true;
-  now.focus();
+$("#language").addEventListener("change", async event => {
+  await ask("language", { name: event.target.value }, notSaved);
+  $("#language").value = view.language_choice;
 });
+
+/* An open menu takes the key for itself. This comes first, while it is still open. */
 document.addEventListener("keydown", event => {
-  if (event.key === "Escape") invoke("close");
-});
+  if (event.key === "Escape" && !$(":popover-open")) invoke("close");
+}, { capture: true });
 document.addEventListener("contextmenu", event => event.preventDefault());
 
-/* The program answers every request with the whole view. */
+/* What the program says */
+
 function receive(answer) {
-  view = answer;
-  received = performance.now();
+  keep(answer);
   draw();
+  // Something was tried from the icon's menu, or by itself, and failed.
+  if (view.trouble && !errorLine().textContent) put(errorLine(), t.failed[view.trouble]);
 }
 
 async function poll() {
+  const before = asked;
   try {
-    receive(await invoke("view"));
+    const answer = await invoke("view");
+    if (before === asked) receive(answer); // else it is older than what came meanwhile
   } catch { /* the next one may work */ }
   setTimeout(poll, view ? POLL : 200); // the very first look may still be going on
 }
 
 poll().then(() => $("#queue-title").focus());
 setInterval(() => view && draw(), 1000);
+const sizes = new ResizeObserver(fit);
+for (const inner of $$(".inner")) sizes.observe(inner);

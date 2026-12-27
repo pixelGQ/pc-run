@@ -1,108 +1,154 @@
-/* The whole look. Colours first; nothing below names a colour of its own. */
+/* The page in the look of Windows 11. Colours first; those of Microsoft's components are in theme.css. */
 :root {
-  color-scheme: light dark;
-  --bg: #f8f9fb; --fg: #1b1c1f; --mut: #5c6169; --line: #dfe2e7; --hover: #eceef2; --btn: #fff;
-  --own: #9aa0a9; --free: #e0e3e8; --acc: #0b63c4; --accfg: #fff; --bad: #b3261e;
-  --ink: #23262b; --inkmark: #fff; --other: #7d828b;
+  --bg: #f3f5f8; --fg: #1b1b1b; --soft: #565a60; --foot: rgba(222, 227, 233, .62); --line: rgba(0, 0, 0, .08); --card: rgba(255, 255, 255, .72);
+  --pop: #fbfbfc; --pop-line: rgba(0, 0, 0, .14); --good: #0f7b0f; --bad: #c42b1c; --warn: #9d5d00;
+  --accent: #005fb8; --on-accent: #fff; --split: rgba(255, 255, 255, .35); --thumb: #fff; --ring: rgba(0, 0, 0, .1);
+  --grid: rgba(0, 0, 0, .06); --track: rgba(0, 0, 0, .045); --chosen: #fff;
+  --ink: #23262b; --ink-mark: #fff; --other: #7d828b;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #2a2b2e; --fg: #fff; --mut: #b5b8be; --line: #3b3d42; --hover: #44464c; --btn: #3a3c42;
-    --own: #7d828b; --free: #3d4046; --acc: #5aa7ff; --accfg: #06223f; --bad: #ff8f8f;
-    --ink: #e9e9ea; --inkmark: #17181a; --other: #8d929b;
+    --bg: #26272a; --fg: #fff; --soft: rgba(255, 255, 255, .72); --foot: rgba(18, 19, 21, .42); --line: rgba(0, 0, 0, .28); --card: rgba(255, 255, 255, .055);
+    --pop: #2f3033; --pop-line: rgba(255, 255, 255, .12); --good: #6ccb5f; --bad: #ff99a4; --warn: #fce100;
+    --accent: #4cc2ff; --on-accent: #001a2b; --split: rgba(0, 26, 43, .22); --thumb: #454545; --ring: rgba(255, 255, 255, .09);
+    --grid: rgba(255, 255, 255, .06); --track: rgba(255, 255, 255, .045); --chosen: rgba(255, 255, 255, .09);
+    --ink: #e9e9ea; --ink-mark: #17181a; --other: #8d929b;
   }
 }
 
 * { box-sizing: border-box; margin: 0; }
-[hidden], p:empty { display: none !important; }
+[hidden], p:empty, span:empty { display: none !important; }
 html, body { height: 100%; overflow: hidden; }
-body { background: var(--bg); color: var(--fg); font: 14px/20px "Segoe UI Variable Text", "Segoe UI", "Noto Sans", sans-serif;
-  user-select: none; cursor: default; }
-button, input { font: inherit; color: inherit; }
-:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+body { background: var(--bg); color: var(--fg); font: 14px/20px var(--fontFamilyBase); user-select: none; cursor: default; }
+:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
 h1:focus { outline: none; }
-.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 /* The window is as high as its content; on a low screen the middle scrolls. */
 .view { height: 100%; display: flex; flex-direction: column; }
-header { flex: none; display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 18px 18px 0; }
-.scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 18px; scrollbar-width: thin; }
-/* There is more above or below. */
-.scroll[tabindex="0"] { box-shadow: inset 0 1px var(--line), inset 0 -1px var(--line); }
-.inner { display: flow-root; }
-footer { flex: none; padding: 14px 18px 16px; }
-footer:not(:has(> :not([hidden], :empty))) { padding-top: 0; }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+.inner { display: flow-root; padding: 18px 20px 16px; }
+header { flex: none; display: flex; align-items: center; gap: 8px; padding: 14px 16px 0 12px; }
+header + .scroll .inner { padding-top: 8px; }
+footer { flex: none; display: flex; align-items: center; gap: 4px; height: 48px; padding: 0 12px; background: var(--foot); border-top: 1px solid var(--line); }
+footer fluent-button { font-weight: 400; }
+footer fluent-button:last-child { margin-inline-start: auto; }
 
-h1 { font-size: 20px; line-height: 28px; font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
-h2, legend { font-size: 14px; line-height: 20px; font-weight: 600; color: var(--mut); margin: 16px 0 4px; padding: 0; }
-.round { flex: none; width: 32px; height: 32px; padding: 8px; border: 0; border-radius: 6px; background: none; color: var(--mut); }
-.round:hover { background: var(--hover); }
-.round svg { display: block; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; }
-#gear circle:last-child { stroke-width: 2; }
+h1 { font: 600 20px/28px "Segoe UI Variable Display", var(--fontFamilyBase); min-width: 0; overflow-wrap: anywhere; }
+h2 { font-size: 14px; line-height: 20px; font-weight: 600; margin: 22px 0 6px; }
+h2 em { font-style: normal; font-weight: 400; color: var(--soft); margin-left: 8px; }
+b { font-weight: 600; }
+.soft { color: var(--soft); overflow-wrap: anywhere; }
+.small, .path, .error { font-size: 12px; line-height: 16px; }
+.path { color: var(--soft); overflow-wrap: anywhere; user-select: text; cursor: text; }
+.good { color: var(--good); }
+.bad, .error { color: var(--bad); }
+.error { margin-top: 10px; overflow-wrap: anywhere; }
+.demo { margin-top: 16px; }
+.i { display: block; flex: none; width: 20px; height: 20px; fill: currentColor; }
+.i.small { width: 16px; height: 16px; }
+.tile { display: block; flex: none; forced-color-adjust: none; }
+.tile text { font: 600 13px/1 var(--fontFamilyBase); text-anchor: middle; }
 
-.strip { display: flex; gap: 2px; height: 14px; border-radius: 7px; overflow: hidden; margin: 12px 0 8px; forced-color-adjust: none; }
-.strip div { flex: 1 1 0; min-width: 0; background: var(--other); }
-.strip .own { background: var(--own); }
-.strip .free { background: var(--free); }
-#today .strip { height: 8px; border-radius: 4px; margin: 8px 0 4px; }
-#today .note { font-size: 12px; line-height: 16px; margin: 6px 0 0; white-space: pre-line; }
-#memory p { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; line-height: 16px; color: var(--mut); }
-.note, .lead { color: var(--mut); margin-top: 12px; overflow-wrap: anywhere; }
-.lead { margin-top: 6px; }
-.path { font-size: 12px; line-height: 16px; overflow-wrap: anywhere; user-select: text; cursor: text; }
+/* Microsoft's components, where Windows itself looks a little different */
+fluent-button { min-width: 0; }
+fluent-button .i[slot="start"] { margin-inline-end: 8px; }
+fluent-button .i[slot="end"] { margin-inline-start: 4px; }
+fluent-button.big, fluent-menu-button.big { min-height: 40px; padding: 0 14px; font-size: 14px; font-weight: 600; white-space: nowrap; }
+fluent-menu-button.big { width: 40px; min-width: 40px; padding: 0; }
+fluent-menu[split] { display: flex; }
+fluent-menu[split] > fluent-button[slot][appearance="primary"] { border-inline-end-color: var(--split); }
+fluent-menu-list, fluent-listbox { padding: 4px; border: 1px solid var(--pop-line); border-radius: 8px; background: var(--pop); color: var(--fg); }
+fluent-menu-list { min-width: 200px; }
+fluent-menu-item, fluent-option { background: transparent; }
+fluent-menu-item:hover, fluent-option:hover { background: rgba(128, 128, 128, .18); }
+
+/* The first page */
+#queue-lead, #plan-lead { margin-top: 2px; }
+.act { display: flex; gap: 8px; margin-top: 16px; }
+.grow { flex: 1; }
+.yours { text-align: center; padding-top: 14px; }
+.yours h1 { font: 14px/20px var(--fontFamilyBase); color: var(--soft); }
+.yours h1 b { color: var(--fg); }
+#rest { margin: 2px 0 4px; font: 600 60px/72px "Segoe UI Variable Display", var(--fontFamilyBase); letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+#note { margin-top: 14px; color: var(--soft); overflow-wrap: anywhere; }
+#note .i { display: none; }
+#note.warning, .card { display: flex; align-items: center; gap: 14px; min-height: 52px; padding: 9px 14px; border-radius: 4px; background: var(--card); border: 1px solid var(--line); }
+#note.warning { min-height: 40px; color: inherit; }
+#note.warning .i { display: block; color: var(--warn); }
 
 ul { list-style: none; padding: 0; }
-#running ul { margin-top: 8px; }
-li { display: flex; gap: 12px; align-items: center; padding: 8px 0; }
-.tile { flex: none; width: 28px; height: 28px; forced-color-adjust: none; }
-.tile text { font-size: 13px; font-weight: 600; text-anchor: middle; }
-#waiting .tile, #last .tile, #today .tile { opacity: .72; }
-.what { flex: 1; min-width: 0; }
-.what b, .what span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.what .why { white-space: normal; }
-b { font-weight: 600; }
-.what span, .when span, small { color: var(--mut); font-size: 12px; line-height: 16px; }
-.more { border: 0; background: none; padding: 4px 0; font-size: 12px; line-height: 16px; color: var(--acc); }
-.more:hover { text-decoration: underline; }
-.when { flex: none; text-align: right; font-variant-numeric: tabular-nums; }
-.when span { display: block; }
-.when .bad, .error { color: var(--bad); }
+.text { min-width: 0; }
+.text b, .text span, .lines p { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.text span, .time span, .when, .why { font-size: 12px; line-height: 16px; color: var(--soft); }
+.runs li { display: grid; grid-template-columns: 28px 1fr auto; column-gap: 12px; align-items: center; padding: 6px 0 10px; }
+.runs .tile { width: 28px; height: 28px; }
+.runs fluent-progress-bar { grid-column: 2 / -1; margin-top: 7px; }
+.time { text-align: right; font-variant-numeric: tabular-nums; }
+.time b, .time span { display: block; font-weight: 400; }
+.lines li { display: grid; grid-template-columns: 28px 1fr auto; column-gap: 12px; align-items: center; min-height: 32px; }
+.lines li:has(.why) { padding: 6px 0; }
+.lines .tile { width: 20px; height: 20px; margin: 0 4px; }
+.lines .why { grid-column: 2 / -1; overflow-wrap: anywhere; }
+.lines .bad { color: var(--bad); }
+.lines p { color: var(--soft); }
+.lines b { display: inline; font-weight: 400; color: var(--fg); }
+.when { display: flex; gap: 12px; font-variant-numeric: tabular-nums; }
+.result .i { width: 16px; height: 16px; color: var(--soft); }
+.result .good { color: var(--good); }
+.result .bad { color: var(--bad); }
+#more { margin: 4px 0 0 32px; color: var(--soft); }
 
-.main:is(button) { display: block; width: 100%; height: 36px; border-radius: 6px; border: 1px solid var(--line); background: var(--btn);
-  font-weight: 600; }
-.main:hover { background: var(--hover); }
-.main.go { background: var(--acc); color: var(--accfg); border-color: transparent; }
-.main.go:hover { filter: brightness(1.08); }
-.main:disabled { opacity: .6; }
-.error { font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
-footer .error { margin-bottom: 8px; }
-.demo { color: var(--mut); font-size: 12px; line-height: 16px; margin-top: 8px; text-align: center; }
+/* The timetable, drawn by plan.js */
+#chart { position: relative; margin: 18px 0 16px; forced-color-adjust: none; }
+#chart svg { display: block; }
+#chart > svg { overflow: visible; }
+#chart > svg > :is(g, svg) > text { font: 12px var(--fontFamilyBase); text-anchor: middle; fill: var(--soft); font-variant-numeric: tabular-nums; }
+#chart > svg > g > text.now { fill: var(--fg); font-weight: 600; }
+#chart > svg > svg > text { fill: var(--on-accent); font-weight: 600; }
+.tick { stroke: var(--grid); }
+.track { fill: var(--track); }
+line.now { stroke: var(--fg); stroke-width: 1.5; stroke-linecap: round; }
+.ended, .left, .ran { stroke-width: 0; }
+.ended { opacity: .38; }
+.left { opacity: .42; }
+.next { fill-opacity: .16; stroke-width: 1; }
+.mine { fill: var(--accent); fill-opacity: .16; }
+.mine.on { fill-opacity: .26; }
+.tag { fill: var(--accent); }
+#edge { position: absolute; top: 24px; width: 32px; margin-left: -16px; cursor: ew-resize; touch-action: none; outline: none; }
+#edge::before { content: ""; position: absolute; left: 15px; top: 0; width: 2px; height: 100%; border-radius: 1px; background: var(--accent); }
+#edge::after { content: ""; box-sizing: border-box; position: absolute; left: 6px; top: calc(50% - 10px); width: 20px; height: 20px; border-radius: 50%; background: var(--accent);
+  border: 5px solid var(--thumb); box-shadow: 0 0 0 1px var(--ring), 0 2px 4px rgba(0, 0, 0, .2); transition: border-width .12s; }
+#edge:hover::after { border-width: 4px; }
+#edge:active::after { border-width: 6px; }
+#edge:focus-visible::after { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--fg); }
 
-fieldset { border: 0; padding: 0; min-width: 0; }
-.times { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
-.times label { position: relative; }
-.times input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; }
-.times span { display: grid; place-items: center; height: 36px; border-radius: 6px; border: 1px solid var(--line); background: var(--btn); }
-.times input:hover + span { background: var(--hover); }
-.times input:checked + span { border: 2px solid var(--acc); font-weight: 600; }
-.times input:focus-visible + span { outline: 2px solid var(--acc); outline-offset: 2px; }
-#free-running { margin-top: 16px; }
-#languages { grid-template-columns: auto 1fr 1fr; margin-top: 12px; }
-#languages span { padding: 0 10px; }
+#spans { position: relative; display: grid; grid-template-columns: repeat(4, 1fr); height: 34px; min-width: 0; padding: 0; border-radius: 4px; background: var(--card); border: 1px solid var(--line); }
+#spans label { position: relative; }
+#spans input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; }
+#spans span { position: absolute; inset: 0; display: grid; place-items: center; border-radius: 4px; color: var(--soft); pointer-events: none; }
+#spans input:hover + span, #spans input:checked + span { color: var(--fg); }
+#spans input:focus-visible + span { outline: 2px solid var(--fg); outline-offset: -1px; }
+#spans i { position: absolute; inset: 0 auto 0 0; width: 25%; border-radius: 4px; background: var(--chosen); box-shadow: 0 0 0 1px var(--ring); opacity: 0;
+  transition: transform .167s cubic-bezier(0, 0, 0, 1), opacity .1s; }
+#spans i::after { content: ""; position: absolute; left: 50%; bottom: 0; width: 16px; height: 3px; margin-left: -8px; border-radius: 2px; background: var(--accent); }
+#spans:has(:checked) i { opacity: 1; }
+#spans:has(label:nth-of-type(2) :checked) i { transform: translateX(100%); }
+#spans:has(label:nth-of-type(3) :checked) i { transform: translateX(200%); }
+#spans:has(label:nth-of-type(4) :checked) i { transform: translateX(300%); }
 
-.switch { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 12px; min-height: 36px; }
-.switch input { flex: none; appearance: none; width: 40px; height: 20px; margin: 0; border: 1px solid var(--mut); border-radius: 10px; position: relative; }
-.switch input::before { content: ""; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--mut); }
-.switch input:checked { background: var(--acc); border-color: var(--acc); }
-.switch input:checked::before { left: 23px; background: var(--accfg); }
-dl div { padding: 5px 0; display: grid; grid-template-columns: 1fr auto; gap: 0 12px; }
-dt { min-width: 0; overflow-wrap: anywhere; }
-dd { color: var(--mut); text-align: right; }
-dd.path { grid-column: 1 / -1; text-align: left; }
-#file-problems { margin-top: 8px; }
+/* The day and the settings */
+#today ul { margin-top: 12px; }
+#today-note { margin-top: 14px; white-space: pre-line; }
+#settings h2 { margin: 16px 0 8px; }
+#settings section:first-of-type h2 { margin-top: 6px; }
+.card + .card { margin-top: 4px; }
+.card > :is(b, div) { flex: 1; min-width: 0; }
+.card b { display: block; font-weight: 400; overflow-wrap: anywhere; }
+.card .error { margin-top: 4px; }
+#language { min-width: 136px; }
+#version { margin-top: 14px; }
 
+@media (prefers-reduced-motion: reduce) { #spans i, #edge::after { transition: none; } }
 /* Windows' contrast themes drop backgrounds, so what is chosen shows by its border there. */
-@media (forced-colors: active) {
-  .times input:checked + span { border-color: Highlight; }
-  .switch input:checked { background: Highlight; forced-color-adjust: none; }
-}
+@media (forced-colors: active) { #spans input:checked + span { outline: 2px solid Highlight; outline-offset: -2px; } }
