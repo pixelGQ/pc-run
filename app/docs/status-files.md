@@ -1,5 +1,7 @@
 # Status files: show the jobs of any script
 
+[Русский](ru/status-files.md)
+
 Name a folder in the settings file, and every job that has a file in it shows up in the tray program:
 
 ```text
