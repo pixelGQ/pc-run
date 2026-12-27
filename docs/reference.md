@@ -35,7 +35,8 @@ Options come before the command; `pc-run --help` prints a short manual.
 | `--env NAME=TEXT` | set a variable for the command |
 | `--minutes N` | stop the command after N minutes (default 15, at most 60) |
 | `--wait N` | try again for N minutes when the PC is off or full (default: 10 when it is full, 25 for a renewed guest, 20 once the command had a place in the queue, else 0). It does not wait for a step that is missing, such as `--refresh`. The N minutes begin anew each time the command gets a place in the queue, and when its job was cut, the latter five times at most |
-| `--urgent WHY` | start next, before all who wait. Only to repair a fault that people have right now; everybody in the queue reads WHY (at most 80 characters). One per clone, its worktrees included; a second one queues as usual. Between two urgent ones goes one job that has waited over 10 minutes. Running jobs are not cut. Needs `--` before the command |
+| `--urgent WHY` | start next, before all who wait. Only to repair a fault that people have right now; everybody in the queue reads WHY (at most 80 characters). One per clone, its worktrees included; a second one queues as usual. It does not wait for a free processor, only for memory and a place. Running jobs are not cut. Needs `--` before the command |
+| `--first WHY` | start after the urgent ones and before all others: the check that a merge or a release waits for. WHY, the limit of one per clone and the `--` as with `--urgent` |
 | `--here` | run on the Linux machine instead, with the time limit; no pictures |
 | `--old-deps` | run although the worktree changes the files the guest's packages are made from |
 | `--verbose` | name all files that stayed, not only the first eight, and print the times of each step |
@@ -43,7 +44,7 @@ Options come before the command; `pc-run --help` prints a short manual.
 | `--connect [NAME]` | let this repository go to the PC. Shows the lists of `--look`, asks what has to stay and what packages it needs, shows the entry for `environments.json` and the recipe, and writes only after `yes` typed at a terminal; the file from before stays beside it. Building the packages and sending them is a second question. Without a terminal it prints and writes nothing. `NAME`: the environment, else after the repository |
 | `--forget NAME` | take a project away again: its entry, its layer and what a build left here, its layers on the PC. Shows all of it first and removes it only after `yes` typed at a terminal. Your own recipe and the system image stay. With `owner/name` instead it takes only that repository out of the entries that name it. Needs the PC; exit 1 when the running guest still uses a layer, then again later |
 | `--check` | name the first thing that is still missing for a job, and the command that mends it: programs, ssh, the shell on the PC, Hyper-V, the image, an approved repository, the packages, `--refresh`. It logs in to the PC and brings its script there, into `.pc-run` of your account, but starts and changes nothing else. Exit 0 when nothing is missing, else 1 |
-| `--status` | what runs and waits on the PC |
+| `--status` | what runs and waits on the PC, and what the next job waits for; when the virtual machine is off, why it did not start in the last two minutes |
 | `--pause N [--at HH:MM] REASON` | start no jobs for N minutes (1 to 60); waiting jobs keep their place, running ones finish. Only for this account on this machine. The owner of the PC can pause it too, for everybody: [See your jobs in the tray](tray.md) |
 | `--resume` | end the pause |
 | `--off` | turn the guest off now; this cuts running jobs |
@@ -68,9 +69,30 @@ Options come before the command; `pc-run --help` prints a short manual.
 
 ## What a job meets
 
-A job sees `PC_RUN=1`. Up to 8 jobs run side by side when processors and memory allow (with the default 4 processors at most four short ones, or two long ones and a short one); the others wait in a queue of at most 40. If the guest goes away, the job is sent again, up to three tries in a row, so a command can start more than once. With `--wait` it goes on after that. One that has ended does not run again: if the connection breaks while its files are on their way, you get its exit code, or 76 when it passed and you asked for files.
+A job sees `PC_RUN=1`. Up to 8 jobs run side by side when processors and memory allow; the others wait in [the queue](#the-queue). If the guest goes away, the job is sent again, up to three tries in a row, so a command can start more than once; the line `pc-run: the output above does not count, its run was cut off` in the output then separates the runs. With `--wait` it goes on after that. One that has ended does not run again: if the connection breaks while its files are on their way, you get its exit code, or 76 when it passed and you asked for files.
 
 The guest boots from a throwaway disk over a read-only system image and turns itself off after 4 idle minutes, or after half a minute when the next start would give it clearly more or less memory. It is not a copy of your machine. The command starts in the same folder of the repository, but under `/home/runner/project` (`/home/runner/work` with a base), with the tools of the guest. In the job's repository `main` and `origin/main` are the merge base, and HEAD is one commit on top of it. Commit ids and older history differ from yours.
+
+`PC_RUN_CPU_PRESSURE` names a file of the Linux kernel (`cpu.pressure`) that says how long the job stood still for want of a processor. A test that measures time can read it and wait longer instead of failing. The last line of `pc-run` says `processors short for 12 s` when it was 5 seconds or more; `pc-run` remembers the time without them.
+
+### The queue
+
+It holds 40 jobs at most. Who is next:
+
+1. `--urgent`, then `--first`.
+2. Then projects take turns: next is the one that used least of the PC in the last hour, within it the worktree that did, then the oldest job.
+3. A job that has waited over 10 minutes, or through a [pause](tray.md), gets every second start, so nobody waits for ever.
+4. While others wait, a worktree has two jobs running at most.
+
+The next job starts when there is enough for it beside those that run:
+
+- **Processors:** a command that took under a minute last time counts as one, a longer one as what it used last time, a new one as one. A running job counts as what it uses, never more than was expected. One short command may always run beside the long ones.
+- **Memory:** what the command needed last time, 700 MB for a new one. If running jobs take so much more that the guest is nearly out of memory, the one that started last begins again and gets the room it needed; after three such cuts it ends with 75.
+- **Disk:** at least 4 GB and 50,000 files free on the work disk.
+
+When there is not enough for the next job, a smaller one that fits goes before it, but not for ever: a job that has waited over 10 minutes keeps its room after two more minutes.
+
+`pc-run --status` says what the next job waits for. [queue-cases.json](../queue-cases.json) has each rule as an example; the tests ask the queue all of them.
 
 ## config.json
 

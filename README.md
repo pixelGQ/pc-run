@@ -28,7 +28,7 @@ The output appears in your terminal and the exit code is that of your tests, as 
 - **Files that look secret stay.** `.env`, keys, known kinds of tokens and everything that git ignores are not sent. You see the list before the first job; look at it, for a program cannot know every secret.
 - **Tests cannot reach your network.** They run in a virtual machine that has no network card.
 - **The PC stays yours.** The virtual machine starts when there is work and turns itself off after 4 idle minutes. No service is installed, nothing starts with Windows, and [a few steps](docs/install.md#undo) take it off again.
-- **Several jobs at a time.** Four side by side with the default settings, up to 8 with more processors; the rest waits in a queue. Handy when coding agents work in parallel.
+- **Several jobs at a time.** About four side by side with the default settings, up to 8 with more processors; the rest waits in a queue where projects take turns. Handy when coding agents work in parallel.
 
 ## See it on the PC
 

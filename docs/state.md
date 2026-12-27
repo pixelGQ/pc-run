@@ -49,6 +49,6 @@ The system image was also built whole on Windows Server 2025, on a machine of Gi
 - One job: 2300 MB of memory, 6 GB of disk, 3000 processes, 60 minutes at most.
 - A new file over 20 MB is not sent. A job may add at most 256 MB to what the PC has, a layer is at most 4 GB, and the packed main of a `base` must be under 128 MB.
 - Files that stay on Linux are missing on the PC. A test suite without them can pass. `pc-run` prints how many stayed.
-- A `pc-run` that is stopped (Ctrl-Z) or loses its line while it sends its files keeps the virtual machine on, with its memory, until it goes on or its connection ends; `--status` shows no job then. End that `pc-run`, or use `pc-run --off`, which cuts all jobs.
+- A `pc-run` that is stopped (Ctrl-Z) or loses its line while it sends its files keeps the virtual machine on for 5 minutes; then its job is given up.
 - `pc-run` does not register its Hyper-V socket service in the PC's registry. Connections from the host to a Linux guest worked without it (measured on Windows 11).
 

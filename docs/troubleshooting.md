@@ -36,7 +36,10 @@
 | `another command has been starting or changing the virtual machine on the PC for over 40 s` | Wait: the command itself tries again for 10 minutes. A step that hangs on the PC is ended by the next command once it is 15 minutes old |
 | `the work disk that all jobs share was full while this command ran` | Run it again. If it comes again: `pc-run --off` when nobody needs the running jobs, the disk is new after that |
 | `the PC is full: … GB of memory free, the guest needs 9` | Close something on the PC, or wait: `pc-run --wait 30 -- …` |
-| `no free slot, place 3 of 5` | Others are first; it goes on by itself. `pc-run --status` shows who |
+| `no free slot, place 3 of 5` | Others are first; it goes on by itself. `pc-run --status` shows who, and what the next one waits for |
+| `the guest had no memory left for all its jobs, so this one starts again` | Nothing: it gets the room that it needed. If it ends with `three times`, run it when fewer jobs are there, or give the virtual machine more: [`memory_most_gb`](reference.md#configjson) |
+| `another command is starting the guest, this one waits for the PC's answer` | Nothing. One command asks the PC, the others take its answer |
+| `the PC could not say what it is doing, twice` | Windows is busy with its virtual machines. Try again in a minute; if it stays, restart the PC |
 | `the owner uses the PC until 20:30` | Somebody paused the jobs [on the PC](tray.md). The command goes on by itself; whoever sits there can end the pause earlier |
 | `the guest is not set up on the PC (pc-run --setup)` | `pc-run --setup` |
 | `the base image … is not on the PC` | [Step 5](install.md#5-build-its-system-image) of the installation |
@@ -78,7 +81,7 @@
 | `… (holds …)` or `… (the same as …)` for a harmless committed file | The same with its exact path. Nobody then searches that file for keys |
 | `command not found` | The virtual machine has little installed: bash, git, Python 3.12, Node 24. Is the folder of the program in `PATH` of the entry, and did you `--refresh`? Else [a recipe of your own](connect-a-project.md#a-recipe-of-your-own) |
 | a commit id or an old commit is not there | The job sees one commit on top of main, not your whole history |
-| slower than expected | `--verbose` prints the time of each step, `--status` who else runs. More processors: [Reference](reference.md#configjson) |
+| slower than expected | `--verbose` prints the time of each step, `--status` who else runs. `processors short for 12 s` in the last line: other jobs or programs of the PC had them. More processors: [Reference](reference.md#configjson) |
 
 ## Still stuck
 

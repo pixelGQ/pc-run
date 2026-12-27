@@ -9,6 +9,15 @@ Update: `git pull`, `./install.sh`, then `pc-run --setup` and `pc-run --refresh`
 - **The owner of the PC can pause the jobs there**, with the button of [Test Queue](https://github.com/pixelGQ/test-queue) or any program that writes its small file. No job starts then, running ones end or are stopped at once and begin again later, and the virtual machine gives its memory back. `pc-run` looks for the file without any setting; `"pause_file"` names another place, or `""` turns it off.
 - **The jobs in the tray:** with `"tray_port"`, off by default, the PC tells there which jobs run and wait. Every program on the PC can read that list. [Settings for both sides, and who sees what](docs/tray.md).
 - Values in a command that look secret are left out where the queue shows it.
+- **The queue is fair:** projects take turns, and the one that used least of the PC in the last hour goes next. A job that has waited 10 minutes gets every second start.
+- **More jobs side by side.** What runs counts as what it really uses, not as two processors each, and a short pause of the PC's own programs no longer changes the number of jobs.
+- **`--first WHY`** for the check that a merge or a release waits for. `--urgent` no longer waits for a free processor.
+- `--status` says what the next job waits for, and why the virtual machine did not start. The last line of a job says how long it stood still for want of a processor, and `PC_RUN_CPU_PRESSURE` tells the job itself.
+- **A full virtual machine no longer stands still:** one job begins again with the room that it needed. When a job runs twice, a line in its output separates the runs.
+- One command starts the virtual machine for all that wait for it. Before, each of them asked the PC, and each sent the boot CD.
+- The same test sent with slightly other words, another number of lines or redirection, is recognised, so that its time and memory are known.
+- A `pc-run` that is stopped while it sends its files no longer keeps the virtual machine on for ever; a long packing no longer looks like that.
+- A SIGTERM ends `pc-run` also in the moments when Python would have ignored it.
 
 ## Test Queue 0.5.1 - 2026-12-27
 

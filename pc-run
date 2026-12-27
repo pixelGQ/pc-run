@@ -16,8 +16,8 @@ Output streams, the exit code is the command's own; bash runs it with pipefail, 
   --get PATH       bring a file or folder back to the same place (repeat it for more); all of it arrives or nothing
   --env NAME=TEXT, --minutes N   set a variable for the command; stop it after N minutes (15; at most 60)
   --wait N         when the PC is off or full, try again for N minutes (off: 0, full: 10, once in the queue: 20)
-  --urgent WHY     the next to start; only to repair a fault that people have right now, one per clone; all who
-                   wait read WHY (80 characters): pc-run --urgent "nobody can log in" -- <command>
+  --urgent WHY     the next to start; only to repair a fault that people have right now; all who wait read WHY
+  --first WHY      after the urgent ones, before all others: the check that a merge waits for. One of each per clone
   --here           run on this machine: small commands only, no pictures
   --old-deps       run although the worktree changes the files its packages are made from
   --look           what of this repository would go to the PC and what stays (--verbose names every file)
@@ -33,6 +33,7 @@ passed but not all its files came back; 78 refused; 124 out of time; 137 out of 
 import argparse
 import calendar
 import codecs
+import concurrent.futures
 import contextlib
 import ctypes
 import errno
@@ -69,8 +70,12 @@ SEED = HERE / "seed"  # made by --refresh: the boot image of the guest and its v
 LAYERS = HERE / "built"  # made by --layer: what is known of each project's packages on the PC
 UNAVAILABLE = 75
 INCOMPLETE = 76
+UNKNOWN_MB = 700  # what the guest counts for a command that never ran, see agent.py
+SHORT = 5  # seconds a job stood still for want of a processor, from which on its last line says so
+PACK_SECONDS = 60  # after so many the guest hears again that the snapshot is still being packed
 # The same for every installation; guest_settings adds what the configuration says.
-SETTINGS = {"slots": 8, "quick_slots": 2, "memory": "2300M", "idle_seconds": 240,
+# cpu_period_ms: the kernel hands the jobs' processors out in such rounds. The longer, the later a job's timers when they get few.
+SETTINGS = {"slots": 8, "quick_slots": 1, "memory": "2300M", "idle_seconds": 240, "cpu_period_ms": 50,
             "max_output": 32 * 1024**2, "max_results": 128 * 1024**2, "max_files": 2000}
 PROGRAM = [sys.executable, "-IB", str(HERE / "pc-run")]
 PAUSE = CONFIG / "pause.json"
@@ -192,6 +197,14 @@ class Refused(Exception):
 
 class Lost(Exception):
     """The connection to the guest ended."""
+
+
+class Cut(Lost):
+    """The guest ended the job, as it had no memory left for all of them."""
+
+
+class GivenUp(NotUsed):
+    """No result, and trying again for longer would bring none either."""
 
 
 def plain(text):
@@ -544,7 +557,7 @@ class Verdicts:
         self.write = write
         patterns = hashlib.sha256(repr([(kind, pattern.pattern, pattern.flags) for kind, pattern in CONTENT]
                                        + [(encoding, run.pattern) for run, encoding in WIDE] + [MAX_FILE, "ids compared", COPIED_ROWS.pattern, INSERTED.pattern, NEXT_ROW.pattern, MANY_ROWS]).encode())
-        self.path = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "pc-run" / ("read-" + patterns.hexdigest()[:16])
+        self.path = cache_folder() / ("read-" + patterns.hexdigest()[:16])
         self.known = {}
         try:
             for line in self.path.read_text().splitlines():
@@ -1099,6 +1112,14 @@ def quiet(argv, timeout):
 offline_since = -60.0
 
 
+def cache_folder():
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "pc-run"
+
+
+def id_of(*parts):
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
+
+
 def runtime():
     """Where the commands of this account keep the connection and what they know of the owner's pause. A service may be able to
     write nowhere else."""
@@ -1273,7 +1294,123 @@ def copy(options, source, name):
 STARTING = "another command has been starting or changing the virtual machine on the PC for over 40 s"
 
 
-def start_guest(options, version):
+ANSWER_SECONDS = 10  # so long the PC's refusal counts for all commands of this account
+COPY_SECONDS = 900  # so long the boot CD may be on its way
+STARTING_SECONDS = 360  # a try without an upload has its own limits and ends before that, also when it needs both connections
+
+
+def start_once(options, version, since, urgent=False):
+    """Starts the guest, once for all commands of this account that wait for it: each try costs the PC a PowerShell of 100 MB,
+    and an upload when the guest's start image is new. One asks the PC, the others take its answer. since: when this command began to
+    look for a guest and found none. A start before that is no answer, as the guest is gone again; a refusal is one for
+    ANSWER_SECONDS, but not for an urgent command."""
+    place = start_place()
+    answer = place.with_suffix(".json")
+
+    def answered():
+        try:
+            last = json.loads(answer.read_text())
+            age, new, reason = time.time() - last["at"], last["at"] > since, last["reason"]
+            if last["version"] != version or age < 0:
+                return False
+            if reason is None:
+                return new
+            if age >= ANSWER_SECONDS or urgent and not new:
+                return False
+            refusal = NotUsed(reason, last["full"], last["minutes"], last["off"], last["lasting"])
+        except (OSError, ValueError, KeyError, TypeError):  # none yet, or a broken one
+            return False
+        raise refusal
+
+    told, tries = False, start_lock(place)
+    clock = time.monotonic()
+    while not answered():
+        lock = next(tries)
+        if not lock:
+            if not told and time.monotonic() - clock > 5:
+                told = True
+                say("another command is starting the guest, this one waits for the PC's answer")
+            continue
+        with lock:
+            lasts = functools.partial(gives_itself, lock)
+            if answered():
+                return
+            if pause := paused():  # it came between this command's last look and now
+                raise NotUsed(pause_line(pause), full=True)
+            refusal = None
+            try:
+                start_guest(options, version, lasts)
+            except NotUsed as error:
+                refusal = error
+            if os.fstat(lock.fileno()).st_nlink:  # not after another one took over
+                new = place.with_suffix(".%d" % os.getpid())
+                kind = {name: refusal and getattr(refusal, name) for name in ("full", "minutes", "off", "lasting")}
+                new.write_text(json.dumps({"at": time.time(), "version": version, "reason": refusal and str(refusal), **kind}))
+                os.replace(new, answer)
+            lock.truncate(0)
+            if refusal:
+                raise refusal
+            return
+
+
+def start_place():
+    name = "start-%s.lock" % id_of(config()["ssh"], config()["folder"])
+    with contextlib.suppress(OSError):
+        cache_folder().mkdir(mode=0o700, parents=True, exist_ok=True)
+        if os.access(cache_folder(), os.W_OK):
+            return cache_folder() / name
+    return runtime() / name
+
+
+def start_lock(place):
+    """Tries for the lock of whoever changes the guest on the PC: each time the open file, or None after a moment."""
+    hung = 0
+    while True:
+        lock = open(place, "a+")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # ends with the process, however that ends
+        except BlockingIOError:
+            hung = hung + 1 if is_over(lock) else 0
+            if hung > 5 and os.fstat(lock.fileno()).st_nlink:  # it stands still: the next one gets a new lock
+                place.unlink(missing_ok=True)
+            lock.close()
+            time.sleep(0.2)
+            yield None
+            continue
+        if not os.fstat(lock.fileno()).st_nlink:
+            lock.close()
+            continue
+        gives_itself(lock, STARTING_SECONDS)
+        yield lock
+
+
+def gives_itself(lock, seconds):
+    lock.truncate(0)
+    lock.write(str(time.time() + seconds))
+    lock.flush()
+
+
+def last_refusal():
+    """(seconds since then, the reason) when the last try to start the guest was refused in the last two minutes, or None."""
+    try:
+        last = json.loads(start_place().with_suffix(".json").read_text())
+        age = time.time() - last["at"]
+        return (int(age), str(last["reason"])) if last["reason"] and 0 <= age < 120 else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def is_over(lock):
+    """Whether the time is over that the command with this lock gave itself."""
+    lock.seek(0)
+    try:
+        return time.time() > float(lock.read())
+    except ValueError:  # it only just began
+        return time.time() > os.fstat(lock.fileno()).st_mtime + STARTING_SECONDS
+
+
+def start_guest(options, version, lasts=lambda seconds: None):
+    """lasts: is told how long the next step may take."""
     facts = seed_facts()
     layers = [item["name"] for item in facts["layers"].values()]
     work = facts.get("work", 0) if facts.get("version") == version else 0  # a --refresh may have ended since the caller read the version
@@ -1282,8 +1419,10 @@ def start_guest(options, version):
         say("the guest on the PC sleeps, starting it")
     if answer["status"] == "seed":
         upload = "%s-%d" % (version, os.getpid())
+        lasts(COPY_SECONDS + STARTING_SECONDS)
         copy(options, SEED / "key", "upload-%s.key" % upload)  # for the relay; the same one is on the boot CD
         copy(options, SEED / "seed.iso", "upload-%s.iso" % upload)
+        lasts(STARTING_SECONDS)
         answer = host(options, "up", version, upload, layers, work=work, timeout=UP_SECONDS)
     if answer["status"] == "running":
         return
@@ -1299,7 +1438,8 @@ def start_guest(options, version):
         "open": open_to_others(answer),
         "configuration": "the guest on the PC was made with other settings (pc-run --remove, then --setup)",
     }.get(answer["status"], "the PC could not start the guest (%s %s)" % (answer.get("detail"), answer.get("line"))),
-        full=answer["status"] in ("hold", "starting", "memory", "disk"), minutes=0 if answer["status"] == "disk" else 10,  # nothing frees a disk by itself
+        # A fault too: Windows refuses much for a moment, for example while another guest is being removed.
+        full=answer["status"] in ("hold", "starting", "memory", "disk", "error"), minutes=0 if answer["status"] == "disk" else 10,  # nothing frees a disk by itself
         lasting=answer["status"] in ("missing", "image", "open", "configuration"))
 
 
@@ -1512,6 +1652,7 @@ def connect(environment, tries):
     seconds, old, takes = 12, "", False
     deadline = time.monotonic() + 180
     while time.monotonic() < deadline:
+        since = time.time()
         guest = Guest(options)
         try:
             if guest.hello(seconds) == version:
@@ -1537,9 +1678,10 @@ def connect(environment, tries):
             time.sleep(2)
         except Lost:
             guest.close()
-            takes = False
-            start_guest(options, version)
+            takes, begun = False, time.monotonic()
+            start_once(options, version, since, "ahead" in tries)
             options = shared_connection()  # a new one, when the last one was given up
+            deadline += time.monotonic() - begun  # an upload may take minutes
             seconds = 60
         except BaseException:
             guest.close()
@@ -1883,11 +2025,17 @@ def guest_is_empty():
 
 def off_for_owner(pause):
     """Whether the guest is off now. Not when the pause has just ended or changed."""
-    if owner_pause(9) != pause:
+    lock = next(start_lock(start_place()))
+    if not lock:  # a command is starting the guest: its jobs see the pause before they begin
         return False
-    # The pause can end before a cut connection tells its job.
-    write_over(runtime() / "owner-cut", str(time.monotonic()).encode())
-    return host(shared_connection(), "off")["status"] in ("ok", "missing")
+    with lock:
+        if owner_pause(9) != pause:
+            return False
+        # The pause can end before a cut connection tells its job.
+        write_over(runtime() / "owner-cut", str(time.monotonic()).encode())
+        off = host(shared_connection(), "off")["status"] in ("ok", "missing")
+        lock.truncate(0)
+        return off
 
 
 def stop_for_owner(pause, empty_at):
@@ -2150,7 +2298,11 @@ def run_job(options, top, snapshot, job, tries):
         kind, data = guest.receive()
         if kind == b"X":
             return finish(json.loads(data), None, options, top, job, clock, tries)
-        pack = snapshot.pack(json.loads(data)["have"], job["layer"])
+        with concurrent.futures.ThreadPoolExecutor(1) as worker:
+            building = worker.submit(snapshot.pack, json.loads(data)["have"], job["layer"])
+            while not concurrent.futures.wait([building], timeout=PACK_SECONDS).done:
+                guest.send(b"P")  # the guest gives up after five minutes of silence
+            pack = building.result()
         for start in range(0, len(pack), 256 * 1024):
             guest.send(b"P", pack[start:start + 256 * 1024])
         if owner_pause():  # the guest may have taken minutes to start or to receive the pack
@@ -2174,12 +2326,13 @@ def run_job(options, top, snapshot, job, tries):
                     raise Refused("the guest sends more output than it may", UNAVAILABLE)
                 if kind in streams:
                     streams[kind].write(data)
+                    tries["written"] = tries.get("written") or kind == b"O"
                 elif kind == b"Q":
                     news = json.loads(data)
                     held = renewal_of(news) if news.get("renewal") else ""
                     if news.get("second") and not tries.get("second"):
                         tries["second"] = True
-                        say("this clone has an urgent job already, so this one queues as usual: " + news["second"])
+                        say("this clone has such a job already, so this one queues as usual: " + news["second"])
                     if (news["place"], held) == place:
                         continue
                     if place is None:
@@ -2211,7 +2364,13 @@ def run_job(options, top, snapshot, job, tries):
 
 def finish(end, results, options, top, job, clock, tries):
     if "refused" in end:
-        if end.get("again"):  # an agent from before, soon to be renewed
+        if end.get("crowded"):  # the guest was full
+            say(end["refused"])
+            tries["least_mb"] = max(tries.get("least_mb", 0), end.get("memory_mb", 0))
+            tries["early"] = tries.get("early", 0) + ("before" not in job)  # while it was checked out or prepared
+            tries["cut"] = tries.get("cut", 0) + 1
+            raise Cut
+        if end.get("again"):
             raise Lost
         if end.get("disk"):  # the command did run, and may be one of those that fill it: not again by itself
             say(end["refused"])
@@ -2250,21 +2409,26 @@ def finish(end, results, options, top, job, clock, tries):
         if times["queue"] > 1:
             parts.append("%.0f s in the queue" % times["queue"])
         parts.append("%d MB memory" % end["memory_mb"])
-        # One that failed early says nothing about how long it takes.
+        short = end.get("short_s", 0)
+        if short >= SHORT:
+            parts.append("processors short for %d s" % short)
+        # One that failed early says nothing about how long it takes. Next time it may have all it wants.
         if end["code"] in (0, 137) or times["command"] >= 60:
-            remembered(job, [round(times["command"], 1), end["memory_mb"]])
+            wasted = 0 if end["code"] == 124 else short  # nobody knows how long one takes that its time limit ended
+            ran = max(0.1, times["command"] - wasted)
+            remembered(job, [round(ran, 1), end["memory_mb"], round((end.get("cpu_s") or 0) / max(0.1, times["command"] - short), 2)])
     if asked:
         parts.append("%d files brought back" % count)
     if job["get"] and not whole:
         parts.append("nothing of --get was changed here")
     if job.get("stayed"):  # a suite without some of its files can pass and say nothing about them
         parts.append("%d files of the project stayed here" % job["stayed"])
-    if tries["started"] > 1:
-        parts.append("attempt %d" % tries["started"])
+    if tries["started"] + tries.get("early", 0) > 1:
+        parts.append("attempt %d" % (tries["started"] + tries.get("early", 0)))
     say(" | ".join(parts))
     if options.verbose:
         say(json.dumps({**{key: round(value, 2) for key, value in times.items()}, "before": round(job["before"], 2)
-                        if "before" in job else None, "cpu_s": end.get("cpu_s")}))
+                        if "before" in job else None, "cpu_s": end.get("cpu_s"), "short_s": end.get("short_s")}))
     return code
 
 
@@ -2275,7 +2439,7 @@ def run(options, command):
     if project["ignored"]:
         say("\"send\" in .pc-run.json is ignored: only the installed environments.json frees a file that looks secret")
     env = {**project.get("env", {}), **variables(options)}
-    words = [command, options.urgent, str(project.get("prepare", "")), *env, *env.values(), inside(top, folder), *options.get]
+    words = [command, options.urgent, options.first, str(project.get("prepare", "")), *env, *env.values(), inside(top, folder), *options.get]
     if any(secret_in(word.encode("utf8", "surrogateescape")) for word in words):
         raise Refused("the command, the preparation, a variable, a path or the reason holds a key or token; none may travel to the PC")
     if options.pictures:
@@ -2336,24 +2500,36 @@ def run(options, command):
                     tries["too_old"] += held
                 continue
             try:
-                for attempt in range(3):
+                lost = 0
+                while lost < 3:
+                    tries["written"] = False
                     starts, clock = tries["started"], time.monotonic()
                     try:
                         # Its age goes along: a command that has to start again does not stand behind all others.
                         # One that came second stays so in the next guest, or it could take the first one's place there.
                         code = run_job(options, top, snapshot, {**job, "waited": min(int(time.monotonic() - began), 86400), "held": min(int(tries.get("held", 0)), 86400),
-                                                                "urgent": "" if tries.get("second") else options.urgent}, tries)
+                                                                "least_mb": tries.get("least_mb", 0),
+                                                                "urgent": "" if tries.get("second") else options.urgent,
+                                                                "first": "" if tries.get("second") else options.first}, tries)
                         say_unknown(snapshot.unknown, options.verbose)  # again: who reads the end only must see what a test may have missed
                         return code
-                    except Lost:
+                    except Lost as reason:
                         # Safe to repeat: the job lived only in the guest, and results come at its end.
+                        if tries["written"]:  # for whoever reads the output only, and not what is said beside it
+                            print("\npc-run: the output above does not count, its run was cut off", flush=True)
                         if paused() or cut_for_owner(clock):
                             tries["started"] = starts
                             break
-                        if attempt < 2:
+                        if tries.get("cut", 0) >= 3:
+                            raise GivenUp("the guest had no memory left for this command, three times. It may need a time with fewer jobs, or "
+                                          "fewer things at once", lasting=True) from None
+                        lost += not isinstance(reason, Cut)
+                        if lost < 3:
                             say("starting again")
                 else:
                     raise NotUsed("the guest left three times")
+            except GivenUp:
+                raise
             except NotUsed as reason:
                 if owner_pause():
                     continue
@@ -2373,22 +2549,32 @@ def run(options, command):
 
 
 def remembered(job, new=None):
-    """[seconds, MB] of the last run of a command in its folder: short ones pass long ones, large ones get room. Only hashes are kept. A lost or broken file costs nothing but this knowledge."""
-    file = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "pc-run/last.json"
-    key = hashlib.sha256("\0".join((job["project"], job["folder"], job["command"])).encode("utf8", "surrogateescape")).hexdigest()[:16]
+    """[seconds, MB, processors in use on average] of the last run of a command in its folder: short ones pass long ones, large
+    ones get room. Only hashes are kept. A lost or broken file costs nothing but this knowledge. For a new command it is
+    what the last one of the same shape took, but no less memory than for an unknown one: the wrong guess would cost others."""
+    file = cache_folder() / "last.json"
+    name_of = lambda *said: hashlib.sha256("\0".join((job["project"], job["folder"], *said)).encode("utf8", "surrogateescape")).hexdigest()[:16]
+    key, alike = name_of(job["command"]), shape(job["command"])
+    like = name_of("", alike) if alike else key
     try:
         known = json.loads(file.read_text())
         known.get(key)
     except (OSError, ValueError, AttributeError):
         known = {}
     if new is None:
-        return known.get(key)
-    known.pop(key, None)
-    known[key] = new  # the newest last, the oldest go
+        if key in known or like not in known:
+            return known.get(key)
+        with contextlib.suppress(TypeError, ValueError):  # a broken file
+            seconds, memory, *processors = known[like]
+            return [seconds, max(memory, UNKNOWN_MB), *processors]
+        return None
+    for name in (like, key):
+        known.pop(name, None)
+        known[name] = new  # the newest last, the oldest go
     try:
         file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile("w", dir=file.parent, delete=False) as out:
-            json.dump(dict(list(known.items())[-2000:]), out)
+            json.dump(dict(list(known.items())[-4000:]), out)
         os.replace(out.name, file)
     except OSError:
         pass
@@ -2513,12 +2699,21 @@ def status():
     if config()["pause_file"] and read_tray() is None:
         show("the file %s on the PC cannot be read, so no pause of the PC's owner counts" % config()["pause_file"])
     answer = host(options, "status")
+    if answer["status"] not in ("ok", "missing"):  # Windows cannot list its guests while one of them is being removed
+        time.sleep(3)
+        answer = host(options, "status")
+    if answer["status"] == "missing":
+        raise NotUsed("the guest is not set up on the PC (pc-run --setup)", lasting=True)
+    if answer["status"] != "ok":
+        raise NotUsed("the PC could not say what it is doing, twice: %s in line %s of host.ps1" % (answer.get("detail"), answer.get("line")))
     reserved = " (but only %s GB of memory and page file not reserved)" % answer["commit"] if "commit" in answer else ""
     show("PC: %s GB memory free%s, %s GB disk free; other guests running: %s" % (
         answer.get("free"), reserved, answer.get("disk"), ", ".join(answer.get("others") or []) or "none"))
     show("%s guest: %s%s" % (config()["vm"], answer.get("state"), ", %s GB of memory" % answer["size"] if "size" in answer else ""))
     if pause := planned_pause():
         show(pause_line(pause))
+    if answer.get("state") != "Running" and (refusal := last_refusal()):
+        show("a command that wanted the guest was told %d s ago: %s" % refusal)
     if answer.get("state") == "Running":
         guest = Guest(options)
         try:
@@ -2527,12 +2722,15 @@ def status():
             hello = json.loads(guest.receive()[1])
             if "refused" in hello:
                 raise NotUsed(hello["refused"])
-            show("jobs: %d running (at most %d, %s processors for them now), %d waiting" % (
-                len(hello["running"]), hello["slots"], hello.get("processors", "?"), hello["waiting"]))
+            share, for_new = hello.get("processors", "?"), hello.get("for_new")
+            show("jobs: %d running (at most %d, %s processors for them now%s), %d waiting" % (
+                len(hello["running"]), hello["slots"], share, ", %s for new ones" % for_new if for_new not in (None, share) else "", hello["waiting"]))
             if hello.get("renewal"):
                 show(renewal_of(hello))
             elif hello.get("wish"):
                 show("the guest wants to restart for a newer version: when all running jobs end within 2 minutes")
+            if hello.get("why"):
+                show("the next one waits: " + str(hello["why"]))
             for line in hello["running"]:
                 show("  running  " + line)
             for place, line in enumerate(hello.get("queued", []), 1):
@@ -3569,6 +3767,34 @@ def simple_commands(words, folder):
     yield words, folder
 
 
+# They bring something along or trim the output, and say nothing about how long the rest takes.
+BESIDES = {":", "base64", "cat", "cd", "cut", "echo", "export", "grep", "head", "ls", "mkdir", "printf", "rm", "sed", "set", "sort", "tail", "tar",
+           "tee", "true", "wc"}
+
+
+# Only a part of the tests or packages, or all of them: another command, with another time.
+NARROWS = {"-t", "-k", "-g", "-F", "--filter", "--only", "--grep", "--project", "--shard", "--testNamePattern", "--test-name-pattern",
+           "--changed", "--all"}
+
+
+def shape(command):
+    """The programs, files and names in a command, their folder and what narrows them, without its other options, numbers and
+    redirections: agents seldom send the same test twice with the same text. A quoted command after "--"
+    counts whole. Nothing when they say too little, as for a script on the command line."""
+    said, enough = [], False
+    try:
+        for words, folder in simple_commands(["bash", "-c", command], ""):
+            kept = [word for before, word in zip(["", *words], words) if not re.search("[<>]", before) and (
+                before in NARROWS or word.split("=", 1)[0] in NARROWS or before == "--" and " " in word
+                or re.fullmatch(r"[A-Za-z@./:][\w@./:+-]{0,99}", word))]
+            if kept and kept[0] not in BESIDES:
+                said.append("\2".join([os.path.normpath(folder) if folder else "", *kept]))
+                enough = enough or len(kept) > 1
+    except ValueError:  # an open quote, or a script that is no shell's
+        return None
+    return "\1".join(said) if enough else None
+
+
 def is_heavy(words):
     """Judged by the programs, never by folders that happen to be called like one."""
     names = [word.rsplit("/", 1)[-1] for word in words]
@@ -3607,6 +3833,19 @@ class Arguments(argparse.ArgumentParser):
         raise Refused("%s (pc-run --help)" % message)
 
 
+def end_at_sigterm():
+    """With the exit code of the signal, and after the folder with the project's files is gone."""
+    def once_more(fault):  # Python throws an exit away that comes while it runs a finalizer, and pc-run would go on
+        if fault.exc_type is SystemExit:
+            signal.setitimer(signal.ITIMER_REAL, 0.05)
+        else:
+            sys.__unraisablehook__(fault)
+
+    for number in (signal.SIGTERM, signal.SIGALRM):
+        signal.signal(number, lambda *_: sys.exit(143))
+    sys.unraisablehook = once_more
+
+
 def main(argv):
     # A hook's GIT_DIR would name one repository while the files of another one travel.
     for name in [name for name in os.environ if name.startswith("GIT_")]:
@@ -3626,6 +3865,7 @@ def main(argv):
     parser.add_argument("--pause", type=int)
     parser.add_argument("--at")
     parser.add_argument("--urgent")
+    parser.add_argument("--first")
     for name in ("--here", "--old-deps", "--resume", "--status", "--look", "--check", "--verbose", "--setup", "--refresh", "--off", "--remove", "--belongs"):
         parser.add_argument(name, action="store_true")
     parser.add_argument("--connect", nargs="?", const="")
@@ -3663,9 +3903,13 @@ def main(argv):
         return 0 if belongs_on_pc(words, os.getcwd()) else 1
     command = words[0] if len(words) == 1 else shlex.join(words)
     # Without the "--" a forgotten reason would take the first word of the command for it.
-    if options.urgent is not None and (options.command[:1] != ["--"] or not 0 < len(options.urgent.strip()) <= 80):
-        parser.error('it is: pc-run --urgent "<the fault, at most 80 characters>" -- <command>')
-    options.urgent = (options.urgent or "").strip()
+    for way, what in (("urgent", "the fault"), ("first", "what waits for it")):
+        said = getattr(options, way)
+        if said is not None and (options.command[:1] != ["--"] or not 0 < len(said.strip()) <= 80):
+            parser.error('it is: pc-run --%s "<%s, at most 80 characters>" -- <command>' % (way, what))
+        setattr(options, way, (said or "").strip())
+    if options.urgent and options.first:
+        parser.error("--urgent or --first, not both")
     if not 1 <= options.minutes <= 60:
         parser.error("--minutes takes 1 to 60")
     if options.here:
@@ -3680,7 +3924,7 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    end_at_sigterm()
     try:
         sys.exit(main(sys.argv[1:]))
     except NotUsed as reason:

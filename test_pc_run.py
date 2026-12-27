@@ -97,7 +97,7 @@ class TrayTest(Case):
         super().setUp()
         self.app = load("tray_client", "pc-run")
         self.app.CONFIG, self.app.PAUSE = self.config, self.root / "pause.json"
-        self.app.runtime = lambda: self.root
+        self.app.runtime = self.app.cache_folder = lambda: self.root
         self.app.read_tray = unittest.mock.Mock(return_value=b"")
         self.app.shared_connection = unittest.mock.Mock(side_effect=AssertionError("unexpected connection"))
         self.date = "2026-01-31T15:00:00Z"
@@ -209,7 +209,7 @@ echo 'PC-RUN {"status":"ok"}'""")):
                                                            tree="a", head="b", base="c")
         app.remembered = lambda *_: None
         with working_in(self.root):
-            code = app.run(types.SimpleNamespace(**{**dict(env=[], pictures=None, get=[], minutes=15, old_deps=False, wait=0, urgent="", verbose=False), **options}), "true")
+            code = app.run(types.SimpleNamespace(**{**dict(env=[], pictures=None, get=[], minutes=15, old_deps=False, wait=0, urgent="", first="", verbose=False), **options}), "true")
         return code, words
 
     def test_stopped_jobs_keep_their_turn_without_spending_retries(self):
@@ -864,6 +864,27 @@ class SnapshotTest(RepositoryCase):
         self.assertIn("stays.py", self.files(shot, shot.tree))
         self.assertNotIn("short.py", self.files(shot, shot.tree))
 
+    def test_a_sigterm_ends_it_also_in_the_middle_of_a_finalizer(self):
+        script = """
+import importlib.util, signal, sys, time, weakref
+from importlib.machinery import SourceFileLoader
+loader = SourceFileLoader("client", sys.argv[1])
+client = importlib.util.module_from_spec(importlib.util.spec_from_loader("client", loader))
+loader.exec_module(client)
+client.end_at_sigterm()
+class Thing: pass
+thing = Thing()
+watch = weakref.ref(thing, lambda _: signal.raise_signal(signal.SIGTERM))
+try:
+    del thing
+    time.sleep(5)
+    print("it went on")
+finally:
+    print("cleaned up")
+"""
+        done = subprocess.run([sys.executable, "-IB", "-c", script, str(HERE / "pc-run")], capture_output=True, timeout=30)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (143, b"cleaned up\n", b""))
+
     def test_a_fault_of_pc_run_itself_is_75_with_the_reason(self):
         # An unreadable index is a fault of git here, a broken .pc-run.json a mistake of the project.
         git(self.repo, "remote", "add", "origin", "https://github.com/octo/web.git")
@@ -879,7 +900,7 @@ class SnapshotTest(RepositoryCase):
         with unittest.mock.patch.object(client, "snapshot_of", side_effect=RuntimeError("odd")), \
                 unittest.mock.patch.object(client, "configuration", lambda top: approved):
             self.assertRaises(RuntimeError, client.run, client.argparse.Namespace(
-                env=[], pictures=None, get=[], minutes=1, old_deps=False, wait=None, verbose=False, urgent=""), "true")
+                env=[], pictures=None, get=[], minutes=1, old_deps=False, wait=None, verbose=False, urgent="", first=""), "true")
 
     def test_pack_holds_only_what_the_guest_lacks_and_is_complete(self):
         self.write("large.txt", "".join("line %d\n" % number for number in range(5000)))
@@ -1385,6 +1406,12 @@ class DiskTest(Case):
                                   capture_output=True, text=True)
             self.assertEqual((done.stdout.strip(), done.returncode), (taken, 0 if taken else 1), (disks, done.stderr))
 
+    def test_a_client_that_falls_silent_before_its_job_runs_is_gone(self):
+        ours, theirs = socket.socketpair()
+        with ours, theirs, unittest.mock.patch.object(agent, "SILENCE", 0.2):
+            theirs.sendall(b"P")
+            self.assertRaises(agent.Gone, agent.Peer(ours).receive)
+
     def test_a_job_that_fills_its_own_disk_hears_it(self):
         rooms = {"own": iter([(9000, 10**6), (50, 10**6)]), str(agent.DISK): iter([])}
         with unittest.mock.patch.object(agent, "disk_room", lambda folder: next(rooms[str(folder)], (8000, 10**6))):
@@ -1414,20 +1441,101 @@ class DiskTest(Case):
 
 class QueueTest(Case):
     def job(self, number, owner):
-        return {"number": number, "owner": owner, "title": "t%d" % number, "quick": False, "memory_mb": 200, "seconds": None,
-                "waited": 0, "queued": 0, "entered": 0, "urgent": "", "project": "p"}
+        """A long one that counts for two processors."""
+        return {"number": number, "owner": owner, "title": "t%d" % number, "quick": False, "memory_mb": 200, "processors": 2, "seconds": None,
+                "waited": 0, "queued": 0, "entered": 0, "urgent": "", "first": "", "project": "p", "environment": "web"}
+
+    def test_the_queue_answers_as_the_rule_book_says(self):
+        """queue-cases.json is for any program that decides who is next, so it says nothing of this one."""
+        book, now = json.loads((HERE / "queue-cases.json").read_text()), 1_000_000
+        names = {"late_small_s": "LATE", "last_s": "SHARE_SECONDS", "room_is_kept_after_s": "PASS_SECONDS", "places_of_a_tree": "OWNER_PLACES", "trials": "TRIALS", "processors_of_a_new_command": "UNKNOWN_CPU", "mb_of_a_new_command": "UNKNOWN_MB"}
+        self.assertEqual({name: getattr(agent, names[name]) for name in names} | {"quick_s": 60}, book["limits"])
+
+        def job(number, said):
+            said = {**book["defaults"]["job"], **said}
+            return {**self.job(number, said["tree"]), "id": said["id"], "environment": said["project"], "project": said["project"], "quick": said["usual_s"] is not None and said["usual_s"] < 60,
+                    "seconds": said["usual_s"], "processors": said["processors"], "memory_mb": said["mb"], "queued": now - said.get("waits_s", 0), "started": now - said.get("for_s", 0),
+                    "held": said["pause_s"], "trial": said["on_trial"], "urgent": "why" * (said["way"] == "urgent"), "first": "why" * (said["way"] == "first")}
+
+        for case in book["cases"]:
+            if case.get("only", "agent") != "agent":
+                continue
+            pc, expect = {**book["defaults"]["pc"], **case.get("pc", {})}, case["expect"]
+            queue = agent.Queue(pc["places"], pc["quick_places"])
+            queue.processors, queue.memory_mb, queue.looked = pc["processors"], pc["memory_mb"], float("inf")
+            queue.running = [job(number, said) for number, said in enumerate(case["running"])]
+            queue.waiting = [job(100 + number, said) for number, said in enumerate(case["waiting"])]
+            queue.used = [(now - 60, item["cpu_s"], item["project"], item["tree"]) for item in case.get("used", ())]
+            queue.owes = "any" if case.get("late_is_due") else ""
+            for item, said in zip(queue.waiting, case["waiting"]):
+                if "no_room_s" in said:
+                    queue.stuck = item["number"], now - said["no_room_s"]
+            with self.subTest(case["name"]), contextlib.ExitStack() as stack:
+                for name, value in {**{names[name]: value for name, value in case.get("limits", {}).items()}, "available_mb": lambda: 99999}.items():
+                    stack.enter_context(unittest.mock.patch.object(agent, name, value))
+                for name in ("time", "monotonic"):
+                    stack.enter_context(unittest.mock.patch.object(agent.time, name, lambda: now))
+                chosen, trial = queue.pick()
+                self.assertEqual((chosen and chosen["id"], trial), (expect["start"], expect.get("on_trial", False)), case["because"])
+                order = [item["id"] for item in queue.order()]
+                self.assertEqual(order, expect.get("order", order))
+                for name, word in expect.get("why", {}).items():
+                    self.assertEqual(name, order[0])  # agent.py says it of the next one only
+                    self.assertRegex(queue.why(), {"place": "^a place: ", "processors": "^processors: ", "memory": "^memory: "}[word])
+
+    def test_what_ended_jobs_used_counts_for_an_hour(self):
+        queue, now = agent.Queue(8, 2), [100_000.0]
+        with unittest.mock.patch.object(agent.time, "time", lambda: now[0]):
+            queue.running = [{**self.job(1, "a"), "started": now[0], "processors": 2.0, "uses": 1.5}, {**self.job(2, "b"), "started": now[0], "processors": 0.5}]
+            now[0] += 100
+            queue.leave(queue.running[0])
+            self.assertEqual(queue.shares(), ({"web": 250}, {"a": 150, "b": 100}))  # a place counts as one processor at least
+            now[0] += 3601
+            queue.running[0]["started"] = now[0]
+            self.assertEqual((queue.shares()[0], queue.used), ({"web": 0}, []))
+            now[0] -= 500  # the clock was put right
+            self.assertEqual(queue.shares()[0], {"web": 0})
+
+    def test_a_new_command_that_got_a_quick_place_counts_as_long_after_a_minute(self):
+        """The whole way of a job through the queue, as next alone does not say how it started."""
+        queue, now = agent.Queue(8, 2), time.time()
+        queue.processors, queue.memory_mb = 13, 9000
+        queue.running = [{**self.job(number, "w%d" % number), "started": now - 100, "processors": 1.0, "seconds": 300} for number in range(6)]
+        with unittest.mock.patch.object(agent, "available_mb", lambda: 9000):
+            for number, known, trial in ((7, None, True), (8, 20, False)):
+                job = {**self.job(number, "n"), "processors": 1.0, "seconds": known, "quick": bool(known)}
+                queue.enter(job, unittest.mock.Mock())
+                self.assertEqual((job["trial"], queue.is_quick(job)), (trial, True))
+                job["started"] -= 61
+                self.assertFalse(queue.is_quick(job))
+                queue.leave(job)
+
+    def test_the_time_of_a_pause_travels_with_the_job(self):
+        for held, fits in ((None, True), (0, True), (500, True), (501, False), (-1, False), ("5", False), (True, False)):
+            with self.subTest(held=held):
+                sent = json.dumps({**JobTest.GOOD, "waited": 500, **({} if held is None else {"held": held})})  # None: a client from before
+                if fits:
+                    self.assertEqual(agent.parse_job(sent, {"web": {}})["held"], held or 0)
+                else:
+                    self.assertRaisesRegex(agent.Refused, "time of a pause", agent.parse_job, sent, {"web": {}})
+        with unittest.mock.patch.multiple(client, paused=unittest.mock.Mock(side_effect=[(0, 1, "x"), (0, 1, "x"), None]), say=unittest.mock.Mock()), \
+                unittest.mock.patch.object(client.time, "sleep", lambda _: None), unittest.mock.patch.object(client.time, "monotonic", unittest.mock.Mock(side_effect=[100.0, 700.0])):
+            self.assertEqual(client.wait_for_the_end_of((0, 1, "x"), 3), 600)
+        queue, now = agent.Queue(8), time.time()
+        queue.waiting = [{**self.job(1, "a"), "queued": now - 500, "held": 200}, {**self.job(2, "b"), "queued": now - 100, "held": 0}]
+        self.assertEqual(queue.queued(), ["a: t1, waiting 300 s and 200 s of a pause", "b: t2, waiting 100 s"])
 
     def test_the_worktree_with_the_fewest_running_jobs_goes_first(self):
         queue = agent.Queue(2)
         queue.running = [{**self.job(1, "a"), "started": 0}]
-        queue.waiting = [self.job(2, "a"), self.job(3, "a"), self.job(4, "b"), self.job(5, "c")]
+        queue.waiting = [{**self.job(number, owner), "queued": time.time()} for number, owner in ((2, "a"), (3, "a"), (4, "b"), (5, "c"))]
         self.assertEqual([job["number"] for job in queue.order()], [4, 5, 2, 3])
 
     def test_a_job_starts_when_there_is_enough_for_it(self):
         queue = agent.Queue(8, 2)
         now = time.time()
         long = lambda number: {**self.job(number, "a"), "started": 0}
-        slow, quick = self.job(8, "b"), {**self.job(9, "c"), "quick": True}
+        slow, quick = {**self.job(8, "b"), "seconds": 300}, {**self.job(9, "c"), "quick": True}
         ran, hung = {**quick, "started": now}, {**quick, "started": now - 61}
 
         def may_start(processors, running, waiting, memory=4000, free=4000):
@@ -1454,6 +1562,70 @@ class QueueTest(Case):
         self.assertIsNone(may_start(99, [large, large, ran], [{**slow, "memory_mb": 1100}, quick]))
         self.assertIsNone(may_start(99, [large], [slow], free=600))
 
+    def test_no_job_starts_beside_others_on_a_disk_that_is_nearly_full(self):
+        queue = agent.Queue(8)
+        queue.waiting = [{**self.job(2, "b"), "quick": True}]
+        running = [{**self.job(1, "a"), "started": 0}]
+        for room, why in (((5000, 60_000), ""), ((4000, 60_000), "at the moment 4000 MB were free, and another job starts beside these only with 4 GB"),
+                          ((5000, 40_000), "it had room for 40000 more files")):
+            with self.subTest(room), unittest.mock.patch.object(agent, "disk_room", lambda _: room), unittest.mock.patch.object(agent, "available_mb", lambda: 4000):
+                queue.running = running
+                self.assertEqual(queue.next() is queue.waiting[0], not why)
+                self.assertIn(why, queue.why())
+                self.assertEqual(bool(queue.why()), bool(why))
+                queue.running = []
+                self.assertIs(queue.next(), queue.waiting[0])  # alone it always starts: nobody else would make room
+
+    def test_a_long_job_counts_for_what_its_command_used(self):
+        queue = agent.Queue(8, 1)
+        queue.memory_mb = 20000
+        uses = lambda *all: [{**self.job(number, "w%d" % number), "started": time.time() - 100, "processors": each} for number, each in enumerate(all, 1)]
+        light, heavy = ({**self.job(number, "x"), "processors": each, "seconds": 300} for number, each in ((20, 0.5), (21, 4)))
+        quick, urgent = {**self.job(22, "x"), "quick": True, "processors": 1.0}, {**heavy, "urgent": "why"}
+
+        def may_start(processors, running, job):
+            queue.processors, queue.running, queue.waiting = processors, running, [job]
+            return queue.next() is job
+
+        with unittest.mock.patch.object(agent, "available_mb", lambda: 20000):
+            for processors, running, job, starts in (
+                    (13, uses(1.5, 1.5, 1.5, 1.5, 1.5, 1.5), light, True), (13, uses(1.5, 1.5, 1.5, 1.5, 1.5, 1.5), heavy, True),
+                    (13, uses(4, 4, 1.5), heavy, False), (13, uses(4, 4, 1), heavy, True), (13, uses(*[0.5] * 7), light, False), (13, uses(*[0.5] * 7), quick, True),
+                    (1.5, uses(0.5, 0.5), light, True), (1.5, uses(0.5, 0.5, 0.5), light, False), (1.5, uses(1.5), light, False),
+                    (1.5, uses(0.5), urgent, True), (1.5, uses(1.5), urgent, False), (1.5, uses(4), quick, True)):
+                with self.subTest(processors=processors, running=len(running), job=job["number"]):
+                    self.assertIs(may_start(processors, running, job), starts)
+
+    def test_the_status_says_what_the_next_job_waits_for(self):
+        now, free = time.time(), [9000]
+        next_one = {**self.job(9, "z"), "seconds": 300, "queued": now, "processors": 2.0, "memory_mb": 700}
+
+        def queue(running=1, **more):
+            made = agent.Queue(8, 1)
+            made.running = [{**self.job(number, "a"), "started": now - 300, "processors": 1.0, "memory_mb": 1500} for number in range(running)]
+            made.waiting, made.memory_mb, made.processors = [dict(next_one)], 5000, 12
+            vars(made).update(more)
+            return made
+
+        patch = unittest.mock.patch.multiple(agent, held=lambda _: 1500 * 1024**2, available_mb=lambda: free[0], log=lambda *_: None)
+        patch.start()
+        self.addCleanup(patch.stop)
+        cases = [
+            (queue(waiting=[]), ""), (queue(0), ""), (queue(1), ""),
+            (queue(draining=1.0, newer=True), "the guest restarts first, for a newer version"),
+            (queue(8), "a place: all 8 are taken"),
+            (queue(7), "a place: all 7 for long jobs are taken"),
+            (queue(2, processors=3.5), "processors: it needs 2.0, the running jobs use 2.0 of the 3.5"),
+            (queue(3), "memory: it needs 700 MB, 500 of the guest's 5000 MB for jobs are left"),
+        ]
+        for made, words in cases:
+            with self.subTest(words):
+                (self.assertIn if words else self.assertEqual)(words, made.why())
+                if made.waiting and made.running:  # it says something exactly when the queue lets it wait
+                    self.assertEqual(made.next() is None, bool(words))
+        free[0] = 1000  # less is free than the jobs' share says
+        self.assertIn("it needs 700 MB, 500 of", queue(1).why())
+
     def test_the_status_names_the_waiting_jobs_in_their_order(self):
         queue = agent.Queue(1)
         queue.running = [{**self.job(1, "a"), "started": time.time()}]
@@ -1462,18 +1634,19 @@ class QueueTest(Case):
 
     def test_a_program_reads_each_job_and_its_end(self):
         queue, now = agent.Queue(8, 2), time.time()
-        queue.running = [{**self.job(7, "a"), "queued": now - 100, "held": 30, "started": now - 12, "seconds": 70, "memory_mb": 800}]
-        queue.waiting = [{**self.job(8, "b"), "queued": now - 50, "held": 20, "quick": True, "urgent": "why"}]
+        queue.running = [{**self.job(7, "a"), "queued": now - 100, "held": 30, "started": now - 12, "seconds": 70, "memory_mb": 800, "processors": 1.44}]
+        queue.waiting = [{**self.job(8, "b"), "queued": now - 50, "held": 20, "processors": 1.0, "first": "PR 9"}]
         both = queue.entries()
         self.assertEqual(both["jobs"], [
-            {"n": 7, "owner": "a", "title": "t7", "state": "running", "age_s": 12, "waited_s": 58, "pause_s": 30, "usual_s": 70, "mb": 800, "processors": 2, "way": "", "reason": ""},
-            {"n": 8, "owner": "b", "title": "t8", "state": "waiting", "age_s": 30, "waited_s": 30, "pause_s": 20, "usual_s": None, "mb": 200, "processors": 1, "way": "urgent", "reason": "why"}])
+            {"n": 7, "owner": "a", "title": "t7", "state": "running", "age_s": 12, "waited_s": 58, "pause_s": 30, "usual_s": 70, "mb": 800, "processors": 1.4, "way": "", "reason": ""},
+            {"n": 8, "owner": "b", "title": "t8", "state": "waiting", "age_s": 30, "waited_s": 30, "pause_s": 20, "usual_s": None, "mb": 200, "processors": 1.0, "way": "first", "reason": "PR 9"}])
         self.assertEqual(both["ended"], [])
         for end in (("failed", ""), None):  # a fault without a word for it is not told
-            queue.running = [{**self.job(7, "a"), "queued": now - 100, "started": now - 12, "end": end}]
+            queue.running = [{**self.job(7, "a"), "queued": now - 100, "started": now - 12, "processors": 1, "end": end}]
             queue.leave(queue.running[0])
         self.assertEqual(queue.entries()["ended"], [{"n": 7, "owner": "a", "title": "t7", "waited_s": 88, "ran_s": 12, "ago_s": 0, "end": "failed", "why": ""}])
-        for error, end in ((agent.DiskFull("x"), ("none", "disk")), (agent.Gone(), ("none", "client")), (agent.Refused("x"), None), (OSError(), None)):
+        for error, end in ((agent.Crowded(1), ("none", "memory")), 
+                           (agent.DiskFull("x"), ("none", "disk")), (agent.Gone(), ("none", "client")), (agent.Refused("x"), None), (OSError(), None)):
             self.assertEqual(agent.end_without_result(error), end)
 
     def test_a_command_is_named_without_values_that_can_be_secret(self):
@@ -1487,6 +1660,58 @@ class QueueTest(Case):
             self.assertLessEqual(len(agent.shown(evil, 60)), 60)
         self.assertLess(time.monotonic() - clock, 2)
 
+    def test_the_status_says_why_the_guest_is_off(self):
+        name = "start-%s.json" % client.id_of("nowhere.invalid", "C:\\PC-Run\\run")
+        for age, reason, words in ((30, "the PC is full", "was told 30 s ago: the PC is full"), (300, "the PC is full", None), (30, None, None)):
+            (self.root / name).write_text(json.dumps({"at": time.time() - age, "version": "v", "reason": reason, "full": True, "minutes": 10, "off": False, "lasting": False}))
+            printed = io.StringIO()
+            with self.subTest(age=age, reason=reason), unittest.mock.patch("sys.stdout", printed), \
+                    unittest.mock.patch.multiple(client, host=lambda *_: {"status": "ok", "state": "Off", "free": 3, "disk": 90}, shared_connection=lambda: [], read_tray=lambda: b"",
+                                                 PAUSE=self.root / "none", cache_folder=lambda: self.root):
+                client.status()
+            (self.assertIn if words else self.assertNotIn)(words or "was told", printed.getvalue())
+
+    def test_the_status_asks_twice_and_then_says_what_is_wrong(self):
+        good = {"status": "ok", "state": "Off", "free": 12.1, "disk": 90}
+        fault = {"status": "error", "detail": "VirtualizationException", "line": 341}
+        for answers, words in (([fault, good], None), ([fault, fault], "VirtualizationException in line 341"), ([{"status": "missing"}] * 2, "not set up")):
+            printed, left = io.StringIO(), list(answers)
+            with unittest.mock.patch.multiple(client, host=lambda *_: left.pop(0), shared_connection=lambda: [], read_tray=lambda: b"", PAUSE=self.root / "none", cache_folder=lambda: self.root), \
+                    unittest.mock.patch.object(client.time, "sleep"), unittest.mock.patch("sys.stdout", printed), \
+                    self.assertRaisesRegex(client.NotUsed, words) if words else contextlib.nullcontext():
+                client.status()
+            self.assertEqual(printed.getvalue().count("12.1 GB memory free"), 0 if words else 1)
+
+    def test_the_same_test_sent_a_little_differently_is_known(self):
+        base, known = "node apps/shop/test/e2e/run.mjs cart-fill", "\2node\2apps/shop/test/e2e/run.mjs\2cart-fill"
+        for command in (base + " --repeat 3", "set +o pipefail; %s 2>&1 | tail -5" % base, 'X=1 %s >/tmp/a.log; echo "code $?"' % base,
+                        "bash -c '%s | grep -c ok'" % base, "mkdir /tmp/x && %s --repeat=5" % base):
+            self.assertEqual(client.shape(command), known, command)
+        self.assertEqual(client.shape("cd ./apps/app/; pnpm exec vitest run a.test.ts --reporter=dot && node b.mjs x"),
+                         "apps/app\2pnpm\2exec\2vitest\2run\2a.test.ts\1apps/app\2node\2b.mjs\2x")
+        different = ("cd packages/a && pnpm test", "cd apps/shop && pnpm test", "(cd plugins/x && pnpm test)", "pnpm test", "pnpm --filter=a test",
+                     "pnpm --filter=b test", "pnpm --filter a test", "pnpm test --only=x", "pnpm test --only=y", "pnpm test -t 'opens a cart'",
+                     "pnpm test -t 'closes a cart'", "pnpm test --shard 1/3", "pnpm test --shard 2/3", "pnpm test --all", "bash -c 'cd apps && pnpm test'",
+                     "in-a-box a -- 'bash /in/one.sh'", "in-a-box a -- 'bash /in/two.sh'")
+        self.assertEqual(len({client.shape(command) for command in different} - {None}), len(different))
+        for command in ("python3 - <<'E'\nprint(1)\nE", "python3 -c 'print(1)'", "echo it's", "ls -la /tmp", "true", ""):
+            self.assertIsNone(client.shape(command), command)
+        with unittest.mock.patch.dict(client.os.environ, {"XDG_CACHE_HOME": str(self.root)}):
+            job = lambda command, folder=".": {"project": "p", "folder": folder, "command": command}
+            client.remembered(job(base + " --repeat 3"), [40, 321, 1.2])
+            self.assertEqual(client.remembered(job(base + " | tail -5")), [40, 700, 1.2])  # a guess takes no less memory than an unknown one
+            client.remembered(job(base), [12, 1500, 0.8])
+            self.assertEqual(client.remembered(job(base + " --repeat 3")), [40, 321, 1.2])  # the text itself knows better
+            self.assertEqual(client.remembered(job(base + " | tail -5")), [12, 1500, 0.8])
+            client.remembered(job(base + " --repeat 9"), [99, 800, 0.8])
+            self.assertEqual(client.remembered(job(base)), [12, 1500, 0.8])
+            client.remembered(job(base), [12, 1500, 0.8])
+            for other in (job("node apps/shop/test/e2e/run.mjs cart-cut"), job(base + " | tail -5", "apps"), job("true")):
+                self.assertIsNone(client.remembered(other))
+            self.assertNotIn("cart-fill", (self.root / "pc-run/last.json").read_text())
+            (self.root / "pc-run/last.json").write_text(re.sub(r"\[12, 1500, 0.8\]", "7", (self.root / "pc-run/last.json").read_text()))
+            self.assertIsNone(client.remembered(job(base + " | tail -5")))
+
     def test_the_client_remembers_a_command_and_the_guest_doubts_it(self):
         with unittest.mock.patch.dict(client.os.environ, {"XDG_CACHE_HOME": str(self.root)}):
             job = {"project": "p", "folder": ".", "command": "pnpm test"}
@@ -1498,10 +1723,12 @@ class QueueTest(Case):
             self.assertNotIn("pnpm", (self.root / "pc-run/last.json").read_text())
             (self.root / "pc-run/last.json").write_text("[broken")
             self.assertIsNone(client.remembered(job))
-        self.assertEqual(agent.expected([12.3, 321]), {"quick": True, "seconds": 12.3, "memory_mb": 321})
-        self.assertEqual(agent.expected([75, 90000]), {"quick": False, "seconds": 75, "memory_mb": 2300})
+        self.assertEqual(agent.expected([12.3, 321]), {"quick": True, "seconds": 12.3, "memory_mb": 321, "processors": 1.0})
+        for used, counts in ((0.1, 0.5), (0.8, 1.0), (7, 4)):
+            self.assertEqual(agent.expected([75, 90000, used]), {"quick": False, "seconds": 75, "memory_mb": 2300, "processors": counts})
         for odd in (None, [1], ["1", 2], [True, 1], [-1, 5], {"a": 1}):
-            self.assertEqual(agent.expected(odd), {"quick": False, "seconds": None, "memory_mb": 700})
+            self.assertEqual(agent.expected(odd), {"quick": False, "seconds": None, "memory_mb": 700, "processors": 1.0})
+        self.assertEqual(agent.UNKNOWN_MB, client.UNKNOWN_MB)
 
     def test_the_jobs_take_what_the_pc_leaves_idle(self):
         guest = agent.Guest({"slots": 1, "quick_slots": 0, "processors": 12, "cpu_alone": [14, 4], "cpu_beside": [12, 1.5]})
@@ -1526,9 +1753,288 @@ class QueueTest(Case):
         guest = agent.Guest({"slots": 1, "quick_slots": 0, "processors": 12, "cpu_alone": [14, 4], "cpu_beside": [13, 1.5]})
         with unittest.mock.patch.multiple(agent, cpu_seconds=lambda: 0.0, log=lambda *_: None), unittest.mock.patch.object(agent.subprocess, "run"):
             for beside, in_use, share in ((False, 0, 12), (True, 0, 12), (False, 3, 11)):  # what others use counts against all of the PC
-                guest.cpu_seen = (time.monotonic() - 3, 0.0)
+                guest.cpu_seen, guest.others = (time.monotonic() - 3, 0.0), 0
                 guest.share(beside, in_use)
                 self.assertEqual(guest.queue.processors, share)
+
+    def test_as_many_jobs_start_as_the_pc_is_really_idle(self):
+        guest = agent.Guest({"version": "v", "slots": 8, "quick_slots": 1, "processors": 14, "cpu_alone": [14, 4], "cpu_beside": [14, 3]})
+        queue, clock, spent, said = guest.queue, [1000.0], {}, []
+        guest.cpu_seen, queue.memory_mb = (1000.0, 0.0), 9000
+
+        def word(others, each, times=1, beside=True):
+            """The relay's word, every 3 seconds, while the others and each job use so many processors."""
+            for _ in range(times):
+                clock[0] += 3
+                for job in queue.running:
+                    unit = "pcjob-%d.service" % job["number"]
+                    spent[unit] = spent.get(unit, 0.1) + 3 * each
+                guest.share(beside, others + each * len(queue.running))
+
+        def starts():
+            job = queue.next()
+            if job:
+                queue.waiting.remove(job)
+                job["started"] = clock[0]
+                queue.running.append(job)
+            return job is not None
+
+        with unittest.mock.patch.multiple(agent, cpu_seconds=lambda job="": spent.get(job, 0.0) if job else sum(spent.values()), log=lambda *_: None,
+                                          available_mb=lambda: 9000), \
+                unittest.mock.patch.multiple(agent.time, monotonic=lambda: clock[0], time=lambda: clock[0]), \
+                unittest.mock.patch.object(agent.subprocess, "run", lambda argv, **_: said.append(argv[-1])):
+            queue.waiting = [{**self.job(number, "w%d" % number), "queued": 900.0 + number, "processors": 2.5} for number in range(1, 9)]
+            word(1, 0, beside=False)
+            self.assertEqual((queue.processors, said[-1]), (4, "CPUQuota=1300%"))  # one word says little
+            word(1, 0, 40, beside=False)
+            self.assertEqual(queue.processors, 13)
+            word(11, 0)
+            self.assertEqual(queue.processors, 3)  # a neighbour that arrives counts at once
+            word(4, 0, 40)
+            self.assertEqual([starts() for _ in range(5)], [True] * 4 + [False])  # 10 are idle, 2.5 are expected of each
+            word(4, 1, 2)
+            self.assertFalse(starts())  # nobody is judged by his first seconds
+            word(4, 1, 20)
+            self.assertEqual([starts() for _ in range(3)], [True, True, False])  # the four use 4 and not 10
+            for job in queue.running[4:]:
+                queue.leave(job)
+            word(11, 1)
+            self.assertEqual((starts(), queue.processors, said[-1]), (False, 3, "CPUQuota=300%"))
+            word(11, 1, 40)
+            word(1, 1)
+            self.assertEqual((starts(), said[-1]), (False, "CPUQuota=1300%"))  # for what runs at once; one pause of the neighbour starts nobody
+            word(1, 1, 20)
+            self.assertTrue(starts())
+
+    def test_a_hungry_job_counts_for_no_more_than_was_expected(self):
+        queue = agent.Queue(8, 1)
+        queue.processors, queue.memory_mb = 6, 9000
+        queue.running = [{**self.job(1, "a"), "started": time.time() - 100, "processors": 1.75, "uses": 6.0}]
+        long, urgent, quick = ({**self.job(number, "w%d" % number), "processors": 1.75, **more} for number, more in ((2, {}), (3, {"urgent": "why"}), (4, {"quick": True})))
+        self.assertEqual([queue.fits(job) for job in (long, urgent, quick)], [True] * 3)
+        queue.running *= 3
+        self.assertEqual([queue.fits(job) for job in (long, urgent, quick)], [False, False, True])
+        queue.running = [{**job, "uses": 0.1} for job in queue.running]
+        self.assertTrue(queue.fits(long))
+
+    def test_a_running_job_counts_for_what_it_holds_when_that_is_more_than_expected(self):
+        queue, holding = agent.Queue(8, 2), {}
+        queue.processors, queue.memory_mb = 13, 4000
+        new = {**self.job(20, "x"), "memory_mb": 700, "processors": 1}
+
+        def held(unit):
+            if holding[int(unit[6:])] is None:
+                raise FileNotFoundError
+            return holding[int(unit[6:])] * 1024**2
+
+        for holds, free, starts in (((300, 300, 300, 300), 3000, True), ((900, 900, 800, 300), 3000, True), ((900, 900, 900, 300), 3000, False),
+                                    ((None, None, None, None), 3999, False), ((None, None, None, None), 4000, True), ((700, 700, 700, 700), 1200, True), ((700, 700, 700, 700), 1199, False)):
+            with self.subTest(holds=holds, free=free), unittest.mock.patch.multiple(agent, held=held, available_mb=lambda: free):
+                holding = dict(enumerate(holds, 1))
+                queue.running = [{**self.job(number, "w%d" % number), "started": time.time() - 100, "memory_mb": 700, "processors": 1} for number in holding]
+                queue.waiting, queue.looked = [new], float("-inf")
+                self.assertEqual(queue.next() is new, starts)
+
+    def test_a_full_guest_lets_the_last_large_job_start_again_and_not_all_of_them_stand_still(self):
+        queue, free, holding = agent.Queue(8, 2), [200], {1: 1500, 2: 900, 3: 800, 4: 20}
+        now = time.time()
+        queue.running = [{**self.job(number, "w%d" % number), "started": now - 100 + number} for number in holding]
+        with unittest.mock.patch.multiple(agent, held=lambda unit: holding[int(unit[6:])] * 1024**2, available_mb=lambda: free[0], log=lambda *_: None):
+            self.assertEqual(queue.relieve()["number"], 3)
+            self.assertIsNone(queue.relieve())  # one after the other
+            queue.running.pop(2)
+            queue.running[1]["urgent"] = "why"
+            self.assertEqual(queue.relieve()["number"], 1)
+            queue.running = queue.running[1:2]
+            self.assertIsNone(queue.relieve())  # alone it may have all
+            queue.running = [{**self.job(number, "w"), "started": now} for number in holding]
+            free[0] = 300
+            self.assertIsNone(queue.relieve())
+
+    def test_a_job_that_the_full_guest_ended_starts_again_and_is_not_red(self):
+        """The kernel counts oom for who is at his own limit, oom_kill for whose program it stopped."""
+        jobs, own = self.root / "jobs", self.root / "jobs/pcjob-1.service"
+        own.mkdir(parents=True)
+
+        def events(place, full, killed):
+            (place / "memory.events").write_text("low 0\nhigh 0\nmax 9\noom %d\noom_kill %d\n" % (full, killed))
+
+        def ends(command, job=None):
+            with unittest.mock.patch.multiple(agent, group=lambda _: own, held=lambda _: 800 * 1024**2, stop=lambda unit, child: child.kill()):
+                return agent.stream(["bash", "-c", command], "pcjob-1", 1, job=job)
+
+        write = "printf 'oom %%d\\noom_kill %%d\\n' %d %d > " + shlex.quote(str(jobs / "memory.events")) + "; "
+        for before in (write % (3, 5), write % (4, 6) + "sleep 0.8; "):  # the second: meanwhile a neighbour was at its own limit
+            for code in (0, 1, 137):
+                with self.subTest(before=before, code=code):
+                    events(jobs, 3, 5)
+                    events(own, 0, 0)
+                    self.assertEqual(ends(before + "exit %d" % code)[0], code)  # its own business
+                    events(jobs, 3, 5)
+                    full, killed = (3, 5) if "sleep" not in before else (4, 6)
+                    self.assertEqual(ends(before + write % (full + 1, killed + 1) + "exit %d" % code)[0], code)  # at its own limit
+                    events(jobs, 3, 5)
+                    self.assertEqual(ends(before + write % (full, killed + 1) + "sleep 0.8; exit %d" % code)[0], code)  # a neighbour: this one was looked at since
+                    events(jobs, 3, 5)
+                    with self.assertRaises(agent.Crowded):  # gone with its numbers, whatever it ends with
+                        ends(before + write % (full, killed + 1) + "exit %d" % code)
+        events(own, 1, 1)
+        code, _, note, _ = ends("sleep 0.6; exit 1")
+        self.assertEqual((code, note), (1, "a process was stopped: the job used all of its memory"))
+        events(own, 0, 1)
+        started = time.monotonic()
+        with self.assertRaises(agent.Crowded) as ended:
+            ends("sleep 30")  # one of its programs is gone: whatever it says at the end means nothing
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual((ended.exception.code, ended.exception.again, ended.exception.memory_mb), (75, True, 800))
+        events(own, 0, 0)
+        with self.assertRaises(agent.Crowded):
+            ends("sleep 30", {"leaves": True})
+
+    def test_the_client_starts_a_job_again_that_the_full_guest_ended_and_asks_for_the_memory_it_held(self):
+        guest = agent.Guest({"version": "v", "slots": 8, "quick_slots": 2, "cpu_alone": [4, 2]})
+        here, there = socket.socketpair()
+        with unittest.mock.patch.object(guest, "role", lambda _: "client"), unittest.mock.patch.object(guest, "serve", side_effect=agent.Crowded(900 * 1024**2)):
+            guest.handle(here)
+        end = json.loads(agent.Peer(there).receive()[1])
+        there.close()
+        self.assertEqual((end["code"], end["again"], end["crowded"], end["memory_mb"]), (75, True, True, 900))
+        tries = {"started": 1, "least_mb": 400}
+        with unittest.mock.patch.object(client, "say") as say, unittest.mock.patch.object(client, "remembered") as remembered, self.assertRaises(client.Cut):
+            client.finish(end, None, None, None, {}, 0, tries)
+        self.assertIn("starts again", say.call_args.args[0])
+        self.assertEqual((tries["least_mb"], remembered.called), (900, False))
+        self.assertIn('"least_mb": tries.get("least_mb", 0)', (HERE / "pc-run").read_text())
+
+    def test_a_command_that_the_full_guest_cuts_three_times_ends_with_75_also_with_a_long_wait(self):
+        git(self.root, "init", "-q")
+        starts, clock = [], [1000.0]
+        end = {"code": 75, "refused": "no memory left", "again": True, "crowded": True, "memory_mb": 900}
+
+        def run_job(options, top, snapshot, job, tries, cuts):
+            starts.append(job["least_mb"])
+            self.assertLess(len(starts), 9)
+            clock[0] += 60
+            if len(starts) > 1:  # the first one is cut while it is checked out
+                tries["started"] += 1
+                job["before"] = 1
+                print("half a test", end="")
+                tries["written"] = True
+            if len(starts) <= cuts:
+                client.finish(end, None, options, top, job, 0, tries)
+            options.started = 0
+            return client.finish({"code": 0, "times": {"command": 1, "queue": 0}, "memory_mb": 1}, None, options, top, job, 0, tries)
+
+        shot = types.SimpleNamespace(left_out=set(), names=set(), new=[], unknown=[], no_way_back=lambda *_, **__: "", ignored_paths=list, tree="a", head="b", base="c")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        for cuts, attempts in ((2, 3), (9, 3)):
+            starts.clear()
+            said, out = [], io.StringIO()
+            options = types.SimpleNamespace(env=[], pictures=None, get=[], minutes=15, old_deps=False, wait=20, urgent="", first="", verbose=False)
+            with unittest.mock.patch.multiple(client, run_job=lambda *all: run_job(*all, cuts), quiet_warm=lambda: None, say=lambda *parts: said.append(parts[0]), PAUSE=self.root / "none",
+                                              snapshot_of=lambda *_: shot, remembered=lambda *_: None,
+                                              configuration=lambda top: {"environment": "web", "send": [], "ignored": False, "layer": None}), \
+                    unittest.mock.patch.multiple(client.time, monotonic=lambda: clock[0], sleep=lambda _: None), contextlib.redirect_stdout(out):
+                if cuts < 3:
+                    self.assertEqual(client.run(options, "true"), 0)
+                    self.assertIn("attempt 3", said[-1])
+                else:
+                    self.assertRaisesRegex(client.NotUsed, "three times", client.run, options, "true")
+            self.assertEqual((len(starts), starts[:2]), (attempts, [0, 900]))
+            self.assertEqual(out.getvalue(), "half a test\npc-run: the output above does not count, its run was cut off\n" * (1 if cuts < 3 else 2) + ("half a test" if cuts < 3 else ""))
+
+    def test_a_cut_run_that_wrote_nothing_leaves_no_line_in_the_output(self):
+        """The frames of the guest: stdout, stderr, the end for want of memory; or the connection breaks."""
+        git(self.root, "init", "-q")
+        line = "\npc-run: the output above does not count, its run was cut off\n"
+        cut = (b"X", b'{"code": 75, "refused": "no memory left", "again": true, "crowded": true, "memory_mb": 900}')
+        good = [(b"N", b'{"have": []}'), (b"S", b"{}"), (b"O", b"passed\n"), (b"X", b'{"code": 0, "times": {"command": 1, "queue": 0}, "memory_mb": 1}')]
+        shot = types.SimpleNamespace(left_out=set(), names=set(), new=[], unknown=[], no_way_back=lambda *_, **__: "", ignored_paths=list, tree="a", head="b", base="c", pack=lambda *_: b"")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        for end in (cut, client.Lost()):
+            for wrote, left in ((((b"S", b"{}"), (b"O", b"half")), "half" + line), (((b"S", b"{}"), (b"E", b"warning")), ""), (((b"S", b"{}"),), ""), ((), "")):
+                with self.subTest(end=type(end).__name__, wrote=wrote):
+                    guest = unittest.mock.Mock(outdated=False)
+                    guest.receive.side_effect = [good[0], *wrote, end, *good]
+                    options = types.SimpleNamespace(env=[], pictures=None, get=[], minutes=15, old_deps=False, wait=None, urgent="", first="",
+                                                    verbose=False, started=0)
+                    out, err = (io.TextIOWrapper(io.BytesIO(), write_through=True) for _ in range(2))
+                    with unittest.mock.patch.multiple(client, connect=lambda *_: guest, leave_queue_at_pause=lambda *_: None, quiet_warm=lambda: None, say=lambda *_: None,
+                                                      PAUSE=self.root / "none", snapshot_of=lambda *_: shot, remembered=lambda *_: None,
+                                                      configuration=lambda top: {"environment": "web", "send": [], "ignored": False, "layer": None}), \
+                            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        self.assertEqual(client.run(options, "true"), 0)
+                    self.assertEqual(out.buffer.getvalue().decode(), left + "passed\n")
+
+    def test_a_guest_that_runs_out_of_memory_before_it_is_ready_says_so(self):
+        guest = agent.Guest({"version": "v", "slots": 8, "quick_slots": 2, "cpu_alone": [4, 2]})
+        with unittest.mock.patch.object(guest, "prepare_base", side_effect=agent.Crowded(1)), unittest.mock.patch.object(agent, "log"):
+            guest.prepare()
+        self.assertTrue(guest.ready.is_set())
+        self.assertRegex(guest.fault, "did not get ready: Crowded")
+        self.assertEqual(guest.queue.idle(guest.fault), float("inf"))
+
+    def test_one_failed_look_at_the_memory_is_not_the_last_one(self):
+        looks, said = [], []
+
+        def look():
+            looks.append(1)
+            if len(looks) in (1, 2, 4):
+                raise OSError("too many open files")
+            if len(looks) == 5:
+                raise SystemExit
+        with unittest.mock.patch.object(agent.time, "sleep"), unittest.mock.patch.object(agent, "log", lambda *parts: said.append(parts[1])), self.assertRaises(SystemExit):
+            agent.again_and_again(look, 0.5)
+        self.assertEqual(said, ["OSError", "OSError"])  # not twice a second
+
+    def test_a_slow_systemctl_does_not_bring_an_old_share_back(self):
+        guest = agent.Guest({"slots": 8, "quick_slots": 2, "processors": 12, "cpu_alone": [14, 4], "cpu_beside": [8, 1.5]})
+        clock, said, hangs = [1000.0], [], threading.Event()
+        guest.cpu_seen = (1000.0, 0.0)
+
+        def run(argv, **_):
+            if argv[-1] == "CPUQuota=900%":
+                hangs.wait(5)
+            said.append(argv[-1])
+
+        def share(beside, in_use):
+            clock[0] += 3
+            guest.share(beside, in_use)
+
+        def until(share_of):
+            for _ in range(500):
+                if guest.share_of == share_of:
+                    return
+                hangs.wait(0.01)
+
+        with unittest.mock.patch.multiple(agent, cpu_seconds=lambda job="": 0.0, log=lambda *_: None), unittest.mock.patch.object(agent.time, "monotonic", lambda: clock[0]), \
+                unittest.mock.patch.object(agent.subprocess, "run", run):
+            slow = threading.Thread(target=share, args=(False, 5))
+            slow.start()
+            until(9)
+            newest = threading.Thread(target=share, args=(True, 7))
+            newest.start()
+            until(1.5)
+            hangs.set()
+            slow.join(5)
+            newest.join(5)
+        self.assertEqual(said[-1], "CPUQuota=150%")
+
+    def test_a_command_learns_where_the_kernel_says_how_fast_it_is(self):
+        guest = agent.Guest({"slots": 1, "quick_slots": 0, "cpu_alone": [4, 2], "memory": "2G", "max_output": 9, "max_results": 9, "max_files": 9, "environments": {"e": {"prepare": "p"}}})
+        job = {**self.job(7, "a"), "environment": "e", "prepare": "", "env": {"A": "1"}, "pictures": False, "get": [], "folder": ".", "minutes": 1,
+               "tree": "", "head": "", "base": "", "command": "c"}
+        told, peer = {}, unittest.mock.Mock()
+        layer = unittest.mock.Mock(home=self.root, folder=self.root)
+        meter = types.SimpleNamespace(peak=0, cpu=0, short=74_240_000, room=(9000, 10**6), own=(9000, 10**6))
+        with unittest.mock.patch.object(agent.os, "chown"), unittest.mock.patch.multiple(agent, HOME=self.root, Layer=lambda *_: layer, checkout_script=lambda *_: "", stream=lambda *_, **__: (0, meter, "", b""),
+                                          sandbox=lambda layer, unit, command, env, *_: told.update({unit: env.get("PC_RUN_CPU_PRESSURE")})):
+            guest.run(job, None, self.root, peer, {})
+        self.assertEqual(told, {"pcjob-7-checkout": None, "pcjob-7-prepare": None,
+                                "pcjob-7": "/sys/fs/cgroup/pcrun.slice/pcjob-7.service/cpu.pressure"})
+        self.assertEqual((peer.send.call_args.args[0], peer.send.call_args.args[1]["short_s"]), (b"X", 74.2))
 
     def test_a_guest_that_drains_starts_only_quick_jobs_beside_the_long_one(self):
         queue = agent.Queue(8, 2)
@@ -1635,7 +2141,7 @@ class QueueTest(Case):
         jobs = [{**self.job(number, "w%d" % (number % 11)), "queued": at, "takes": takes, "seconds": takes if known else None,
                  "quick": known and takes < 60, "memory_mb": 500} for number, (at, takes, known) in enumerate(self.BUSY_HOUR, 1)]
         with unittest.mock.patch.multiple(agent.time, time=lambda: now[0], monotonic=lambda: now[0]), \
-                unittest.mock.patch.object(agent, "available_mb", lambda: 4000), contextlib.redirect_stderr(io.StringIO()):
+                unittest.mock.patch.object(agent, "available_mb", lambda: 9000), contextlib.redirect_stderr(io.StringIO()):
             queue = agent.Queue(8, 2)
             queue.running = [{**self.job(0, "build"), "started": 0, "takes": 600, "seconds": 600 if build_known else None}]
             while (len(begun) < len(jobs) or queue.newer) and now[0] < 9000:
@@ -1711,6 +2217,108 @@ class QueueTest(Case):
         self.assertEqual(len(said), 1)
         self.assertRegex(said[0], r"renewed when this job ends: a: t1, running since \d\d:\d\d\. .*under a minute last time; place 1 of 1\Z")
 
+    def test_projects_take_turns_and_then_their_worktrees(self):
+        queue, now = agent.Queue(8), time.time()
+        job = lambda number, owner, project, waited=100: {**self.job(number, owner), "environment": project, "queued": now - waited - 100 + number}
+        queue.running = [{**job(1, "a1", "web"), "started": now - 100}]
+        queue.waiting = [job(2, "a1", "web"), *(job(number, "a%d" % number, "web") for number in (3, 4, 5)), job(6, "b1", "blog"), job(7, "b1", "blog"), job(8, "b2", "blog")]
+        self.assertEqual([item["number"] for item in queue.order()], [6, 8, 3, 7, 4, 5, 2])
+
+    def test_the_check_before_a_merge_goes_after_urgent_ones_and_nobody_starves(self):
+        queue, now = agent.Queue(8), time.time()
+        job = lambda number, waited, **more: {**self.job(number, "w%d" % number), "queued": now - waited, **more}
+        queue.waiting = [job(1, 50), job(2, 10, first="merge"), job(3, 5, urgent="why"), job(4, 40)]
+        self.assertEqual([item["number"] for item in queue.order()], [3, 2, 1, 4])
+        queue.waiting += [job(5, 700), job(6, 800)]
+        self.assertEqual([item["number"] for item in queue.order()], [3, 6, 2, 5, 1, 4])
+        queue.owes = "any"  # after an ordinary or first one: that is no reason to pass an urgent one
+        self.assertEqual([item["number"] for item in queue.order()], [3, 6, 2, 5, 1, 4])
+        queue.owes = "urgent"
+        self.assertEqual([item["number"] for item in queue.order()], [6, 3, 5, 2, 1, 4])
+
+    def test_an_urgent_job_starts_beside_a_late_one_that_finds_no_room(self):
+        """3700 of 5000 MB are taken; the late one wants 2300, the other one 700."""
+        for reason, owes, waits in (("urgent", "", 0), ("urgent", "any", 0), ("urgent", "urgent", 120), ("first", "", 0), ("first", "any", 120)):
+            with self.subTest(reason=reason, owes=owes):
+                now, queue = [100_000.0], agent.Queue(8, 2)
+                queue.processors, queue.memory_mb, queue.owes = 13, 5000, owes
+                job = lambda number, mb, waited=0, **more: {**self.job(number, "w%d" % number), "memory_mb": mb, "processors": 1, "queued": now[0] - waited, "waited": waited,
+                                                            "project": "p%d" % number, **more}
+                peer = types.SimpleNamespace(sock=None, send=lambda *_: None)
+                with unittest.mock.patch.multiple(agent.time, time=lambda: now[0], monotonic=lambda: now[0]), \
+                        unittest.mock.patch.multiple(agent, available_mb=lambda: 9000, held=lambda _: 0, gone=lambda _: False):
+                    queue.running = [{**job(1, 3700), "started": now[0] - 100}]
+                    late, passed = job(2, 2300, 700), []
+                    queue.waiting = [late]
+                    for number in (3, 4, 5):  # the next one comes when this one has started
+                        one, since = job(number, 700, **{reason: "why"}), now[0]
+                        queue.waiting.append(one)
+                        while queue.next() is not one and now[0] < since + 1000:
+                            now[0] += 1
+                        if queue.next() is one:
+                            passed.append(now[0] - since)
+                            queue.waiting.remove(one)
+                            queue.enter({**one, "waited": 0}, peer)
+                            queue.running = queue.running[:1]  # and ended soon
+                    self.assertEqual(passed[0], waits)
+                    self.assertLessEqual(len(passed), 3)
+                    self.assertEqual(passed[1:], [120, 120][:len(passed) - 1])
+                    queue.running, queue.waiting = [{**job(1, 2700), "started": now[0] - 100}], [late, job(9, 700, **{reason: "why"})]
+                    self.assertIs(queue.next(), late)  # it is owed its turn, and has room now
+
+    def test_a_project_has_one_first_check_and_says_so(self):
+        queue, opened = agent.Queue(1), []
+        queue.running = [{**self.job(1, "a"), "started": time.time()}]
+
+        def wait(job):
+            here, there = socket.socketpair()
+            thread = threading.Thread(target=lambda: self.outcome(queue, job, here, []))
+            thread.start()
+            opened.append((thread, here, there))
+            return json.loads(agent.Peer(there).receive()[1])
+
+        one, two, urgent = ({**self.job(number, "w%d" % number), **more} for number, more in ((2, {"first": "PR 9"}), (3, {"first": "PR 8"}), (4, {"urgent": "why"})))
+        self.assertEqual(wait(one)["second"], "")
+        news = wait(two)
+        self.assertEqual((news["second"], news["urgent"], two["first"]), ("w2: first (PR 9): t2", ["w2: first (PR 9): t2"], ""))
+        self.assertEqual(wait(urgent)["place"], 1)  # one of each
+        for thread, here, there in opened:
+            there.close()
+            thread.join(5)
+            here.close()
+
+    def test_an_order_counts_for_half_a_second_and_only_for_the_same_jobs(self):
+        """Eighty waiting threads ask for it all the time; the answer that starts a job is never one from before a change."""
+        queue, asked, clock = agent.Queue(2), [], [time.time()]
+        new_order = queue.new_order
+        queue.new_order = lambda: asked.append(1) or new_order()
+        jobs = {number: {**self.job(number, "w%d" % number), "queued": number} for number in range(1, 6)}
+        queue.waiting = [jobs[1], jobs[2], jobs[3]]
+        with unittest.mock.patch.object(agent.time, "time", lambda: clock[0]):
+            def numbers(new):
+                before, order = len(asked), [job["number"] for job in queue.order()]
+                self.assertEqual(len(asked) - before, new)
+                return order
+            self.assertEqual((numbers(1), numbers(0)), ([1, 2, 3], [1, 2, 3]))
+            queue.order().clear()  # it is the caller's own
+            self.assertEqual(numbers(0), [1, 2, 3])
+            queue.waiting.append(jobs[4])  # one came
+            self.assertEqual((numbers(1), numbers(0)), ([1, 2, 3, 4], [1, 2, 3, 4]))
+            queue.waiting.remove(jobs[1])  # one was given up
+            self.assertEqual(numbers(1), [2, 3, 4])
+            queue.running = [{**jobs[5], "owner": "w2", "started": clock[0]}]  # one started
+            self.assertEqual((numbers(1), numbers(0)), ([2, 3, 4], [2, 3, 4]))
+            queue.running = [{**jobs[5], "owner": "w2", "started": clock[0]}]  # it ended, and another one with its number began
+            numbers(1)
+            queue.owes = "any"
+            numbers(1)
+            clock[0] += 0.4
+            numbers(0)
+            clock[0] += 0.1
+            numbers(1)
+            clock[0] -= 100  # the clock was set back
+            numbers(1)
+
     def test_an_urgent_job_is_the_next_to_start(self):
         queue = agent.Queue(8, 2)
         queue.processors, queue.memory_mb = 5, 2500
@@ -1724,27 +2332,57 @@ class QueueTest(Case):
         with unittest.mock.patch.object(agent, "available_mb", lambda: 4000):
             self.assertIs(may_start([], old, quick, urgent), urgent)
             self.assertIs(may_start([long], old, quick, urgent), urgent)
-            large = {**urgent, "memory_mb": 2000}
-            self.assertIs(may_start([long], old, quick, large), quick)  # one passes while it waits for memory
-            self.assertIsNone(may_start([long, {**quick, "started": time.time()}], old, quick, large))  # and no second one
-            self.assertIs(may_start([long, long], old, quick, urgent), quick)  # it waits for processors, which a quick one does not take
+            large, second = {**urgent, "memory_mb": 2000}, {**quick, "number": 4}
+            self.assertIs(may_start([long], old, quick, large), quick)  # one may pass while it waits for memory, and no second
+            self.assertIsNone(may_start([long, {**quick, "started": time.time()}], old, second, large))
+            self.assertIs(may_start([long, long], old, quick, urgent), urgent)  # one processor is enough for it
             self.assertEqual([job["number"] for job in queue.order()], [9, 2, 3])
             queue.draining = 1.0
             self.assertIs(may_start([long], old, quick, urgent), urgent)
             self.assertIsNone(may_start([], old, quick, urgent))  # first in the next guest
 
-    def test_one_that_waited_long_goes_between_two_urgent_jobs(self):
-        queue, now = agent.Queue(8, 2), time.time()
-        queue.waiting = [{**self.job(1, "a"), "queued": now - 700}, {**self.job(2, "b"), "queued": now - 650}, {**self.job(3, "c"), "queued": now - 500},
-                         *({**self.job(number, "u"), "urgent": "why", "queued": now - 9 + number / 10} for number in (4, 5, 6, 7))]
-        self.assertEqual([job["number"] for job in queue.order()], [4, 1, 5, 2, 6, 7, 3])
-        started = []
-        while queue.waiting:
-            queue.running = []
-            with queue.changed:
-                queue.begin(queue.next())
-            started.append(queue.running[-1]["number"])
-        self.assertEqual(started, [4, 1, 5, 2, 6, 7, 3])
+    def test_an_urgent_job_waits_for_no_processor_and_a_second_one_for_one(self):
+        queue = agent.Queue(8, 2)
+        long = {**self.job(1, "a"), "started": time.time() - 100}
+        usual, quick, urgent = {**self.job(2, "b"), "seconds": 300}, {**self.job(3, "c"), "quick": True}, {**self.job(9, "d"), "urgent": "why"}
+        ran, other = {**quick, "started": time.time()}, {**long, "urgent": "another project's"}
+        with unittest.mock.patch.object(agent, "available_mb", lambda: 9000):
+            for processors, running, first, starts in (
+                    (11, [long] * 5, urgent, True), (11, [long] * 5, usual, False), (5, [long] * 5, urgent, True), (1.5, [long] * 7, urgent, True),
+                    (14, [long] * 8, urgent, False), (14, [long] * 6, usual, False), (1.5, [ran], urgent, True),
+                    (11, [*[long] * 5, ran], urgent, True), (11, [*[long] * 5, ran], {**urgent, "quick": True}, True),
+                    (11, [*[long] * 4, other], urgent, True), (10.5, [*[long] * 4, other], urgent, False), (1.5, [other], urgent, False)):
+                with self.subTest(processors=processors, running=len(running), urgent=first["urgent"]):
+                    queue.processors, queue.memory_mb, queue.running, queue.waiting = processors, 8000, running, [first]
+                    self.assertIs(queue.next(), first if starts else None)
+            queue.processors, queue.running, queue.waiting = 10, [*[long] * 4, other], [usual, quick, urgent]
+            self.assertIs(queue.next(), quick)  # the second urgent one waits for a processor, which a quick one does not take
+            queue.running = [long] * 5
+            queue.processors, queue.memory_mb = 11, sum(job["memory_mb"] for job in queue.running) + urgent["memory_mb"] - 1
+            queue.waiting = [usual, urgent]
+            self.assertIsNone(queue.next())  # the memory it still needs whole
+
+    def test_between_two_urgent_jobs_goes_one_that_has_waited_long(self):
+        """Every clone is a project of its own, so new urgent jobs could come for ever."""
+        now, queue, started = [100_000.0], agent.Queue(1), []
+        peer = types.SimpleNamespace(sock=None, send=lambda *_: None)
+        with unittest.mock.patch.object(agent.time, "time", lambda: now[0]), unittest.mock.patch.object(agent, "available_mb", lambda: 4000), \
+                unittest.mock.patch.object(agent, "gone", lambda _: False):
+            def job(number, waited=0, urgent=""):
+                return {**self.job(number, "w%d" % number), "queued": now[0] - waited, "waited": waited, "urgent": urgent, "project": "p%d" % number}
+
+            queue.waiting = [job(1, 700), job(2, 650), job(3, 500), job(10, 5, "a"), job(11, 4, "b"), job(12, 3, "c"), job(13, 2, "d")]
+            self.assertEqual([item["number"] for item in queue.order()], [10, 1, 11, 2, 12, 13, 3])
+            for number in range(20, 28):  # one ends each minute, and a new urgent one comes
+                first = queue.next()
+                queue.waiting.remove(first)
+                first["waited"] = now[0] - first["queued"]
+                queue.enter(first, peer)
+                started.append(first["number"])
+                queue.leave(first)
+                now[0] += 60
+                queue.waiting.append(job(number, 0, "why"))
+        self.assertEqual(started, [10, 1, 11, 2, 12, 3, 13, 20])
 
     def test_a_project_has_one_urgent_job_and_all_who_wait_read_why(self):
         queue, opened = agent.Queue(1), []
@@ -1780,7 +2418,7 @@ class QueueTest(Case):
         with unittest.mock.patch.multiple(client, connect=lambda *_: connection, leave_queue_at_pause=lambda *_: None, say=said.append), \
                 self.assertRaises(client.Lost):
             client.run_job(types.SimpleNamespace(pictures=None), self.root, unittest.mock.Mock(pack=lambda *_: b""), job, tries)
-        self.assertEqual(said, ["this clone has an urgent job already, so this one queues as usual: w2: urgent (why 2): t2",
+        self.assertEqual(said, ["this clone has such a job already, so this one queues as usual: w2: urgent (why 2): t2",
                                 "no free slot, place 3 of 4; first: w2: urgent (why 2): t2; running: -"])
         self.assertTrue(tries["second"])
 
@@ -2733,7 +3371,7 @@ class LookTest(ProjectCase):
                                               PAUSE=self.root / "none"), unittest.mock.patch.object(client, "say") as said, working_in(self.repo), \
                     unittest.mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.root / "cache")}), \
                     unittest.mock.patch.object(client, "other_rules", wraps=client.other_rules) as looked:
-                options = types.SimpleNamespace(env=[], pictures=None, get=[], minutes=15, old_deps=False, wait=None, verbose=False, urgent="")
+                options = types.SimpleNamespace(env=[], pictures=None, get=[], minutes=15, old_deps=False, wait=None, verbose=False, urgent="", first="")
                 self.assertEqual(client.run(options, "true"), 0)
             self.assertEqual((looked.call_count, len([call for call in said.call_args_list if "made with other rules" in call.args[0]])), (asked, told))
         # The guest is not told of them: a layer that is the same needs no new boot CD.
@@ -3919,6 +4557,156 @@ class JobTest(Case):
                               env={"PATH": os.environ["PATH"], "HOME": str(self.root)})
         self.assertEqual((done.returncode, "holds a key or token" in done.stderr), (78, True), done.stderr)
 
+    # One command that wants a guest: a process of its own, with the real client and a PC made of files. The PC's PowerShell
+    # is a line in "runs", a copy one in "uploads"; "free" there says that it has room.
+    COMMAND = """
+import os, sys
+from pathlib import Path
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+sys.dont_write_bytecode = True
+loader = SourceFileLoader("pc_run", sys.argv[1])
+client = module_from_spec(spec_from_loader("pc_run", loader))
+loader.exec_module(client)
+root = Path(os.environ["PC_ROOT"])
+client.SEED, client.CONFIG, client.say = root, root / ".config/pc-run", lambda *_: None
+client.owner_pause, client.shared_connection = lambda *_: None, lambda: []
+
+class Guest:
+    outdated, close = False, lambda self: None
+
+    def __init__(self, _):
+        self.there = (root / "up").exists()
+
+    def hello(self, _):
+        if not self.there:
+            raise client.Lost
+        return "v2"
+
+client.Guest = Guest
+try:
+    client.connect("plain", {}).close()
+    print("connected")
+except client.NotUsed as reason:
+    print(reason)
+"""
+
+    def commands(self, count, *there):
+        """What so many commands at once are told, how often the PC ran our script, and how often it got the start image."""
+        for name in ("runs", "uploads", "free", "image", "up"):
+            (self.root / name).unlink(missing_ok=True)
+        shutil.rmtree(self.root / "cache", ignore_errors=True)
+        for name in there:
+            (self.root / name).touch()
+        (self.root / "seed.json").write_text('{"version": "v2", "ids": {}, "layers": {}}')
+        (self.root / "ssh").write_text(
+            """#!/bin/bash
+cd "$PC_ROOT"
+echo run >>runs; echo PC-RUN-BEGIN; sleep 0.7
+if [ ! -e image ]; then echo 'PC-RUN {"status": "seed"}'; elif [ -e free ]; then touch up; echo 'PC-RUN {"status": "running", "started": true}'
+else echo 'PC-RUN {"status": "hold"}'; fi
+""")
+        (self.root / "scp").write_text('#!/bin/bash\ncd "$PC_ROOT"; echo upload >>uploads; sleep 1; touch image\n')
+        for name in ("ssh", "scp"):
+            (self.root / name).chmod(0o755)
+        env = {**os.environ, "PATH": "%s:%s" % (self.root, os.environ["PATH"]), "PC_ROOT": str(self.root), "XDG_RUNTIME_DIR": str(self.root),
+               "XDG_CACHE_HOME": str(self.root / "cache")}
+        started = [subprocess.Popen([sys.executable, "-I", "-c", self.COMMAND, str(HERE / "pc-run")], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                   for _ in range(count)]
+        told = [child.communicate(timeout=60)[0].strip() for child in started]
+        lines = lambda name: len((self.root / name).read_text().splitlines()) if (self.root / name).exists() else 0
+        return set(told), lines("runs"), lines("uploads")
+
+    def test_of_all_commands_that_find_no_guest_one_asks_the_pc_and_all_take_its_answer(self):
+        for count in (2, 20):
+            with self.subTest("no room", count=count):
+                self.assertEqual(self.commands(count, "image"), ({"another virtual machine that goes first takes the PC's memory now"}, 1, 0))
+            with self.subTest("room, and the start image is new", count=count):
+                self.assertEqual(self.commands(count, "free"), ({"connected"}, 2, 2))
+
+    def once(self, asked, since=None, urgent=False, version="v", fails=None):
+        """start_once of one command, which looked for a guest later than any answer here; asked counts who really went to the PC."""
+        def start_guest(*_):
+            asked.append(version)
+            if fails:
+                raise fails
+        with unittest.mock.patch.multiple(client, quiet=lambda *_: 0, start_guest=start_guest, say=lambda *_: None), \
+                unittest.mock.patch.dict(client.os.environ, {"XDG_CACHE_HOME": str(self.root)}):
+            try:
+                client.start_once([], version, since or time.time() + 60, urgent)
+            except client.NotUsed as reason:
+                return str(reason), reason.full, reason.minutes
+
+    def test_no_command_takes_an_old_answer_for_a_new_state(self):
+        asked, now = [], time.time()
+        hold = client.NotUsed("no room", full=True, minutes=7)
+        answer = lambda: next(self.root.glob("pc-run/start-*.json"))
+        age = lambda seconds: answer().write_text(json.dumps({**json.loads(answer().read_text()), "at": time.time() - seconds}))
+        self.assertEqual(self.once(asked, fails=hold), ("no room", True, 7))
+        self.assertEqual((self.once(asked, now + 60), len(asked)), (("no room", True, 7), 1))  # it came a moment ago
+        self.assertEqual((self.once(asked, now + 60, urgent=True), len(asked)), (None, 2))  # an urgent one asks for itself
+        self.once(asked, fails=hold)
+        self.assertEqual((self.once(asked, now + 60, version="w"), len(asked)), (None, len(asked)))
+        self.assertEqual(asked[-1], "w")  # other packages, another start image
+        asked.clear()
+        self.assertIsNone(self.once(asked, now + 60))  # that guest is gone again
+        self.assertEqual(len(asked), 1)
+        self.assertIsNone(self.once(asked, now - 60))  # it started after this one had looked
+        self.assertEqual(len(asked), 1)
+        self.once(asked, now + 60, fails=hold)
+        age(9)
+        self.assertEqual((self.once(asked, now + 60) or [""])[0], "no room")
+        self.assertEqual(len(asked), 2)
+        for seconds in (10, -60):  # too old; and from a clock that was set back
+            age(seconds)
+            before = len(asked)
+            self.assertEqual((self.once(asked, now + 60, fails=hold)[0], len(asked)), ("no room", before + 1))
+        answer().write_text("[broken")
+        self.assertIsNone(self.once(asked, now + 60))
+
+    def test_a_command_that_dies_or_hangs_while_it_starts_the_guest_holds_nobody_up(self):
+        self.once([])
+        place = next(self.root.glob("pc-run/start-*.lock"))
+        script = "import fcntl, sys, time; lock = open(sys.argv[1], 'a+'); fcntl.flock(lock, fcntl.LOCK_EX); lock.truncate(0); lock.write(str(time.time() + float(sys.argv[2]))); lock.flush(); print(flush=True); time.sleep(60)"
+        for seconds, ends in ((600, True), (1, False)):
+            with self.subTest(dies=ends):
+                holder = subprocess.Popen([sys.executable, "-c", script, str(place), str(seconds)], stdout=subprocess.PIPE)
+                self.addCleanup(holder.stdout.close)
+                self.addCleanup(holder.wait)
+                self.addCleanup(holder.kill)
+                holder.stdout.readline()
+                asked, started = [], time.monotonic()
+                waits = threading.Thread(target=self.once, args=(asked, time.time()))
+                waits.start()
+                time.sleep(0.6)
+                self.assertEqual(asked, [])
+                if ends:
+                    holder.kill()
+                waits.join(20)
+                self.assertEqual(len(asked), 1)
+                self.assertLess(time.monotonic() - started, 10)
+                self.once(asked)  # the lock works again, also when the first one still hangs
+                self.assertEqual(len(asked), 2)
+
+    def test_a_guest_starts_also_for_who_may_write_only_in_the_runtime_folder(self):
+        with unittest.mock.patch.multiple(client, cache_folder=lambda: Path("/proc/nothing"), runtime=lambda: self.root):
+            place = client.start_place()
+            self.assertEqual(place.parent, self.root)
+            next(client.start_lock(place)).close()
+            self.assertIsNone(client.last_refusal())
+
+    def test_the_guest_hears_something_while_a_large_snapshot_is_packed(self):
+        """It hangs up after five minutes without a word."""
+        guest = unittest.mock.Mock(outdated=False)
+        guest.receive.side_effect = [(b"N", b'{"have": []}'), client.Lost()]
+        looks = [types.SimpleNamespace(done=set())] * 2 + [types.SimpleNamespace(done={1})]
+        with unittest.mock.patch.multiple(client, connect=lambda *_: guest, leave_queue_at_pause=lambda *_: None, say=lambda *_: None), \
+                unittest.mock.patch.object(client.concurrent.futures, "wait", side_effect=looks), self.assertRaises(client.Lost):
+            client.run_job(types.SimpleNamespace(pictures=None), self.root, unittest.mock.Mock(pack=lambda *_: b"abc"),
+                           {"environment": "web", "layer": None, "get": [], "clock": 0}, {"started": 0})
+        self.assertEqual([call.args[1:] for call in guest.send.call_args_list if call.args[0] == b"P"], [(), (), (b"abc",)])
+        self.assertLess(client.PACK_SECONDS, agent.SILENCE)
+
     def test_a_pause_begins_in_time_and_always_ends(self):
         with unittest.mock.patch.object(client, "PAUSE", self.root / "c/pause.json"), \
                 unittest.mock.patch.object(client, "say", lambda *_: None):
@@ -3967,7 +4755,7 @@ class JobTest(Case):
             clock[0] += 1200
             raise client.NotUsed("a neighbour takes the memory", full=True)
 
-        options = types.SimpleNamespace(env=[], pictures=None, get=[], minutes=15, old_deps=False, wait=None, verbose=False, urgent="")
+        options = types.SimpleNamespace(env=[], pictures=None, get=[], minutes=15, old_deps=False, wait=None, verbose=False, urgent="", first="")
         shot = types.SimpleNamespace(left_out=set(), names=set(), new=[], unknown=[], no_way_back=lambda *_, **__: "", ignored_paths=list, tree="a", head="b", base="c")
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.root)
@@ -3993,18 +4781,18 @@ class JobTest(Case):
             return run_job
         for error, again in ((client.NotUsed("x", lasting=True), False), (client.NotUsed("x", off=True), True), (client.NotUsed("x"), True)):
             tried.clear()
-            options = types.SimpleNamespace(env=[], pictures=None, get=[], minutes=15, old_deps=False, wait=20, verbose=False, urgent="")
+            options = types.SimpleNamespace(env=[], pictures=None, get=[], minutes=15, old_deps=False, wait=20, verbose=False, urgent="", first="")
             with unittest.mock.patch.multiple(client, run_job=refused(error), quiet_warm=lambda: None, say=lambda *_: None, PAUSE=self.root / "none", snapshot_of=lambda *_: shot,
                                               configuration=lambda top: {"environment": "web", "send": [], "ignored": False, "layer": None}), \
                     unittest.mock.patch.object(client.time, "monotonic", lambda: clock[0]), \
                     unittest.mock.patch.object(client.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)), self.assertRaises(client.NotUsed):
                 client.run(options, "true")
             self.assertEqual(len(tried) > 1, again)
-        for status, waits in (("missing", (False, True)), ("image", (False, True)), ("configuration", (False, True)), ("open", (False, True)), ("disk", (True, False)), ("hold", (True, False)), ("error", (False, False))):
+        for status, waits in (("missing", (False, True)), ("image", (False, True)), ("configuration", (False, True)), ("open", (False, True)), ("disk", (True, False)), ("hold", (True, False)), ("error", (True, False))):
             with unittest.mock.patch.multiple(client, host=lambda *_, **__: {"status": status}, seed_facts=lambda: {"layers": {}}), self.assertRaises(client.NotUsed) as error:
                 client.start_guest([], "v")
             self.assertEqual((error.exception.full, error.exception.lasting), waits, status)
-            self.assertEqual(error.exception.minutes, 10 if status == "hold" else 0)
+            self.assertEqual(error.exception.minutes, 10 if status in ("hold", "error") else 0)
         self.assertIn('Refused("the queue is full (', (HERE / "agent.py").read_text())
         for text, full in (("the queue is full (40 jobs)", True), ("guest error: x", False)):
             with self.assertRaises(client.NotUsed) as error:
@@ -4071,7 +4859,7 @@ class JobTest(Case):
 
         for urgent, expected in (("why", [("why", 600), ("", 600)]), ("", [("", None)])):
             sent.clear()
-            options = types.SimpleNamespace(env=[], pictures=None, get=[], minutes=15, old_deps=False, wait=None, verbose=False, urgent=urgent)
+            options = types.SimpleNamespace(env=[], pictures=None, get=[], minutes=15, old_deps=False, wait=None, verbose=False, urgent=urgent, first="")
             with unittest.mock.patch.multiple(client, run_job=run_job, quiet_warm=lambda: None, say=lambda *_: None, PAUSE=self.root / "none",
                                               snapshot_of=lambda *_: shot,
                                               configuration=lambda top: {"environment": "web", "send": [], "ignored": False, "layer": None}):
@@ -4087,6 +4875,21 @@ class JobTest(Case):
                 with self.assertRaises(client.Refused, msg=argv):
                     client.main(argv)
         self.assertIn("a fault that people have", client.__doc__)
+
+    def test_the_check_that_a_merge_waits_for_needs_its_reason_too(self):
+        with unittest.mock.patch.object(client, "run", lambda options, command: (options.urgent, options.first)):
+            self.assertEqual(client.main(["--first", " a release waits ", "--", "true"]), ("", "a release waits"))
+            self.assertEqual(client.main(["true"]), ("", ""))
+            for argv in (["--first", "npm", "test"], ["--first", "", "--", "true"], ["--first", "x" * 81, "--", "true"], ["--first", "a", "--urgent", "b", "--", "true"]):
+                with self.assertRaises(client.Refused, msg=argv):
+                    client.main(argv)
+        git(self.root, "init", "-q")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        options = types.SimpleNamespace(env=[], pictures=None, get=[], minutes=15, old_deps=False, wait=None, verbose=False, urgent="", first="ghp_" + "a1B2" * 9)
+        with unittest.mock.patch.object(client, "configuration", lambda top: {"environment": "web", "send": [], "ignored": False, "layer": None}), \
+                self.assertRaisesRegex(client.Refused, "key or token"):
+            client.run(options, "true")
 
     # A PC made of files. "shared" and "alone" say how it takes a session over that connection: ok, full (refused at once), hang (never
     # begins), stuck (begins, never ends). A script that waits for the end of its input waits for ever, as Windows' ssh now and then
@@ -4332,7 +5135,7 @@ echo "${@: -1}" >target; [ -e lost ] || cp "${@: -2:1}" "folder/$(basename "${@:
                     tries["placed"] = 1
                     clock[0] += 900  # in the queue
                 raise gone
-            options = types.SimpleNamespace(env=[], pictures=None, get=[], minutes=15, old_deps=False, wait=wait, urgent="", verbose=False)
+            options = types.SimpleNamespace(env=[], pictures=None, get=[], minutes=15, old_deps=False, wait=wait, urgent="", first="", verbose=False)
             with self.subTest(had=had, wait=wait), \
                     unittest.mock.patch.multiple(client, run_job=run_job, quiet_warm=lambda: None, say=lambda *_: None, PAUSE=self.root / "none", snapshot_of=lambda *_: shot,
                                                  configuration=lambda top: {"environment": "web", "send": [], "ignored": False, "layer": None}), \
@@ -4362,7 +5165,7 @@ echo "${@: -1}" >target; [ -e lost ] || cp "${@: -2:1}" "folder/$(basename "${@:
                 clock[0] += 1500
                 raise client.NotUsed("gone")
             return 0
-        options = types.SimpleNamespace(env=[], pictures=None, get=[], minutes=15, old_deps=False, wait=None, urgent="", verbose=False)
+        options = types.SimpleNamespace(env=[], pictures=None, get=[], minutes=15, old_deps=False, wait=None, urgent="", first="", verbose=False)
         with unittest.mock.patch.multiple(client, run_job=run_job, quiet_warm=lambda: None, say=lambda *_: None, PAUSE=self.root / "none", snapshot_of=lambda *_: shot,
                                           configuration=lambda top: {"environment": "web", "send": [], "ignored": False, "layer": None}), \
                 unittest.mock.patch.multiple(client.time, monotonic=lambda: clock[0], sleep=lambda _: None):

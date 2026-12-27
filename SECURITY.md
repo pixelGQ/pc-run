@@ -115,7 +115,7 @@ Building packages and sending them is a question of its own. A program that runs
 - Originals below `.git`, `node_modules`, `site-packages` and `__pycache__` are not looked at, nor those over 20 MB that only `keep` names.
 - **Copies of tables, databases and recordings** are known fully only for originals that git has as they are, and there by their exact content: a copy with other line ends goes. Of ignored, new and changed ones the smallest are read, 20 MB in all for each job; a copy of any other is an ordinary file. A held-back file that cannot be read is named, because its copies are not recognised.
 - A link travels as the path it holds, not as what it points to.
-- The names of the files that go are visible to the job. Everybody who uses the same guest key sees in `--status` the name of your worktree's folder, the first 60 letters of your command, without values that look secret, and the reason you gave with `--urgent`.
+- The names of the files that go are visible to the job. Everybody who uses the same guest key sees in `--status` the name of your worktree's folder, the first 60 letters of your command, without values that look secret, and the reason you gave with `--urgent` or `--first`.
 - Programs that run under your account on the PC, and its administrators, can read the guest's key and everything a job brings there.
 - Who may use Docker on the Linux machine can become root there, so an account that builds layers is as good as root. The ssh key has all rights of its account on the PC, and `pc-run` limits nothing of that for other programs that can read it.
 - The members of the group Hyper-V Administrators on the PC can stop and change every virtual machine there, this one too, and look into it.

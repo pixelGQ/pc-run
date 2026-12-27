@@ -70,7 +70,7 @@ You can write the file without the program too; its [form](https://github.com/pi
 
 **With `tray_port` every program on the PC can read the list**, those of other Windows accounts too. That is why it is off by default. The port answers on the PC only, not on the network, and it takes no orders. The list holds:
 
-- the names of your worktree folders and the reasons that you give with `--urgent`;
+- the names of your worktree folders and the reasons that you give with `--urgent` and `--first`;
 - the first 60 letters of each command. Values after `=`, after words such as `token` or `password`, and what looks like a key are replaced by `...`. A secret that stands in a command as a plain word is not recognised;
 - how long the jobs run and wait, their memory, and how the last 20 ended.
 

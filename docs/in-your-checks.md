@@ -81,11 +81,11 @@ Run tests, type checks and builds on the PC: `pc-run -- <command>`, for example 
 - Uncommitted changes go along, no commit is needed. A new file that is no source code goes only after `git add -N <file>`.
 - The exit code is that of the command. 75: no result from the PC, try once more with `--wait 20`. 78: refused, read the message.
 - There is no internet in it. Never install packages there.
-- One job for one round of edits, not one for each file.
+- One job for one round of edits, not one for each file. The check that a merge waits for: `pc-run --first "<which merge>" -- <command>`.
 - Do not change `~/.config/pc-run`. If `pc-run` refuses the project, tell the person.
 ```
 
-- Each agent can work in a git worktree of its own; the queue shows the name of its folder. `pc-run --status` lists who runs and who waits.
+- Each agent can work in a git worktree of its own; the queue shows the name of its folder. `pc-run --status` lists who runs, who waits and what for. Projects take turns, so one agent with many jobs does not hold up the others: [the queue](reference.md#the-queue).
 - An agent cannot connect a project by mistake: `--connect` asks at a terminal and writes nothing without one. It is no wall, though. A program that runs under your account can change your files, these settings too.
 
 ## GitHub Actions
