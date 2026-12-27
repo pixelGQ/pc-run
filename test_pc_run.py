@@ -78,6 +78,7 @@ class Case(unittest.TestCase):
         self.config = self.root / ".config/pc-run"
         self.config.mkdir(parents=True)
         for patch in (unittest.mock.patch.object(client, "CONFIG", self.config),
+                      unittest.mock.patch.multiple(client, owner_pause=lambda *_: None, watching_owner=contextlib.nullcontext),  # TrayTest has its own client
                       unittest.mock.patch.object(layer, "RECIPES", [HERE / "layers", self.config / "layers"])):
             patch.start()
             self.addCleanup(patch.stop)
@@ -87,6 +88,283 @@ class Case(unittest.TestCase):
         (self.config / "config.json").write_text(json.dumps({**CONFIG, **changes}))
         (self.config / "environments.json").write_text(json.dumps(ENVIRONMENTS if environments is None else environments))
         client.config.cache_clear()
+
+
+class TrayTest(Case):
+    """The pause that a program on the PC writes, with a clock of its own and a client of its own."""
+
+    def setUp(self):
+        super().setUp()
+        self.app = load("tray_client", "pc-run")
+        self.app.CONFIG, self.app.PAUSE = self.config, self.root / "pause.json"
+        self.app.runtime = lambda: self.root
+        self.app.read_tray = unittest.mock.Mock(return_value=b"")
+        self.app.shared_connection = unittest.mock.Mock(side_effect=AssertionError("unexpected connection"))
+        self.date = "2026-01-31T15:00:00Z"
+        self.now = self.app.tray_time(self.date)
+        self.app.time = types.SimpleNamespace(**dict(vars(time), time=lambda: self.now, monotonic=lambda: self.now, sleep=self.advance))
+
+    def advance(self, seconds):
+        self.now += seconds
+
+    def file(self, **values):
+        return json.dumps({"protocol": 1, "since": self.date, "until": "2026-01-31T17:00:00Z", "stop": False, **values}).encode()
+
+    def test_times_and_limits(self):
+        read = lambda data: self.app.tray_file(data, self.now)
+        self.assertEqual(self.now, 1769871600)
+        for data in (b"", b"{", b"[]", b'{"protocol":1,"since":"2026-01-31T15:00:00Z"}', self.file(protocol=2),
+                     self.file(protocol=True), self.file(since=None), self.file(until=self.date), self.file(until="2026-01-31T14:59:59Z"),
+                     self.file(since="2026-01-31T15:05:01Z"), self.file(until="2026-01-31T19:00:00+00:00"), self.file(until="2026-01-31T19:00:00Z\n"),
+                     self.file(since="2026-01-31T15:00:00.12345678Z"), self.file(until="2026-02-30T16:00:00Z"),
+                     self.file().ljust(1025), self.file(since="2026-01-31T03:00:00Z", until=None)):
+            self.assertIsNone(read(data), data)
+        self.assertFalse(read(self.file(stop=1)).stop)
+        self.assertTrue(read(self.file(stop=True).ljust(1024)).stop)
+        self.assertEqual(read(self.file(since="2026-01-31T15:05:00Z")).since, self.now + 300)
+        for end in (None, "2026-02-01T07:00:00Z"):  # half a day at most, whatever the file says
+            self.assertEqual(read(self.file(until=end)).until, self.now + 43200)
+        for digits in range(1, 8):
+            end = "2026-01-31T16:00:00." + "1" * digits + "Z"
+            self.assertAlmostEqual(read(self.file(until=end)).until, self.now + 3600 + float("0." + "1" * digits), places=5)
+
+    def test_missing_is_different_from_no_answer(self):
+        for place in ("pc-run-pause.json", "C:/Tests/pause.json"):
+            self.configure(pause_file=place)
+            with unittest.mock.patch.object(client, "shared_connection", return_value=["-o", "ControlPath=/test"]), \
+                    unittest.mock.patch.object(client.subprocess, "run") as scp:
+                for code, error, expected in ((1, b"scp: %s: No such file or directory\n", b""), (1, b"scp: %s: Permission denied", None),
+                                              (255, b"ssh: connection lost, not %s", None), (1, b"ssh: socket, not %s: No such file or directory", None)):
+                    scp.return_value = types.SimpleNamespace(returncode=code, stderr=error % place.encode())
+                    self.assertEqual(client.read_tray(), expected)
+                    self.assertIn("ControlPath=/test", scp.call_args.args[0])
+                    self.assertEqual(scp.call_args.args[0][-2], "nowhere.invalid:" + place)
+                scp.side_effect = subprocess.TimeoutExpired("scp", 7)
+                self.assertIsNone(client.read_tray())
+        self.app.read_tray.side_effect = [None, self.file(), None, b"", self.file(), None]
+        for seconds, holds in ((0, False), (14, False), (1, True), (15, True), (15, False), (15, True), (7200, False)):
+            self.advance(seconds)
+            self.assertEqual(bool(self.app.paused()), holds)
+
+    def test_without_a_file_in_the_settings_nobody_asks(self):
+        self.configure(pause_file="")
+        self.app.config.cache_clear()
+        with unittest.mock.patch.object(self.app.subprocess, "Popen", side_effect=AssertionError("a watcher")), self.app.watching_owner():
+            self.assertIsNone(self.app.paused())
+        self.app.read_tray.assert_not_called()
+
+    def test_a_pause_made_longer_in_its_last_seconds_goes_on(self):
+        self.app.read_tray.side_effect = [self.file(until="2026-01-31T15:00:20Z"), self.file(until="2026-01-31T15:30:00Z"), b""]
+        self.assertTrue(self.app.paused())
+        for seconds, holds in ((14, True), (7, True), (14, True), (1, False)):  # looks at 0, 21 and 36 s
+            self.advance(seconds)
+            self.assertEqual(bool(self.app.paused()), holds, self.now)
+        self.assertEqual(self.app.read_tray.call_count, 3)
+
+    def test_concurrent_commands_share_one_look_and_notice_an_early_end(self):
+        self.app.read_tray.side_effect = [self.file(), b""]
+        pauses = []
+        threads = [threading.Thread(target=lambda: pauses.append(self.app.owner_pause())) for _ in range(16)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.app.read_tray.assert_called_once()
+        self.assertEqual((len(pauses), len(set(pauses))), (16, 1))
+        self.assertEqual(pauses[0].until - self.now, 7200)
+        self.advance(9)
+        self.assertIsNone(self.app.owner_pause(9))
+        self.assertIsNone(self.app.paused())
+
+    def test_a_watcher_of_its_own_turns_the_guest_off_when_the_commands_have_gone(self):
+        app, children, launch = self.app, [], subprocess.Popen
+        app.runtime = client.runtime
+        data = self.file(since=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), until=None, stop=True)
+        for name, script in (("scp", 'for file; do :; done\necho look >> "$HOME/log"\necho \'%s\' > "$file"' % data.decode()),
+                             ("ssh", """case "$*" in *"-O check"*) exit 0;; *"'off'"*) echo off >> "$HOME/log";; *) exit 1;; esac
+echo PC-RUN-BEGIN
+echo 'PC-RUN {"status":"ok"}'""")):
+            (self.root / name).write_text("#!/bin/sh\n" + script + "\n")
+            (self.root / name).chmod(0o755)
+
+        def start(*args, **kwargs):
+            children.append(launch(*args, **kwargs))
+            self.addCleanup(children[-1].wait)
+            self.addCleanup(children[-1].kill)
+            return children[-1]
+
+        with unittest.mock.patch.dict(os.environ, {"HOME": str(self.root), "PATH": str(self.root), "XDG_CACHE_HOME": str(self.root), "XDG_RUNTIME_DIR": str(self.root)}), \
+                unittest.mock.patch.object(app.subprocess, "Popen", start), app.watching_owner(), app.watching_owner():
+            self.assertEqual(len(children), 1)
+        self.assertEqual(children[0].wait(20), 0)
+        self.assertEqual((self.root / "log").read_text().splitlines(), ["look", "off"])
+
+    def played(self, run_job, **options):
+        """run() with everything but the pause played."""
+        app, words = self.app, []
+        git(self.root, "init", "-q")
+        app.watching_owner, app.quiet_warm, app.say, app.run_job = contextlib.nullcontext, lambda: None, words.append, run_job
+        app.configuration = lambda *_: {"environment": "web", "send": [], "ignored": False, "layer": None}
+        app.snapshot_of = lambda *_: types.SimpleNamespace(left_out=set(), names=set(), new=[], unknown=[], no_way_back=lambda *_, **__: "", ignored_paths=list,
+                                                           tree="a", head="b", base="c")
+        app.remembered = lambda *_: None
+        with working_in(self.root):
+            code = app.run(types.SimpleNamespace(**{**dict(env=[], pictures=None, get=[], minutes=15, old_deps=False, wait=0, urgent="", verbose=False), **options}), "true")
+        return code, words
+
+    def test_stopped_jobs_keep_their_turn_without_spending_retries(self):
+        attempts = []
+
+        def run_job(options, top, snapshot, job, tries):
+            attempts.append((tries["started"], job["held"], job["waited"]))
+            if len(attempts) == 7:
+                return 0
+            tries["started"] += 1
+            tries["place"] = 2
+            self.advance(16)
+            self.app.read_tray.side_effect = [self.file(stop=True), b""]
+            raise self.app.Lost
+
+        code, words = self.played(run_job, urgent="x")
+        self.assertEqual((code, attempts), (0, [(0, 16 * n, 32 * n) for n in range(7)]))
+        self.assertEqual(sum("This job waits and keeps its place" in word for word in words), 6)
+        self.assertEqual(sum(word == "the owner's pause is over" for word in words), 6)
+
+    def test_a_pause_takes_nothing_of_the_time_that_a_command_waits_for_the_pc(self):
+        tried = []
+
+        def run_job(*_):
+            tried.append(self.now)
+            if len(tried) == 3:
+                return 0
+            self.app.read_tray.side_effect = [self.file(until="2026-01-31T15:20:00Z")] * 200 if len(tried) == 1 else None
+            raise self.app.NotUsed("the PC is off", off=True)
+
+        self.assertEqual(self.played(run_job, wait=1)[0], 0)
+        self.assertGreater(tried[1] - tried[0], 1100)
+
+    def test_only_one_watcher_outlives_the_last_job(self):
+        app, events = self.app, []
+        app.read_tray.return_value = self.file()
+        began = self.now
+        app.guest_is_empty = lambda: events.append(("empty", self.now - began)) or self.now - began >= 28
+        app.off_for_owner = lambda pause: events.append(("off", self.now - began)) or True
+        with unittest.mock.patch.object(app.subprocess, "Popen") as launch:
+            locks = []
+
+            def inherit(*args, stdin, **kwargs):
+                locks.append(os.dup(stdin.fileno()))
+                self.addCleanup(os.close, locks[-1])
+
+            launch.side_effect = inherit
+            with app.watching_owner(), app.watching_owner():
+                launch.assert_called_once()
+                self.assertTrue(launch.call_args[1]["start_new_session"])
+                self.assertEqual(launch.call_args[1]["stdout"], subprocess.DEVNULL)
+                app.owner_pause()
+                self.advance(14)  # a late start still runs at the first look
+            app.watch_owner(locks[0])
+            self.assertEqual(events[0], ("empty", 25))
+            self.assertEqual(events[-3:], [("empty", 28), ("empty", 33), ("off", 33)])
+            app.watch_owner(locks[0])
+            self.assertEqual([what for what, _ in events].count("off"), 1)
+
+    def test_commands_replace_a_watcher_that_ended_too_early(self):
+        """It lives in the terminal or the service of the command that started it, and ends with that."""
+        self.app.WATCHER_SECONDS, again = 0.01, threading.Event()
+        with unittest.mock.patch.object(self.app.subprocess, "Popen", side_effect=lambda *_, **__: launch.call_count > 2 and again.set()) as launch:
+            with self.app.watching_owner():
+                self.assertTrue(again.wait(10))
+            time.sleep(0.1)
+            count = launch.call_count
+            time.sleep(0.1)
+            self.assertEqual(launch.call_count, count)
+
+    def test_a_service_that_may_write_only_in_its_runtime_folder(self):
+        app = self.app
+        app.PAUSE = Path("/proc/nothing/pause.json")
+        app.read_tray.return_value = self.file()
+        with unittest.mock.patch.object(app.subprocess, "Popen"), app.watching_owner():
+            self.assertEqual(app.paused(), app.owner_pause())
+            self.assertIsNotNone(app.paused())
+        self.assertTrue((self.root / "owner.json").exists())
+        with unittest.mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.root / "run")}):
+            self.assertEqual(client.runtime(), self.root / "run/pc-run")
+            self.assertEqual((self.root / "run/pc-run").stat().st_mode & 0o777, 0o700)
+
+    def test_no_shutdown_during_start_or_after_the_pause(self):
+        app = self.app
+        app.read_tray.return_value = self.file()
+        app.shared_connection = lambda: []
+        app.host = unittest.mock.Mock(return_value={"status": "starting"})
+        app.guest_is_empty = lambda: True
+        pause = app.owner_pause()
+        self.assertIsNone(app.stop_for_owner(pause, None))  # a command that did not know of it may just be starting
+        self.advance(25)
+        first = app.stop_for_owner(pause, None)
+        self.advance(5)
+        app.host.assert_not_called()
+        self.assertIsNone(app.stop_for_owner(pause, first))
+        app.host.assert_called_once_with([], "off")
+        app.host.reset_mock()
+        first = app.stop_for_owner(pause, None)
+        self.advance(5)
+        app.read_tray.return_value = b""
+        self.advance(5)
+        self.assertIsNone(app.stop_for_owner(pause, first))
+        app.host.assert_not_called()
+
+    def test_stop_does_not_wait_for_idle(self):
+        app = self.app
+        app.read_tray.return_value = self.file(stop=True)
+        app.shared_connection, app.host = lambda: [], unittest.mock.Mock(return_value={"status": "ok"})
+        app.guest_is_empty = unittest.mock.Mock(side_effect=AssertionError("asked"))
+        before = self.now
+        self.assertIs(app.stop_for_owner(app.owner_pause(), None), True)
+        self.assertTrue(app.cut_for_owner(before))
+        self.advance(1)
+        self.assertFalse(app.cut_for_owner(self.now))
+
+    def test_only_a_guest_that_says_so_is_empty(self):
+        app, guest = self.app, unittest.mock.Mock()
+        app.shared_connection, app.Guest = lambda: [], lambda _: guest
+        for frame, empty in (((b"L", b'{"running": []}'), True), ((b"L", b'{"running": ["a: x, 3 s"]}'), False), ((b"X", b'{"refused": "x"}'), False)):
+            guest.receive.return_value = frame
+            self.assertEqual(app.guest_is_empty(), empty)
+        guest.hello.side_effect = app.Lost
+        for answer, empty in (({"status": "ok", "state": "Off"}, True), ({"status": "ok", "state": "Running"}, False), ({"status": "missing"}, True), ({"status": "error"}, False)):
+            app.host = lambda *_: answer
+            self.assertEqual(app.guest_is_empty(), empty)
+
+    def test_status_resume_overlap_and_waiting_jobs(self):
+        app = self.app
+        app.read_tray.return_value = self.file(until="2026-01-31T15:30:00Z")
+        app.say = unittest.mock.Mock()
+        app.set_pause(45, None, "a trial")
+        self.assertEqual(app.paused(), app.own_pause())
+        app.set_pause(5, None, "a trial")
+        owner = app.paused()
+        self.assertEqual(owner, app.owner_pause())
+        app.main(["--resume"])
+        self.assertIsNone(app.planned_pause())
+        app.say.assert_called_with(app.pause_line(owner) + ". That pause ends on the PC, in the program that made it")
+        app.shared_connection.side_effect = app.NotUsed("off")
+        with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(app.NotUsed):
+            app.status()
+        self.assertIn("the owner uses the PC until ", out.getvalue())
+        guest = unittest.mock.Mock()
+        app.leave_queue_at_pause(guest, {"started": False, "over": False})
+        guest.child.kill.assert_called_once()
+
+    def test_a_pause_during_packing_never_sends_go(self):
+        app, guest = self.app, unittest.mock.Mock()
+        guest.receive.return_value = (b"N", b'{"have":[]}')
+        app.connect, app.leave_queue_at_pause = lambda *_: guest, lambda *_: None
+        app.read_tray.return_value = self.file()
+        with self.assertRaises(app.Lost):
+            app.run_job(None, self.root, types.SimpleNamespace(pack=lambda *_: b"x"), {"environment": "web", "layer": None}, {})
+        self.assertEqual([call[0][0] for call in guest.send.call_args_list], [b"J", b"P"])
+        guest.close.assert_called_once()
 
 
 class RepositoryCase(Case):
@@ -673,7 +951,7 @@ class OutputTest(Case):
             client.say("refused:", evil)
         guest = unittest.mock.Mock(**{"hello.return_value": "v", "receive.return_value": (b"L", json.dumps(
             {"running": [evil], "queued": [evil], "waiting": 1, "slots": 1, "processors": evil}).encode())})
-        with unittest.mock.patch.multiple(client, shared_connection=lambda: [], Guest=lambda _: guest, planned_pause=lambda: (0, 1, evil),
+        with unittest.mock.patch.multiple(client, shared_connection=lambda: [], read_tray=lambda: b"", Guest=lambda _: guest, planned_pause=lambda: (0, 1, evil),
                                           host=lambda *_: {"state": "Running", "free": evil, "disk": 1, "others": [evil]}), \
                 unittest.mock.patch.object(sys, "stdout", out):
             client.status()
@@ -1181,6 +1459,33 @@ class QueueTest(Case):
         queue.running = [{**self.job(1, "a"), "started": time.time()}]
         queue.waiting = [{**self.job(number, owner), "queued": time.time() - 65} for number, owner in ((2, "a"), (3, "b"))]
         self.assertEqual(queue.queued(), ["b: t3, waiting 65 s", "a: t2, waiting 65 s"])
+
+    def test_a_program_reads_each_job_and_its_end(self):
+        queue, now = agent.Queue(8, 2), time.time()
+        queue.running = [{**self.job(7, "a"), "queued": now - 100, "held": 30, "started": now - 12, "seconds": 70, "memory_mb": 800}]
+        queue.waiting = [{**self.job(8, "b"), "queued": now - 50, "held": 20, "quick": True, "urgent": "why"}]
+        both = queue.entries()
+        self.assertEqual(both["jobs"], [
+            {"n": 7, "owner": "a", "title": "t7", "state": "running", "age_s": 12, "waited_s": 58, "pause_s": 30, "usual_s": 70, "mb": 800, "processors": 2, "way": "", "reason": ""},
+            {"n": 8, "owner": "b", "title": "t8", "state": "waiting", "age_s": 30, "waited_s": 30, "pause_s": 20, "usual_s": None, "mb": 200, "processors": 1, "way": "urgent", "reason": "why"}])
+        self.assertEqual(both["ended"], [])
+        for end in (("failed", ""), None):  # a fault without a word for it is not told
+            queue.running = [{**self.job(7, "a"), "queued": now - 100, "started": now - 12, "end": end}]
+            queue.leave(queue.running[0])
+        self.assertEqual(queue.entries()["ended"], [{"n": 7, "owner": "a", "title": "t7", "waited_s": 88, "ran_s": 12, "ago_s": 0, "end": "failed", "why": ""}])
+        for error, end in ((agent.DiskFull("x"), ("none", "disk")), (agent.Gone(), ("none", "client")), (agent.Refused("x"), None), (OSError(), None)):
+            self.assertEqual(agent.end_without_result(error), end)
+
+    def test_a_command_is_named_without_values_that_can_be_secret(self):
+        for command, title in (("npm test -- menu", "npm test -- menu"), ("API_TOKEN=abc npm test", "API_TOKEN=... npm test"), ("A='x y' make", "A=... make"),
+                               ("curl -u me:word https://x.example", "curl -u ... https://x.example"), ("x --password hunter2 y", "x --password ... y"),
+                               ("curl -H 'Authorization: Bearer abc' u", "curl -H 'Authorization: ...' u"), ("psql postgres://a:b@h/d", "psql postgres://...@h/d"),
+                               ("run " + "0123456789abcdef" * 2, "run ...")):
+            self.assertEqual(agent.shown(command, 60), title)
+        clock = time.monotonic()
+        for evil in ("token " * 20000, "a=" * 50000, "'" * 100000, "-u" * 50000):
+            self.assertLessEqual(len(agent.shown(evil, 60)), 60)
+        self.assertLess(time.monotonic() - clock, 2)
 
     def test_the_client_remembers_a_command_and_the_guest_doubts_it(self):
         with unittest.mock.patch.dict(client.os.environ, {"XDG_CACHE_HOME": str(self.root)}):
@@ -3485,6 +3790,10 @@ class JobTest(Case):
             for order in orders[:3]:
                 self.assertEqual(self.agent_and(self.by_hand("relay", order))[1:], (0, 0, False))
             self.assertEqual(self.agent_and(self.by_hand("client", (b"B", b"\2\0")))[1:], (0, 0, False))
+        # It hears what a program without the key may show, and only when it asks for that.
+        self.assertIsNone(self.agent_and(self.by_hand("relay", (b"B", b"\0\5\0\0")))[0][1])
+        kind, told = self.agent_and(self.by_hand("relay", (b"B", b"\0\5\0\1")))[0][1]
+        self.assertEqual((kind, set(json.loads(told))), (b"L", {"boot", "slots", "processors", "memory_for_jobs_mb", "memory_mb", "jobs", "ended"}))
 
     def test_a_connection_without_the_key_ends_soon_and_there_are_few(self):
         with unittest.mock.patch.object(agent, "UNPROVEN_SECONDS", 0.2):
@@ -3702,6 +4011,7 @@ class JobTest(Case):
                 client.finish({"refused": text, "code": 75}, None, None, None, {}, 0, {})
             self.assertEqual((error.exception.full, error.exception.minutes), (full, 0))
         # The advice itself, from the whole program: a PC that is off, and a refresh that never ran.
+        self.configure(pause_file="")  # or its watcher would still write here while the folder goes away
         (self.root / "bin").mkdir()
         (self.root / "bin/ssh").write_text("#!/bin/sh\nexit 255\n")
         (self.root / "bin/ssh").chmod(0o755)
@@ -4196,7 +4506,7 @@ class ConfigurationTest(Case):
         self.assertEqual({key: value for key, value in found.items() if key != "ssh"}, {
             "vm": "PC-Run", "folder": "C:\\PC-Run\\run", "image": "C:\\PC-Run\\Ubuntu.vhdx", "account": "runner", "home": "/home/runner",
             "instance_id": "pc-run", "processors": 4, "memory_gb": 5, "memory_most_gb": 8, "memory_free_gb": 4, "commit_free_gb": 4, "disk_free_gb": 80, "processors_alone": [4, 2],
-            "processors_beside": [3, 1], "relay_port": 47501, "guest_port": 5001, "layer_folder": "~/.cache/pc-run/layers", "here": [],
+            "processors_beside": [3, 1], "relay_port": 47501, "guest_port": 5001, "pause_file": "pc-run-pause.json", "tray_port": 0, "layer_folder": "~/.cache/pc-run/layers", "here": [],
             "heavy": [], "neighbours": []})
         for key, (default, check, _) in client.CONFIG_KEYS.items():
             self.assertTrue(default is None or check(default) or key == "memory_most_gb", key)
@@ -4218,7 +4528,10 @@ class ConfigurationTest(Case):
         for key, values in (("folder", ("C:\\", "C:", "/tmp/x", "\\\\server\\share", "C:\\a.", "C:\\a\\")), ("image", ("C:\\x.vhd", "C:\\.vhdx")),
                             ("account", ("root", "nobody", "Runner")), ("home", ("/root", "/home", "/home/", "/home/..", "/home/a/b")),
                             ("layer_folder", ("x", "/", "~", "/a/../b", "/a/..", "~x/y", "/a\nb", 1)), ("here", ("x", ["queue"], [""], ["/a", "b\nc"], [1])),
-                            ("heavy", ("x", ["/a"], ["../a"], [1])), ("vm", ("-a", "a-", "a_b", "1"))):
+                            ("heavy", ("x", ["/a"], ["../a"], [1])), ("vm", ("-a", "a-", "a_b", "1")),
+                            ("pause_file", (*self.HOSTILE[1:], "pause", "pause.txt", "C:pause.json", "/tmp/pause.json", "a/pause.json", "\\\\server\\x\\p.json", "C:/a b/p.json", "C:/a/../p.json",
+                                            "host:p.json", "-p.json;x", ".json")),
+                            ("tray_port", (1, 1023, 65536, "0", False, 0.0, None, 47501))):
             for value in values:
                 self.wrong(key, value)
         with self.assertRaises(client.Refused) as refused:
@@ -4241,6 +4554,10 @@ class ConfigurationTest(Case):
             self.wrong("image", image, folder=folder)
         self.configure(folder="C:/pc", image="C:/pc-images/a.vhdx")
         self.assertEqual(client.config()["image"], "C:\\pc-images\\a.vhdx")
+        self.wrong("pause_file", "c:\\PC\\pause.json", folder="C:/pc")
+        for given, found in (("", ""), ("C:\\Tests\\pause.json", "C:/Tests/pause.json"), ("C:/pause.json", "C:/pause.json"), ("a.json", "a.json")):
+            self.configure(folder="C:/pc", pause_file=given)
+            self.assertEqual(client.config()["pause_file"], found)
 
     def test_neighbours(self):
         full = {"vm": "Big.1", "folder": "D:/Big", "files": "upload-*.iso", "memory_gb": 12}
@@ -4327,19 +4644,20 @@ class HostTest(Case):
         return asked[0]
 
     def test_the_script_holds_the_configuration_and_no_open_name(self):
-        self.configure(vm="My-VM", folder="D:/a/b", image="E:/i/u.vhdx", processors=6, memory_gb=7, memory_most_gb=11, memory_free_gb=8, commit_free_gb=2, disk_free_gb=90, relay_port=2000,
+        self.configure(vm="My-VM", folder="D:/a/b", image="E:/i/u.vhdx", processors=6, memory_gb=7, memory_most_gb=11, memory_free_gb=8, commit_free_gb=2, disk_free_gb=90, relay_port=2000, tray_port=4000,
                        guest_port=3000, neighbours=[{"vm": "Big", "folder": "C:/Big", "files": "up-*", "memory_gb": 12}, {"vm": "Two"}])
         text, _ = self.rendered(seed="a" * 16, upload="u-1", layers=["app-" + "b" * 16], digest="c" * 64)
         self.assertNotRegex(text, "@[A-Z_]+@")
         for line in ("$name = 'My-VM'", "$root = 'D:\\a\\b'", "$image = 'E:\\i\\u.vhdx'", "$processors = [int]'6'", "$memorySmallest = [int64]'7' * 1GB",
                      "$memoryLargest = [int64]'11' * 1GB", "$commitLess = $memoryReserve - [int64]'2' * 1GB",
                      "$memoryReserve = [int64]'8' * 1GB", "$diskReserve = [int64]'90' * 1GB", "$relayPort = '2000'", "$guestPort = '3000'",
+                     "$listPort = if ('4000' -cmatch '\\A\\d+\\z') { '4000' } else { '0' }  # a pc-run from before an update fills nothing in",
                      "$neighbourList = 'Big|C:\\Big|up-*|12;Two|||0'"):
             self.assertIn(line + "\n", text)
         self.assertIn("' 7 11 8 2 \"' + $neighbourList", text)
         names = set(re.findall("@([A-Z_]+)@", (HERE / "host.ps1").read_text()))
         self.assertEqual(names, {"MODE", "SEED", "UPLOAD", "RELAY", "PORT", "LAYERS", "DIGEST", "FORGET", "VM", "FOLDER", "IMAGE", "PROCESSORS", "MEMORY",
-                                 "MEMORY_MOST", "MEMORY_FREE", "COMMIT_FREE", "DISK_FREE", "NEIGHBOURS", "WORK"})
+                                 "MEMORY_MOST", "MEMORY_FREE", "COMMIT_FREE", "DISK_FREE", "NEIGHBOURS", "WORK", "LIST"})
 
     def test_a_broken_upload_of_a_layer_does_not_stay_on_the_pc(self):
         asked = []
@@ -4421,6 +4739,19 @@ class HostTest(Case):
         # The strict share only beside a neighbour that runs, and never without one in the configuration.
         self.assertIn("Tell((byte)(leave ? 2 : BesideNeighbour() ? 1 : 0))", relay)
         self.assertIn("if (neighbours.Length == 0) return false;", relay)
+
+    def test_the_port_for_the_list_takes_no_orders(self):
+        """The words only, as above."""
+        relay, script = ((HERE / name).read_text(encoding="ascii") for name in ("relay.cs", "host.ps1"))
+        self.assertIn("' @MEMORY@ @MEMORY_MOST@ @MEMORY_FREE@ @COMMIT_FREE@ \"' + $neighbourList + '\" ' + $listPort\n", script)
+        self.assertIn("listPort = args.Length > 7 ? int.Parse(args[7]) : 0;", relay)
+        hand_out = relay[relay.index("static void HandOutList()"):relay.index("static string Hex(")]
+        self.assertIn("new TcpListener(IPAddress.Loopback, listPort)", hand_out)
+        self.assertNotIn("Receive", hand_out)
+        self.assertNotIn("guest", hand_out)
+        self.assertEqual(relay.count("if (listPort > 0) TakeList(guest);"), 1)
+        self.assertIn("if (listPort > 0) {\n            Thread lists", relay)  # without the setting nobody listens
+        self.assertIn("if (!running) Keep(null);", relay)
 
     def test_relay_and_host_script_count_the_guests_memory_alike(self):
         """The words only, as above."""
@@ -4761,7 +5092,7 @@ class TreeTest(unittest.TestCase):
     KNOWN = {
         r"/home/([A-Za-z0-9_.-]+)": {"runner", "tester", "x", "a", "..", "me", "project"},
         r"/srv/([A-Za-z0-9_.-]+)": {"pc-run", "x"},
-        r"\b[A-Z]:(?:\\\\|[\\/])([A-Za-z0-9_.-]+)": {"PC-Run", "a", "b", "x", "pc", "PC", "pc-images", "i", "Big", "..", "x.vhd", ".vhdx", "a.", "pc-run-image", "ProgramData", "Windows", "Tests", "Users"},
+        r"\b[A-Z]:(?:\\\\|[\\/])([A-Za-z0-9_.-]+)": {"PC-Run", "a", "b", "x", "pc", "PC", "pc-images", "i", "Big", "..", "x.vhd", ".vhdx", "a.", "pc-run-image", "ProgramData", "Windows", "Tests", "Users", "pause.json"},
         r"github\.com[:/]([A-Za-z0-9_.-]+)/": {"octo", "OCTO", "OWNER", "example", "x", "actions", "gitlab.com", "pixelGQ", "microsoft", "rust-lang", "rust-cross", "tauri-apps"},
         r"\b([\w.+-]+@[\w-]+\.[a-z]{2,})\b": {"t@example.invalid", "me@example.org", "git@github.com", "git@gitlab.com", "git@git.example", "secret@example.sh", "hunter2@example.org"},
         r"\b((?:\d{1,3}\.){3}\d{1,3})\b": {"127.0.0.1", "10.0.0.4", "192.168.1.4", "0.0.1.0", "169.254.169.254", "169.254.0.0", "10.0.0.0", "172.16.0.0", "192.168.0.0", "100.64.0.0"},

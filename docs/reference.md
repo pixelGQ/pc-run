@@ -44,7 +44,7 @@ Options come before the command; `pc-run --help` prints a short manual.
 | `--forget NAME` | take a project away again: its entry, its layer and what a build left here, its layers on the PC. Shows all of it first and removes it only after `yes` typed at a terminal. Your own recipe and the system image stay. With `owner/name` instead it takes only that repository out of the entries that name it. Needs the PC; exit 1 when the running guest still uses a layer, then again later |
 | `--check` | name the first thing that is still missing for a job, and the command that mends it: programs, ssh, the shell on the PC, Hyper-V, the image, an approved repository, the packages, `--refresh`. It logs in to the PC and brings its script there, into `.pc-run` of your account, but starts and changes nothing else. Exit 0 when nothing is missing, else 1 |
 | `--status` | what runs and waits on the PC |
-| `--pause N [--at HH:MM] REASON` | start no jobs for N minutes (1 to 60); waiting jobs keep their place, running ones finish. Only for this account on this machine |
+| `--pause N [--at HH:MM] REASON` | start no jobs for N minutes (1 to 60); waiting jobs keep their place, running ones finish. Only for this account on this machine. The owner of the PC can pause it too, for everybody: [See your jobs in the tray](tray.md) |
 | `--resume` | end the pause |
 | `--off` | turn the guest off now; this cuts running jobs |
 | `--setup` | make the folder, the relay and the virtual machine on the PC; also after an update of `pc-run` |
@@ -93,12 +93,14 @@ The guest boots from a throwaway disk over a read-only system image and turns it
 | `processors_alone` | `[4, 2]` | `[a, b]`: jobs get what keeps at most `a` processors of the PC in use, but at least `b`; when no neighbour runs. `b` not above `a` nor `processors`; jobs never count more than that |
 | `processors_beside` | `[3, 1]` | the same while one of the `neighbours` runs; without neighbours it never applies. Other VMs only count with the processors they use |
 | `relay_port`, `guest_port` | `47501`, `5001` | loopback port on the PC, socket port of the guest |
+| `pause_file` | `pc-run-pause.json` | the file with which the owner of the PC [pauses the jobs](tray.md): a name in the home folder of the account there, or a full Windows path that ends with `.json`, without spaces and outside `folder`; `""` turns it off |
+| `tray_port` | `0` (off) | loopback port on the PC where every program there can read the [list of jobs](tray.md#who-can-see-the-jobs) |
 | `layer_folder` | `~/.cache/pc-run/layers` | where layers are built |
 | `here` | `[]` | words put before a `--here` command, such as your own job queue |
 | `heavy` | `[]` | more programs or script paths that `--belongs` counts as heavy |
 | `neighbours` | `[]` | up to 8 other VMs that go first: `{"vm"}`, or with `folder`, `files`, `memory_gb`: a new file there announces a start that wants that memory, and the guest makes room |
 
-After a change: `pc-run --refresh`, and for `neighbours` and the settings for memory also `pc-run --setup`. Before you change `vm` or `folder`, run `pc-run --remove`; set up again afterwards. More: [When the guest renews itself](#when-the-guest-renews-itself).
+After a change: `pc-run --refresh`, and for `neighbours`, `tray_port` and the settings for memory also `pc-run --setup`. `pause_file` counts at once. Before you change `vm` or `folder`, run `pc-run --remove`; set up again afterwards. More: [When the guest renews itself](#when-the-guest-renews-itself).
 
 The variable `PC_RUN_LAYER_MEMORY` (default `700m`) limits the memory of a layer build.
 
@@ -142,7 +144,7 @@ The other way is one environment with `"base": true`: the guest checks out its m
 
 ## When the guest renews itself
 
-Run `--refresh` again after you change either file or update `pc-run`; only `repositories`, `keep`, `send` and `trust_main` count at once without it, for all that is sent from then on. What was sent before stays as it is: after a stricter `keep` or `send`, `pc-run --layer NAME` makes a new layer, and `--refresh` a new boot CD for the environment with `base`. `pc-run` names both when they are needed. Run `--setup` again after an update of `pc-run`, and after you change `neighbours` or a setting for memory: the relay knows them too, and a new one comes at the next start of the guest.
+Run `--refresh` again after you change either file or update `pc-run`; only `repositories`, `keep`, `send` and `trust_main` count at once without it, for all that is sent from then on. What was sent before stays as it is: after a stricter `keep` or `send`, `pc-run --layer NAME` makes a new layer, and `--refresh` a new boot CD for the environment with `base`. `pc-run` names both when they are needed. Run `--setup` again after an update of `pc-run`, and after you change `neighbours`, `tray_port` or a setting for memory: the relay knows them too, and a new one comes at the next start of the guest.
 
 After a `--refresh` the running guest goes on and takes every command whose environment did not change. It restarts when it is through. When all running jobs are known to end within 2 minutes, only urgent commands and those that took under a minute last time start beside them, for at most 3 minutes; if it is not through by then, everything goes on and it tries again 5 minutes later. A command that needs the renewed guest waits up to 25 minutes. Once it has waited 10, the old guest makes room also when nobody knows how long its jobs take, unless one is known to need more than 3 minutes. A change of `agent.py` or `launch.sh` counts for every environment.
 

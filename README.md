@@ -94,6 +94,7 @@ pc-run -- npm test           # 6. your tests, on the PC
 | install it, or take it off again | [Install](docs/install.md) |
 | run the tests of my project on the PC | [Connect a project](docs/connect-a-project.md) |
 | use it in an npm script, a git hook, CI or with coding agents | [Use it in your checks](docs/in-your-checks.md) |
+| see the jobs in the tray of the PC, and pause them there | [See your jobs in the tray](docs/tray.md) |
 | see the tests on the PC, and pause them there | [Test Queue](app/README.md) |
 | understand a message or an error | [When something is wrong](docs/troubleshooting.md) |
 | look up an option, a setting or an exit code | [Reference](docs/reference.md) |

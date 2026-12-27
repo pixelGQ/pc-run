@@ -37,6 +37,7 @@
 | `the work disk that all jobs share was full while this command ran` | Run it again. If it comes again: `pc-run --off` when nobody needs the running jobs, the disk is new after that |
 | `the PC is full: … GB of memory free, the guest needs 9` | Close something on the PC, or wait: `pc-run --wait 30 -- …` |
 | `no free slot, place 3 of 5` | Others are first; it goes on by itself. `pc-run --status` shows who |
+| `the owner uses the PC until 20:30` | Somebody paused the jobs [on the PC](tray.md). The command goes on by itself; whoever sits there can end the pause earlier |
 | `the guest is not set up on the PC (pc-run --setup)` | `pc-run --setup` |
 | `the base image … is not on the PC` | [Step 5](install.md#5-build-its-system-image) of the installation |
 | `the guest did not get ready in 3 minutes` | `pc-run --off`, then again. After a new installation the image may be the reason: [step 5](install.md#5-build-its-system-image) |

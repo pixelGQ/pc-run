@@ -2,6 +2,7 @@
 
 Root in a disposable, offline guest. A job is code written by an agent: it runs as an unprivileged user
 over a throwaway layer of the file system and talks to nobody. The guest turns itself off when idle."""
+from collections import deque
 import fnmatch
 import hmac
 import json
@@ -225,6 +226,7 @@ class Queue:
         self.changed = threading.Condition()
         self.running = []
         self.waiting = []
+        self.ended = deque(maxlen=20)  # (when, what the greeting says of it) of the last ones that had begun
         self.connections = self.jobs = 0
         self.idle_since = time.monotonic()
         self.other_size_since = None  # a start now would bring clearly more or less memory
@@ -356,6 +358,10 @@ class Queue:
         with self.changed:
             if job in self.running:
                 self.running.remove(job)
+                if job.get("end"):
+                    now = time.time()
+                    self.ended.append((now, {**self.who(job), "waited_s": self.waited(job, job["started"]), "ran_s": round(max(0, now - job["started"])),
+                                             "end": job["end"][0], "why": job["end"][1]}))
             self.changed.notify_all()
 
     def titles(self, jobs=None):
@@ -363,7 +369,28 @@ class Queue:
 
     def queued(self):
         with self.changed:
-            return ["%s, waiting %d s" % (named(job), time.time() - job["queued"]) for job in self.order()]
+            return ["%s, waiting %d s%s" % (named(job), time.time() - job["queued"] - job.get("held", 0),
+                                            " and %d s of a pause" % job["held"] if job.get("held") else "") for job in self.order()]
+
+    @staticmethod
+    def who(job):
+        return {"n": job["number"], "owner": job["owner"], "title": job["title"]}
+
+    @staticmethod
+    def waited(job, until):
+        """Without the time of a pause."""
+        return round(max(0, until - job["queued"] - job.get("held", 0)))
+
+    def entries(self):
+        """The same for a program: each running and waiting job with what it needs, and how the last ones ended."""
+        with self.changed:
+            now = time.time()
+            jobs = [{**self.who(job), "state": state, "age_s": self.waited(job, now) if state == "waiting" else round(max(0, now - job["started"])),
+                     "waited_s": self.waited(job, now if state == "waiting" else job["started"]), "pause_s": job.get("held", 0),
+                     "usual_s": job["seconds"], "mb": job["memory_mb"], "processors": 1 if job["quick"] else 2,
+                     "way": "urgent" if job["urgent"] else "", "reason": job["urgent"]}
+                    for state, those in (("running", self.running), ("waiting", self.order())) for job in those]
+            return {"jobs": jobs, "ended": [{**said, "ago_s": round(max(0, now - at))} for at, said in self.ended]}
 
     def connection(self, change):
         with self.changed:
@@ -433,11 +460,15 @@ def cpu_seconds():
         return 0.0
 
 
-def available_mb():
+def meminfo_mb(name):
     for line in Path("/proc/meminfo").read_text().splitlines():
-        if line.startswith("MemAvailable:"):
+        if line.startswith(name + ":"):
             return int(line.split()[1]) // 1024
     return 0
+
+
+def available_mb():
+    return meminfo_mb("MemAvailable")
 
 
 def gone(sock):
@@ -454,6 +485,31 @@ def text(value, limit, name):
     if not isinstance(value, str) or not 0 < len(value) <= limit or "\0" in value:
         raise Refused("invalid %s" % name)
     return value
+
+
+WORD = r"""(?:"(?:\\(?:[\s\S]|\Z)|[^"\\])*(?:"|\Z)|'[^']*(?:'|\Z)|\\[\s\S]|[^\s;&|<>()"'\\])+"""  # as the shell reads it, also when its end is cut off
+SECRET_WORD = r"[\w-]{0,40}(?:token|passw|passphrase|pwd|secret|credential|(?:api|access|private)[-_]?key|auth|bearer|cookie)[\w-]{0,40}"
+HIDDEN_IN_TEXT = (
+    (re.compile(r"(://)[^\s/@]*@"), r"\1...@"),
+    (re.compile(r"([A-Za-z_][\w-]*\+?=)" + WORD), r"\1..."),  # assignments, --name=value, and the parts of an address
+    (re.compile(r"(\s(?:-[A-Za-z]*u|--user|--proxy-user)\s*)(?=[\"']?[^\s:\"']*:)" + WORD), r"\1..."),  # name:password
+    (re.compile(r"(\bsshpass\s+-p\s*|\s--pass\s+)" + WORD), r"\1..."),
+    (re.compile(r"\b(?=[\w+=-]*\d)(?=[\w+=-]*[A-Z])(?=[\w+=-]*[a-z])[\w+=-]{20,}|\b[0-9a-f]{32,}\b"), "..."),  # looks like a key or packed data
+)
+HIDDEN = (  # in a command. A reason is a sentence, in which these would hide "reset" after "password"
+    (re.compile(r"""(\b%s\\?["']?\s*:\s*)(?:\\?["'](?:\\[^"']|[^"'\\])*|[^"'\n]+)""" % SECRET_WORD, re.I), r"\1..."),  # a header, JSON
+    (re.compile(r"(\b%s\s+(?:=\s*)?)(?![-.=])%s" % (SECRET_WORD, WORD), re.I), r"\1..."),
+    *HIDDEN_IN_TEXT,
+)
+
+
+def shown(value, length, hidden=HIDDEN):
+    """A command or a reason as others may read it, without values that can be secret: every client gets it, and with tray_port every program on the PC.
+    Too much hidden does no harm here, and a secret that stands there as a plain word is not found."""
+    value = value[:600]  # the patterns take long for a long text that is made for it
+    for pattern, instead in hidden:
+        value = pattern.sub(instead, value)
+    return value[:length]
 
 
 def relative(value, name):
@@ -494,18 +550,21 @@ def parse_job(data, environments):
     waited = job.get("waited", 0)
     if type(waited) is not int or not 0 <= waited <= 86400:
         raise Refused("invalid waiting time")
+    held = job.get("held", 0)  # so much of it in a pause
+    if type(held) is not int or not 0 <= held <= waited:
+        raise Refused("invalid time of a pause")
     minutes = job.get("minutes", 15)
     if type(minutes) is not int or not 1 <= minutes <= 60:
         raise Refused("invalid time limit")
     return {
         "environment": name, "command": text(job.get("command"), 100_000, "command"),
         "owner": re.sub(r"[^A-Za-z0-9._/@-]", "_", text(job.get("owner"), 100, "owner")),
-        "title": "".join(char if " " <= char <= "~" else " " for char in text(job.get("command"), 100_000, "command"))[:60],
+        "title": "".join(char if " " <= char <= "~" else " " for char in shown(text(job.get("command"), 100_000, "command"), 60)),
         "folder": relative(job.get("folder", "."), "folder"), "get": [relative(item, "get") for item in gets],
         "prepare": text(job["prepare"], 2000, "prepare") if job.get("prepare") else "",
-        "urgent": "".join(char if char.isprintable() else " " for char in text(job["urgent"], 80, "urgent")) if job.get("urgent") else "",
+        "urgent": "".join(char if char.isprintable() else " " for char in shown(text(job["urgent"], 80, "urgent"), 80, HIDDEN_IN_TEXT)) if job.get("urgent") else "",
         "pictures": bool(job.get("pictures")), "old_dependencies": bool(job.get("old_dependencies")),
-        "project": job["project"], "env": env, "minutes": minutes, "waited": waited, **expected(job.get("last")), "head": job["head"], "base": job["base"], "tree": job["tree"],
+        "project": job["project"], "env": env, "minutes": minutes, "waited": waited, "held": held, **expected(job.get("last")), "head": job["head"], "base": job["base"], "tree": job["tree"],
     }
 
 
@@ -531,6 +590,12 @@ def take_pack(peer, folder, store):
                               75) from error
     target.unlink()
     return size
+
+
+def end_without_result(error):
+    """The end and why, for the greeting, of a job that this error cut off; nothing for a fault that has no word there."""
+    why = "client" if isinstance(error, Gone) else "disk" if isinstance(error, DiskFull) else ""
+    return ("none", why) if why else None
 
 
 def turn_off():
@@ -872,6 +937,7 @@ class Guest:
         self.base = {"tree": None, "prepare": ""}
         self.fault = None
         self.number = self.unproven = 0
+        self.boot = secrets.token_hex(8)  # another one after each start: the numbers of the jobs begin anew
         self.lock = threading.Lock()
         self.share_of = None  # processors the jobs may use together
         self.cpu_seen = (time.monotonic(), 0.0)
@@ -920,6 +986,12 @@ class Guest:
                 "running": self.queue.titles(), "waiting": len(self.queue.waiting),
                 "queued": self.queue.queued(), "processors": self.queue.processors,
                 "renewal": self.queue.renewal(), "wish": self.queue.wish(), "ids": self.settings.get("ids", {})}
+
+    def open_list(self):
+        """What a program on the PC may show, which has no key: the relay asks for it when tray_port is set, and hands it on. No random
+        value, no path and no id of an environment."""
+        return {"boot": self.boot, "slots": self.queue.slots, "processors": self.queue.processors, "memory_for_jobs_mb": self.queue.memory_mb,
+                "memory_mb": meminfo_mb("MemTotal"), **self.queue.entries()}
 
     def prove(self, peer):
         """Every program on the PC can come here through the relay. Both sides show that they have the key, over a new
@@ -974,6 +1046,8 @@ class Guest:
                 self.queue.other_size(len(data) > 2 and data[2] == 1)
                 self.queue.renew()
                 self.share(data[0] == 1, data[1] / 10 if len(data) > 1 else 25.5)
+                if len(data) > 3 and data[3] == 1:  # it wants the list too
+                    peer.send(b"L", self.open_list())
             return
         if kind == b"D":  # a newer version waits; and for how long, from a client that this guest is too old for
             with self.queue.changed:
@@ -1018,6 +1092,9 @@ class Guest:
             times["queue"] = time.monotonic() - clock
             try:
                 self.run(job, store, folder, peer, times)
+            except BaseException as error:
+                job.setdefault("end", end_without_result(error))  # unless its result was known already
+                raise
             finally:
                 self.queue.leave(job)
         finally:
@@ -1119,6 +1196,7 @@ class Guest:
                                                    unit + "-prepare", 10, folder=layer.folder)
                 self.blame_disk(code, meter)
                 if code:
+                    job["end"] = "failed", ""
                     peer.send(b"E", output + b"\npc-run: the prepare step failed\n")
                     peer.send(b"X", {"code": code, "note": "prepare failed" + (", " + note if note else ""), "times": times})
                     return
@@ -1135,6 +1213,7 @@ class Guest:
                                                   work, binds),
                                           unit, job["minutes"], peer, self.settings["max_output"], layer.folder)
             self.blame_disk(code, meter, begun=True)
+            job["end"] = ("none", "time") if note.startswith("stopped after") else ("failed" if code else "passed", "")
             times["command"] = time.monotonic() - clock
             clock = time.monotonic()
             peer.send(b"C", {"code": code})  # known from here on, whatever becomes of the files

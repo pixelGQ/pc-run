@@ -31,6 +31,7 @@ Exit codes: the command's; 75 no result from the PC (the reason is printed, noth
 passed but not all its files came back; 78 refused; 124 out of time; 137 out of memory.
 """
 import argparse
+import calendar
 import codecs
 import contextlib
 import ctypes
@@ -59,6 +60,7 @@ import tempfile
 import termios
 import threading
 import time
+from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
 CONFIG = Path.home() / ".config/pc-run"  # config.json and environments.json of this installation
@@ -70,6 +72,7 @@ INCOMPLETE = 76
 # The same for every installation; guest_settings adds what the configuration says.
 SETTINGS = {"slots": 8, "quick_slots": 2, "memory": "2300M", "idle_seconds": 240,
             "max_output": 32 * 1024**2, "max_results": 128 * 1024**2, "max_files": 2000}
+PROGRAM = [sys.executable, "-IB", str(HERE / "pc-run")]
 PAUSE = CONFIG / "pause.json"
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 MAINS = ("refs/remotes/origin/main", "refs/remotes/origin/master", "refs/remotes/origin/HEAD")  # the first that is there
@@ -312,6 +315,10 @@ CONFIG_KEYS = {
     "processors_beside": ([3, 1], shares, "[in use by everything, at least for the jobs], the second not above the first"),
     "relay_port": (47501, whole(1024, 65535), "a port from 1024 to 65535"),
     "guest_port": (5001, whole(1024, 65535), "a port from 1024 to 65535"),
+    # Where the PC's owner says that he needs it, see OwnerPause. A name alone lies in the home folder of the account there: only
+    # that account and the administrators write in it, and none of them needs rights for it that he does not have.
+    "pause_file": ("pc-run-pause.json", like(r"|(?:[A-Za-z]:[\\/](?:%s[\\/])*)?%s\.json" % (COMPONENT, COMPONENT), 200), "the name of a .json file, or its full Windows path without spaces, or nothing"),
+    "tray_port": (0, lambda value: value == 0 and type(value) is int or whole(1024, 65535)(value), "a port from 1024 to 65535, or 0 for none"),
     "layer_folder": ("~/.cache/pc-run/layers", like("~?(?:/(?!\\.\\.?(?:/|$))[^/\\x00-\\x1f]+)+", 200), "a full path, or one that starts with ~/"),
     "here": ([], lambda value: lines(value) and (not value or value[0].startswith(("/", "~/"))),
              "a list of words, the first one a full path or one that starts with ~/"),
@@ -396,6 +403,11 @@ def config():
         found[key] = found[key].replace("/", "\\")
     if (found["image"].lower() + "\\").startswith(found["folder"].lower() + "\\"):
         raise Refused('config.json: "image" lies in "folder", which pc-run --remove deletes')
+    if (found["pause_file"].replace("/", "\\").lower() + "\\").startswith(found["folder"].lower() + "\\"):
+        raise Refused('config.json: "pause_file" lies in "folder", where no other program may write')
+    found["pause_file"] = found["pause_file"].replace("\\", "/")
+    if found["tray_port"] == found["relay_port"]:
+        raise Refused('config.json: "tray_port" is the "relay_port"; the list of jobs needs a port of its own')
     for key in ("processors_alone", "processors_beside"):
         if found[key][1] > found["processors"]:
             raise Refused('config.json: "%s" promises the jobs more than the "processors" of the guest' % key)
@@ -1087,14 +1099,27 @@ def quiet(argv, timeout):
 offline_since = -60.0
 
 
+def runtime():
+    """Where the commands of this account keep the connection and what they know of the owner's pause. A service may be able to
+    write nowhere else."""
+    folder = Path(os.environ.get("XDG_RUNTIME_DIR") or Path.home() / ".cache") / "pc-run"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return folder
+
+
+def write_over(path, content):
+    """The whole file or the one from before, whoever reads it meanwhile."""
+    fresh = path.with_name("%s.new-%d" % (path.name, os.getpid()))
+    fresh.write_bytes(content)
+    os.replace(fresh, path)
+
+
 def shared_connection():
     """One ssh connection for all jobs of this account; it closes itself after ten idle minutes."""
     global offline_since
     if time.monotonic() - offline_since < 5:  # the early try, beside the snapshot, just failed
         raise NotUsed("the PC is off, asleep or not reachable", off=True)
-    folder = Path(os.environ.get("XDG_RUNTIME_DIR") or Path.home() / ".cache")
-    folder = folder / "pc-run"
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder = runtime()
     options = [*SSH, "-o", "ControlPath=%s/%%C" % folder]
     there = lambda: quiet(["ssh", *options, "-O", "check", config()["ssh"]], 5) == 0
     if there():
@@ -1214,7 +1239,8 @@ def host(options, mode, seed="", upload="none", layers=(), digest="", forget="",
     values = {"MODE": mode, "SEED": seed, "UPLOAD": upload, "RELAY": known["relay_port"], "PORT": known["guest_port"], "LAYERS": ",".join(layers),
               "DIGEST": digest, "FORGET": forget, "VM": known["vm"], "FOLDER": known["folder"], "IMAGE": known["image"], "PROCESSORS": known["processors"],
               "MEMORY": known["memory_gb"], "MEMORY_MOST": known["memory_most_gb"], "MEMORY_FREE": known["memory_free_gb"],
-              "COMMIT_FREE": known["commit_free_gb"], "DISK_FREE": known["disk_free_gb"], "NEIGHBOURS": neighbour_list(), "WORK": work}
+              "COMMIT_FREE": known["commit_free_gb"], "DISK_FREE": known["disk_free_gb"], "NEIGHBOURS": neighbour_list(), "WORK": work,
+              "LIST": known["tray_port"]}
     try:
         done = powershell(options, (HERE / "host.ps1").read_text(encoding="ascii"), timeout, values, mode in MAY_END)
     except subprocess.TimeoutExpired:
@@ -1700,6 +1726,219 @@ def bring(archive, top, pictures, wanted, whole=True, no_way_back=lambda name: "
             shutil.rmtree(stage, ignore_errors=True)
 
 
+# --- the owner's pause: a file on the PC, written there by a program such as Test Queue ------------------
+
+class OwnerPause(NamedTuple):
+    """The PC's owner needs it: no job starts. With stop those that run are cut at once and begin again later. The file can do no
+    more than that, and for 12 hours at most, whoever writes it."""
+    since: float
+    until: float
+    stop: bool
+    noticed: float
+
+
+def tray_time(value):
+    """UTC with up to seven digits after the second, as Windows writes it."""
+    found = re.fullmatch(r"([0-9]{4}(?:-[0-9]{2}){2}T[0-9]{2}(?::[0-9]{2}){2})(\.[0-9]{1,7})?Z", value) if isinstance(value, str) else None
+    if not found:
+        raise ValueError
+    return calendar.timegm(time.strptime(found[1], "%Y-%m-%dT%H:%M:%S")) + float(found[2] or 0)
+
+
+def tray_file(data, now):
+    """The pause in the file, or None. One without an end or with a later one ends 12 hours after its beginning."""
+    if len(data) > 1024:
+        return None
+    try:
+        note = json.loads(data)
+        if not isinstance(note, dict) or type(note.get("protocol")) is not int or note["protocol"] != 1:
+            return None
+        since = tray_time(note["since"])
+        limit = since + 12 * 3600
+        until = limit if note["until"] is None else min(limit, tray_time(note["until"]))
+        if since <= now + 300 and now < until and since < until:
+            return OwnerPause(since, until, note.get("stop") is True, now)
+    except (ValueError, KeyError, OverflowError, RecursionError):
+        pass
+    return None
+
+
+def read_tray():
+    """Bytes, including empty for a missing file. None means that we did not hear from the PC."""
+    remote = config()["pause_file"]
+    try:
+        with tempfile.TemporaryDirectory(prefix="pc-run-") as folder:
+            target = Path(folder) / "pause.json"
+            # Slowly: the file has under a kilobyte, and a huge one shall not fill the disk here before the time is over.
+            done = subprocess.run(["scp", "-l", "8000", *shared_connection(), "%s:%s" % (config()["ssh"], remote), str(target)], stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=7, env={**os.environ, "LC_ALL": "C"})
+            if not done.returncode:
+                with target.open("rb") as source:
+                    return source.read(1025)
+            if done.returncode == 1 and any(line.endswith((remote + ": No such file or directory").encode()) for line in done.stderr.splitlines()):
+                return b""
+    except (NotUsed, OSError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+def tray_note():
+    """(age of the last look in seconds, its pause)"""
+    try:
+        at, saved = json.loads((runtime() / "owner.json").read_text())
+        pause = OwnerPause(*saved) if saved else None
+        now = time.time()
+        if pause and not (type(pause.stop) is bool and now < pause.until <= pause.since + 12 * 3600
+                          and pause.since <= now + 300 and pause.noticed <= now):
+            return float("inf"), None  # it has run out since that look, and the file may hold a longer one by now
+        return now - at, pause
+    except (OSError, ValueError, TypeError, RecursionError):
+        return float("inf"), None
+
+
+def owner_pause(seconds=15):
+    """The pause by a look that is not older than that. Only one caller refreshes it, also when the first jobs come together. When the
+    PC does not answer, what was known goes on."""
+    if not config()["pause_file"]:
+        return None
+    age, pause = tray_note()
+    if 0 <= age < seconds:
+        return pause
+    with (runtime() / "owner.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        age, pause = tray_note()
+        if 0 <= age < seconds:
+            return pause
+        at = time.time()
+        data = read_tray()
+        now = time.time()
+        if data is not None:
+            current = tray_file(data, now)
+            if current and pause and pause.until > now and current.since == pause.since:
+                current = current._replace(noticed=pause.noticed)
+            pause = current
+        elif pause and pause.until <= now:
+            pause = None
+        write_over(runtime() / "owner.json", json.dumps([at if now - at < 9 else now, pause]).encode())
+        return pause
+
+
+def exclusive(file):
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+
+
+WATCHER_SECONDS = 10  # so often a command looks whether the watcher still lives
+
+
+def start_watcher():
+    with (runtime() / "watch-pc.lock").open("a+") as lock:
+        if exclusive(lock):
+            subprocess.Popen([*PROGRAM, "--watch-owner"], start_new_session=True,
+                             stdin=lock, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/")
+
+
+@contextlib.contextmanager
+def watching_owner():
+    """While commands run, one process of their own looks at the file for all of them. It has no pipe to a command, so it can finish
+    turning off the guest after the last one has gone. It can also end before that, with the terminal or the service its first command
+    was started in: whoever still runs starts the next one."""
+    if not config()["pause_file"]:
+        yield
+        return
+    over = threading.Event()
+
+    def keep():
+        while not over.wait(WATCHER_SECONDS):
+            with contextlib.suppress(OSError):
+                start_watcher()
+
+    with (runtime() / "using-pc.lock").open("a") as users:
+        fcntl.flock(users, fcntl.LOCK_SH)
+        start_watcher()
+        threading.Thread(target=keep, daemon=True).start()
+        try:
+            yield
+        finally:
+            over.set()
+
+
+def guest_is_empty():
+    """Whether no job runs there, so that its memory can go back to the owner."""
+    guest = Guest(shared_connection())
+    try:
+        guest.hello(12)
+        guest.send(b"L")
+        kind, data = guest.receive()
+        return kind == b"L" and not json.loads(data)["running"]
+    except Lost:  # the relay ends the connection at once when no guest is there; but a connection can also just fail
+        answer = host(shared_connection(), "status")
+        return answer["status"] == "missing" or answer["status"] == "ok" and answer["state"] in ("Off", "Saved", "missing")
+    finally:
+        guest.close()
+
+
+def off_for_owner(pause):
+    """Whether the guest is off now. Not when the pause has just ended or changed."""
+    if owner_pause(9) != pause:
+        return False
+    # The pause can end before a cut connection tells its job.
+    write_over(runtime() / "owner-cut", str(time.monotonic()).encode())
+    return host(shared_connection(), "off")["status"] in ("ok", "missing")
+
+
+def stop_for_owner(pause, empty_at):
+    """Time of the first empty answer, or None to start over. True once the guest is off."""
+    now = time.monotonic()
+    if not pause.stop:
+        if time.time() - pause.noticed < 25:  # a command that did not know of it may just be starting
+            return None
+        if empty_at is not None and now - empty_at < 5:
+            return empty_at
+        if not guest_is_empty():
+            return None
+        if empty_at is None:
+            return time.monotonic()
+    return True if off_for_owner(pause) else None
+
+
+def watch_owner(lock):
+    """The process of watching_owner. lock: its standard input, which says to the commands that it lives."""
+    last, empty_at = None, None
+    finished = runtime() / "owner-off"
+    with (runtime() / "using-pc.lock").open("a") as users:
+        while True:
+            pause = owner_pause(9)
+            if pause != last:
+                last, empty_at = pause, None
+                if pause and finished.exists() and finished.read_text() == str(pause.noticed):
+                    empty_at = True
+            if pause and empty_at is not True:
+                try:
+                    empty_at = stop_for_owner(pause, empty_at)
+                    if empty_at is True:
+                        finished.write_text(str(pause.noticed))
+                except (NotUsed, OSError, subprocess.TimeoutExpired, ValueError, KeyError):  # the PC does not answer now
+                    empty_at = None
+                    time.sleep(10)
+            if (not pause or empty_at is True) and exclusive(users):
+                # A new command cannot miss us leaving: it takes its shared lock before looking for a watcher.
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                return
+            time.sleep(1)
+
+
+def cut_for_owner(start):
+    """Whether the guest was turned off for the owner since then."""
+    try:
+        return start <= float((runtime() / "owner-cut").read_text()) <= time.monotonic()
+    except (OSError, ValueError):
+        return False
+
+
 # --- one job --------------------------------------------------------------------------------------------
 
 def origin(top):
@@ -1837,12 +2076,20 @@ def planned_pause():
         return None
 
 
-def paused():
+def own_pause():
     pause = planned_pause()
     return pause if pause and pause[0] <= time.time() else None
 
 
+def paused():
+    """The pause that holds jobs back now, of the PC's owner or by --pause here: the one that ends later."""
+    owner, own = owner_pause(), own_pause()
+    return owner if owner and (not own or owner.until >= own[1]) else own
+
+
 def pause_line(pause):
+    if isinstance(pause, OwnerPause):
+        return "the owner uses the PC until " + time.strftime("%H:%M", time.localtime(pause.until))
     return "pause %s to %s: %s" % (*(time.strftime("%H:%M", time.localtime(moment)) for moment in pause[:2]), pause[2])
 
 
@@ -1864,12 +2111,23 @@ def set_pause(minutes, at, reason):
     say(pause_line(planned_pause()))
 
 
-def wait_for_the_end_of(pause, place):
-    say("%s. This job waits and keeps its place" % pause_line(pause))
-    while paused():
+def wait_for_the_end_of(pause, place, urgent=""):
+    """Returns for how many seconds."""
+    told, began, owner = None, time.monotonic(), False
+    while pause:
+        owner |= isinstance(pause, OwnerPause)
+        if pause_line(pause) != told:
+            told = pause_line(pause)
+            say("%s. This job waits and keeps its place" % told)
         time.sleep(2)
+        pause = paused()
+    held = time.monotonic() - began
+    if owner:
+        say("the owner's pause is over")
     # They all come back now: in the order they had, and those that came during the pause after them.
-    time.sleep(0.4 * place if place else 15)
+    if not urgent:
+        time.sleep(0.4 * place if place else 15)
+    return held
 
 
 def leave_queue_at_pause(guest, state):
@@ -1895,6 +2153,8 @@ def run_job(options, top, snapshot, job, tries):
         pack = snapshot.pack(json.loads(data)["have"], job["layer"])
         for start in range(0, len(pack), 256 * 1024):
             guest.send(b"P", pack[start:start + 256 * 1024])
+        if owner_pause():  # the guest may have taken minutes to start or to receive the pack
+            raise Lost
         guest.send(b"G")
         streams = {b"O": Clean(sys.stdout.buffer), b"E": Clean(sys.stderr.buffer)}
         with tempfile.TemporaryFile() as results:
@@ -2035,7 +2295,7 @@ def run(options, command):
            "old_dependencies": options.old_deps, "clock": time.monotonic(), "layer": None}
     job["last"] = remembered(job)
     options.before = marks(top, job["get"])
-    with tempfile.TemporaryDirectory(prefix="pc-run-") as temp:
+    with tempfile.TemporaryDirectory(prefix="pc-run-") as temp, watching_owner():
         # The ssh connection takes its second while git reads the worktree.
         warm = threading.Thread(target=lambda: quiet_warm(), daemon=True)
         warm.start()
@@ -2068,25 +2328,35 @@ def run(options, command):
         while True:
             before, placed = tries["started"], tries.get("placed", 0)
             if pause := paused():
-                wait_for_the_end_of(pause, tries.get("place"))
+                held = wait_for_the_end_of(pause, tries.get("place"), options.urgent)
+                tries["held"] = tries.get("held", 0) + held
+                # A pause takes nothing of the time that a command waits for a PC that is off or full, or for a newer guest.
+                waiting = waiting and waiting + held
+                if "too_old" in tries:
+                    tries["too_old"] += held
+                continue
             try:
                 for attempt in range(3):
+                    starts, clock = tries["started"], time.monotonic()
                     try:
                         # Its age goes along: a command that has to start again does not stand behind all others.
                         # One that came second stays so in the next guest, or it could take the first one's place there.
-                        code = run_job(options, top, snapshot, {**job, "waited": min(int(time.monotonic() - began), 86400),
+                        code = run_job(options, top, snapshot, {**job, "waited": min(int(time.monotonic() - began), 86400), "held": min(int(tries.get("held", 0)), 86400),
                                                                 "urgent": "" if tries.get("second") else options.urgent}, tries)
                         say_unknown(snapshot.unknown, options.verbose)  # again: who reads the end only must see what a test may have missed
                         return code
                     except Lost:
                         # Safe to repeat: the job lived only in the guest, and results come at its end.
-                        if paused():
+                        if paused() or cut_for_owner(clock):
+                            tries["started"] = starts
                             break
                         if attempt < 2:
                             say("starting again")
                 else:
                     raise NotUsed("the guest left three times")
             except NotUsed as reason:
+                if owner_pause():
+                    continue
                 # The time counts from the first refusal, and anew when the command had a place in the queue since then, or had
                 # started and was cut: that five times at most.
                 if waiting is None or (tries["started"] <= 5 if tries["started"] > before else tries.get("placed", 0) > placed):
@@ -2237,7 +2507,11 @@ def show(line):
 
 
 def status():
+    if owner := owner_pause(9):
+        show(pause_line(owner) + "; no job starts until it ends")
     options = shared_connection()
+    if config()["pause_file"] and read_tray() is None:
+        show("the file %s on the PC cannot be read, so no pause of the PC's owner counts" % config()["pause_file"])
     answer = host(options, "status")
     reserved = " (but only %s GB of memory and page file not reserved)" % answer["commit"] if "commit" in answer else ""
     show("PC: %s GB memory free%s, %s GB disk free; other guests running: %s" % (
@@ -3337,6 +3611,9 @@ def main(argv):
     # A hook's GIT_DIR would name one repository while the files of another one travel.
     for name in [name for name in os.environ if name.startswith("GIT_")]:
         del os.environ[name]
+    if argv == ["--watch-owner"]:  # started by watching_owner, with the lock as its input
+        watch_owner(sys.stdin)
+        return 0
     if argv in (["-h"], ["--help"], []):
         print(__doc__.strip())
         return 0 if argv else 2
@@ -3377,6 +3654,8 @@ def main(argv):
         return 0
     if options.resume:
         PAUSE.unlink(missing_ok=True)
+        if owner := owner_pause():
+            say(pause_line(owner) + ". That pause ends on the PC, in the program that made it")
         return 0
     if not words:
         parser.error("no command")

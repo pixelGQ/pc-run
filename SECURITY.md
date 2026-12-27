@@ -32,6 +32,8 @@ A job may run code written by an agent or by a package, so treat it as hostile.
 Know these too:
 
 - Every program on the PC can reach the relay's loopback port (`relay_port`), or take it while the relay is not running. Both ends therefore prove that they have the key, without sending it, before anything is sent or believed. Without the key a program learns the version of the guest and can keep `pc-run` from getting through, nothing else.
+- With `tray_port`, which is off by default, every program on the PC can read the list of jobs at a second loopback port: worktree names, the start of each command with values that look secret left out, reasons, times and memory. The relay reads nothing from that port. [Who can see the jobs](docs/tray.md#who-can-see-the-jobs).
+- The `pause_file` on the PC can delay your jobs or stop them, for 12 hours at most, and nothing else. By default only the account that `pc-run` logs in with, and the administrators, can write it. `pc-run` reads at most a kilobyte of it, and takes three plain values from it.
 - Programs that run under your own account on the PC, or as administrator, can read the key.
 - `pc-run` brings its script for the PC as a file into `.pc-run` in the profile of that account. A command reads it, compares the SHA-256 of the bytes that it read and runs those: a file that somebody changed there does not run. The values of your configuration stand in that command and may hold no quote, `$` or other sign that PowerShell reads.
 - Members of the group Hyper-V Administrators can stop, change and look into every virtual machine of the PC. Who may write into the `folder` of one of the `neighbours` can keep the guest off with new files there.
@@ -113,7 +115,7 @@ Building packages and sending them is a question of its own. A program that runs
 - Originals below `.git`, `node_modules`, `site-packages` and `__pycache__` are not looked at, nor those over 20 MB that only `keep` names.
 - **Copies of tables, databases and recordings** are known fully only for originals that git has as they are, and there by their exact content: a copy with other line ends goes. Of ignored, new and changed ones the smallest are read, 20 MB in all for each job; a copy of any other is an ordinary file. A held-back file that cannot be read is named, because its copies are not recognised.
 - A link travels as the path it holds, not as what it points to.
-- The names of the files that go are visible to the job. Everybody who uses the same guest key sees in `--status` the name of your worktree's folder, the first 60 letters of your command, and the reason you gave with `--urgent`.
+- The names of the files that go are visible to the job. Everybody who uses the same guest key sees in `--status` the name of your worktree's folder, the first 60 letters of your command, without values that look secret, and the reason you gave with `--urgent`.
 - Programs that run under your account on the PC, and its administrators, can read the guest's key and everything a job brings there.
 - Who may use Docker on the Linux machine can become root there, so an account that builds layers is as good as root. The ssh key has all rights of its account on the PC, and `pc-run` limits nothing of that for other programs that can read it.
 - The members of the group Hyper-V Administrators on the PC can stop and change every virtual machine there, this one too, and look into it.

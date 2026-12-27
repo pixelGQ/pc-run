@@ -52,6 +52,3 @@ The system image was also built whole on Windows Server 2025, on a machine of Gi
 - A `pc-run` that is stopped (Ctrl-Z) or loses its line while it sends its files keeps the virtual machine on, with its memory, until it goes on or its connection ends; `--status` shows no job then. End that `pc-run`, or use `pc-run --off`, which cuts all jobs.
 - `pc-run` does not register its Hyper-V socket service in the PC's registry. Connections from the host to a Linux guest worked without it (measured on Windows 11).
 
-## Planned
-
-- The jobs in the tray of the PC, with a button that frees it. Until then: `pc-run --status` and `pc-run --pause` on Linux.
