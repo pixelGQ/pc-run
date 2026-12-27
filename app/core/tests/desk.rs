@@ -1,6 +1,7 @@
-use queue_core::board::{Ends, Icon};
+use queue_core::board::Icon;
+use queue_core::choices::Choices;
 use queue_core::desk::{Desk, Watcher, clean_up, set_up};
-use queue_core::language::LanguageStore;
+use queue_core::ends::Ends;
 use queue_core::pause::Pause;
 use queue_core::settings::{Language, Settings};
 use queue_core::source::Answer;
@@ -57,7 +58,7 @@ fn the_switch() {
         fs::write(&file, json!({"pause_file": pause, "pause_readers_installed": readers}).to_string()).unwrap()
     };
     let mut watcher = watcher(&file);
-    let mut desk = Desk::new(LanguageStore::beside(file.clone()));
+    let mut desk = Desk::new(&file);
 
     write(false);
     desk.take(watcher.look(NOW), NOW);
@@ -99,7 +100,7 @@ fn ready(folder: &Folder) -> (Watcher, Desk) {
     let settings = json!({"pause_file": folder.0.join("pause.json"), "pause_readers_installed": true});
     fs::write(&file, settings.to_string()).unwrap();
     let mut watcher = watcher(&file);
-    let mut desk = Desk::new(LanguageStore::beside(file));
+    let mut desk = Desk::new(&file);
     desk.take(watcher.look(NOW), NOW);
     (watcher, desk)
 }
@@ -165,6 +166,114 @@ fn running_tests_are_only_stopped_when_asked() {
     assert_eq!(desk.picture.pause, pause(NOW + 100, NOW + HOUR));
 }
 
+/// A look at the files and the word whether a game runs, as the program does it every few seconds.
+fn look(watcher: &mut Watcher, desk: &mut Desk, playing: bool, now: i64) -> (Option<Pause>, Ends) {
+    desk.take(watcher.look(now), now);
+    desk.play(playing, now);
+    (desk.picture.pause.clone(), desk.picture.pause_ends)
+}
+
+#[test]
+fn a_game_brings_its_pause_and_takes_it_away() {
+    let folder = Folder::new("desk-game");
+    let (mut watcher, mut desk) = ready(&folder);
+    let mut look = |desk: &mut Desk, playing, now| look(&mut watcher, desk, playing, now);
+    assert_eq!(look(&mut desk, false, NOW), (None, Ends::Time));
+    assert_eq!(look(&mut desk, true, NOW + 10), (pause(NOW + 10, NOW + 10 + 12 * HOUR), Ends::Game));
+    assert_eq!(look(&mut desk, true, NOW + 20), (pause(NOW + 10, NOW + 10 + 12 * HOUR), Ends::Game));
+    assert_eq!(look(&mut desk, false, NOW + 30), (None, Ends::Time));
+    assert!(!folder.0.join("pause.json").exists() && !folder.0.join("pause-ends.json").exists());
+
+    // The program starts anew during a game, and still knows whose pause it is.
+    look(&mut desk, true, NOW + 40);
+    let mut desk = Desk::new(&folder.0.join("settings.json"));
+    assert_eq!(look(&mut desk, true, NOW + 50).1, Ends::Game);
+    let mut desk = Desk::new(&folder.0.join("settings.json"));
+    assert_eq!(look(&mut desk, false, NOW + 60), (None, Ends::Time));
+
+    // When the program ends, nobody would end it later.
+    look(&mut desk, true, NOW + 70);
+    desk.leave(NOW + 71);
+    assert!(!folder.0.join("pause.json").exists());
+}
+
+#[test]
+fn a_game_leaves_the_persons_choice_alone() {
+    let folder = Folder::new("desk-game-person");
+    let (mut watcher, mut desk) = ready(&folder);
+    let mut look = |desk: &mut Desk, playing, now| look(&mut watcher, desk, playing, now);
+    // Their own pause outlives the game, and the program.
+    desk.pause(None, NOW).unwrap();
+    assert_eq!(look(&mut desk, true, NOW + 10), (pause(NOW, NOW + 12 * HOUR), Ends::Person));
+    assert_eq!(look(&mut desk, false, NOW + 20), (pause(NOW, NOW + 12 * HOUR), Ends::Person));
+    desk.leave(NOW + 21);
+    assert!(folder.0.join("pause.json").exists());
+    desk.resume(NOW + 22).unwrap();
+    // It runs out in the middle of a game: then that of the game follows.
+    desk.pause(Some(NOW + 100), NOW + 30).unwrap();
+    assert_eq!(look(&mut desk, true, NOW + 40).1, Ends::Time);
+    assert_eq!(look(&mut desk, true, NOW + 100), (pause(NOW + 100, NOW + 100 + 12 * HOUR), Ends::Game));
+    // They go on with the tests during the game.
+    desk.resume(NOW + 110).unwrap();
+    assert_eq!(look(&mut desk, true, NOW + 120).0, None);
+    // They make a pause during the game: it is theirs.
+    desk.pause(Some(NOW + HOUR), NOW + 130).unwrap();
+    assert_eq!(look(&mut desk, false, NOW + 140).0, pause(NOW + 130, NOW + HOUR));
+    desk.resume(NOW + 150).unwrap();
+    assert_eq!(look(&mut desk, true, NOW + 160).1, Ends::Game); // the next game
+}
+
+#[test]
+fn a_forgotten_game_does_not_hold_the_tests_for_days() {
+    let folder = Folder::new("desk-game-forgotten");
+    let (mut watcher, mut desk) = ready(&folder);
+    let mut look = |playing, now| look(&mut watcher, &mut desk, playing, now);
+    look(true, NOW);
+    assert_eq!(look(true, NOW + 12 * HOUR).0, None);
+    assert_eq!(look(true, NOW + 13 * HOUR).0, None);
+    look(false, NOW + 14 * HOUR);
+    look(true, NOW + 15 * HOUR);
+    // Somebody else removes its file: that is an answer, too.
+    fs::remove_file(folder.0.join("pause.json")).unwrap();
+    assert_eq!(look(true, NOW + 15 * HOUR + 10).0, None);
+}
+
+#[test]
+fn the_switch_for_games_stands_in_the_settings() {
+    let folder = Folder::new("desk-game-switch");
+    let (mut watcher, mut desk) = ready(&folder);
+    let file = folder.0.join("settings.json");
+    let mut look = |desk: &mut Desk, playing, now| look(&mut watcher, desk, playing, now);
+    desk.set_pause_while_playing(false).unwrap();
+    assert!(!Settings::load(&file).pause_while_playing && Settings::load(&file).problems.is_empty());
+    assert_eq!(look(&mut desk, true, NOW).0, None);
+    desk.set_pause_while_playing(true).unwrap();
+    assert_eq!(look(&mut desk, true, NOW + 10).1, Ends::Game);
+    desk.set_pause_while_playing(false).unwrap();
+    assert_eq!(look(&mut desk, true, NOW + 20).0, None);
+    desk.set_pause_while_playing(true).unwrap();
+    assert_eq!(look(&mut desk, true, NOW + 30).1, Ends::Game);
+    look(&mut desk, false, NOW + 40);
+
+    // Where nobody reads the pause file there is no pause, and without settings no switch.
+    fs::write(&file, json!({"pause_file": folder.0.join("pause.json")}).to_string()).unwrap();
+    assert_eq!(look(&mut desk, true, NOW + 50).0, None);
+    fs::remove_file(&file).unwrap();
+    assert!(desk.set_pause_while_playing(false).is_err() && desk.settings.pause_while_playing);
+}
+
+#[test]
+fn a_game_whose_pause_cannot_be_written_is_told() {
+    let folder = Folder::new("desk-game-trouble");
+    let (mut watcher, mut desk) = ready(&folder);
+    fs::create_dir(folder.0.join("pause.json")).unwrap();
+    assert_eq!(look(&mut watcher, &mut desk, true, NOW).0, None);
+    assert_eq!(desk.trouble, Some("pause"));
+    fs::remove_dir(folder.0.join("pause.json")).unwrap();
+    assert_eq!(look(&mut watcher, &mut desk, true, NOW + 10).1, Ends::Game);
+    assert_eq!(desk.trouble, None);
+}
+
 #[test]
 fn what_went_wrong_unseen_is_told_until_it_goes_well() {
     let folder = Folder::new("desk-trouble");
@@ -184,17 +293,17 @@ fn the_language_is_changed_in_the_settings_and_nothing_else() {
     let text = |language: &str| format!("{{\r\n\t\"mine\" :  [1.0, \"язык\"],\r\n\"language\":\"{language}\" }}\r\n");
     fs::write(&file, text("auto")).unwrap();
     let mut watcher = watcher(&file);
-    let mut desk = Desk::new(LanguageStore::beside(file.clone()));
+    let mut desk = Desk::new(&file);
     // A look that began before the choice does not bring the old one back.
     let late = watcher.look(NOW);
-    desk.choose(Language::Russian).unwrap();
+    desk.set_language(Language::Russian).unwrap();
     assert_eq!(desk.settings.language, Language::Russian);
     desk.take(late, NOW);
     assert_eq!(desk.settings.language, Language::Russian);
     assert_eq!(fs::read_to_string(&file).unwrap(), text("ru"));
     assert!(!folder.names().iter().any(|name| name != "settings.json" && name != "history"), "{:?}", folder.names());
     // After a new start, and when the owner changes the file by hand.
-    let mut desk = Desk::new(LanguageStore::beside(file.clone()));
+    let mut desk = Desk::new(&file);
     assert_eq!(desk.settings.language, Language::Russian);
     fs::write(&file, text("en")).unwrap();
     desk.take(watcher.look(NOW), NOW);
@@ -212,18 +321,18 @@ fn without_a_readable_settings_file_the_language_stands_beside_it() {
             fs::create_dir_all(file.parent().unwrap()).unwrap();
             fs::write(&file, before).unwrap();
         }
-        let mut desk = Desk::new(LanguageStore::beside(file.clone()));
+        let mut desk = Desk::new(&file);
         for language in [Language::English, Language::Russian] {
-            desk.choose(language).unwrap();
+            desk.set_language(language).unwrap();
             assert_eq!(desk.settings.language, language);
         }
         assert_eq!(fs::read(&file).ok().as_deref(), before);
-        let mut desk = Desk::new(LanguageStore::beside(file.clone()));
+        let mut desk = Desk::new(&file);
         assert_eq!(desk.settings.language, Language::Russian);
         // The file is there and right again: it counts, and the other one goes with the next choice.
         fs::write(&file, r#"{"language":"en"}"#).unwrap();
-        assert_eq!(LanguageStore::beside(file.clone()).read().unwrap(), Language::English);
-        desk.choose(Language::Auto).unwrap();
+        assert_eq!(Choices::beside(file.clone()).read().unwrap().language, Language::English);
+        desk.set_language(Language::Auto).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), r#"{"language":"auto"}"#);
         assert!(!file.with_file_name("language.json").exists());
         assert!(Settings::load(&file).problems.is_empty());
@@ -236,11 +345,11 @@ fn a_settings_file_that_cannot_be_read_now_keeps_the_language() {
     let file = folder.0.join("settings.json");
     fs::write(&file, r#"{"language":"ru"}"#).unwrap();
     let mut watcher = watcher(&file);
-    let mut desk = Desk::new(LanguageStore::beside(file.clone()));
+    let mut desk = Desk::new(&file);
     // Any trouble but "not there" and "no JSON" will do; on Windows it is mostly another program that holds the file.
     fs::remove_file(&file).unwrap();
     fs::create_dir(&file).unwrap();
-    assert!(desk.choose(Language::English).is_err());
+    assert!(desk.set_language(Language::English).is_err());
     desk.take(watcher.look(NOW), NOW);
     assert_eq!(desk.settings.language, Language::Russian);
     assert!(!file.with_file_name("language.json").exists());
@@ -254,13 +363,13 @@ fn a_read_only_settings_file_is_not_replaced() {
     let mut permissions = fs::metadata(&file).unwrap().permissions();
     permissions.set_readonly(true);
     fs::set_permissions(&file, permissions).unwrap();
-    let mut desk = Desk::new(LanguageStore::beside(file.clone()));
-    assert_eq!(desk.choose(Language::English).unwrap_err().kind(), std::io::ErrorKind::ReadOnlyFilesystem);
+    let mut desk = Desk::new(&file);
+    assert_eq!(desk.set_language(Language::English).unwrap_err().kind(), std::io::ErrorKind::ReadOnlyFilesystem);
     assert_eq!(desk.settings.language, Language::Russian);
     assert_eq!(fs::read_to_string(&file).unwrap(), r#"{"language":"ru"}"#);
     assert!(fs::metadata(&file).unwrap().permissions().readonly());
     // What stands there already needs no writing.
-    desk.choose(Language::Russian).unwrap();
+    desk.set_language(Language::Russian).unwrap();
 }
 
 #[test]
@@ -272,8 +381,8 @@ fn a_settings_file_that_is_no_file_is_left_alone() {
     std::os::unix::fs::symlink(&real, &file).unwrap();
     #[cfg(unix)]
     {
-        let mut desk = Desk::new(LanguageStore::beside(file.clone()));
-        assert!(desk.choose(Language::English).is_err());
+        let mut desk = Desk::new(&file);
+        assert!(desk.set_language(Language::English).is_err());
         assert_eq!(desk.settings.language, Language::Russian);
         assert!(fs::symlink_metadata(&file).unwrap().is_symlink());
     }
@@ -310,13 +419,18 @@ fn every_scene_of_the_demo() {
         let mut desk = Desk::demo(scene, NOW, Language::English);
         desk.take(Watcher::demo(scene, NOW).look(NOW), NOW);
         let expected = match scene {
-            Scene::Paused | Scene::Open | Scene::Finishing => Icon::Paused,
+            Scene::Paused | Scene::Open | Scene::Playing | Scene::Finishing => Icon::Paused,
             Scene::Running | Scene::Crowded => Icon::Running,
             _ => Icon::Idle,
         };
         assert_eq!((desk.picture.icon, desk.settings.language), (expected, Language::English), "{name}");
         assert_eq!(Scene::named(name), Some(scene));
-        assert_eq!(desk.picture.pause_ends == Ends::Person, scene == Scene::Open);
+        let ends = match scene {
+            Scene::Open => Ends::Person,
+            Scene::Playing => Ends::Game,
+            _ => Ends::Time,
+        };
+        assert_eq!(desk.picture.pause_ends, ends);
         if desk.picture.can_pause {
             desk.pause(None, NOW).unwrap();
             assert_eq!((desk.picture.icon, desk.picture.pause_ends), (Icon::Paused, Ends::Person));

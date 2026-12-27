@@ -26,6 +26,7 @@ pub struct View {
     problems: Vec<String>,
     trouble: Option<&'static str>,
     autostart: bool,
+    pause_while_playing: bool,
 }
 
 /// The page has words of its own for whatever fails.
@@ -36,9 +37,9 @@ type Answer = Result<View, Failed>;
 
 /// Fails until the first look is done, and the page asks again.
 fn answer(program: &Program) -> Answer {
-    let (picture, choice, problems, trouble) = {
+    let (picture, settings, trouble) = {
         let desk = program.desk();
-        (desk.picture.clone(), desk.settings.language, desk.settings.problems.clone(), desk.trouble)
+        (desk.picture.clone(), desk.settings.clone(), desk.trouble)
     };
     if picture.now == 0 {
         return Err(Failed);
@@ -46,15 +47,16 @@ fn answer(program: &Program) -> Answer {
     Ok(View {
         // The page counts on from here, and the look may be some seconds old.
         picture: Picture { now: now(), ..picture },
-        language: words::language(choice),
-        language_choice: choice.word(),
+        language: words::language(settings.language),
+        language_choice: settings.language.word(),
         version: env!("CARGO_PKG_VERSION"),
         demo: program.demo,
         settings_file: program.settings_file.display().to_string(),
         settings_exist: !program.demo && program.settings_file.exists(),
-        problems,
+        problems: settings.problems,
         trouble,
         autostart: if program.demo { program.demo_autostart.load(Ordering::Relaxed) } else { entry::is_on() },
+        pause_while_playing: settings.pause_while_playing,
     })
 }
 
@@ -95,15 +97,25 @@ pub fn autostart(program: State<'_, Program>, on: bool) -> Answer {
     answer(&program)
 }
 
+/// Why a choice does not stand in the settings file.
+fn not_saved(error: io::Error) -> &'static str {
+    if error.kind() == ErrorKind::ReadOnlyFilesystem { "read_only" } else { OTHER }
+}
+const OTHER: &str = "other";
+
 #[tauri::command(async)]
 pub fn language(app: AppHandle, program: State<'_, Program>, name: String) -> Result<View, &'static str> {
-    const OTHER: &str = "other";
     let language = Language::named(&name).ok_or(OTHER)?;
-    program.desk().choose(language).map_err(|error| match error.kind() {
-        ErrorKind::ReadOnlyFilesystem => "read_only",
-        _ => OTHER,
-    })?;
+    program.desk().set_language(language).map_err(not_saved)?;
     tray::show(&app);
+    answer(&program).map_err(|_| OTHER)
+}
+
+/// The next look begins or ends the pause of a game that runs now.
+#[tauri::command(async)]
+pub fn pause_while_playing(program: State<'_, Program>, on: bool) -> Result<View, &'static str> {
+    program.desk().set_pause_while_playing(on).map_err(not_saved)?;
+    program.ask(Ask::Look);
     answer(&program).map_err(|_| OTHER)
 }
 

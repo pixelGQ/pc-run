@@ -13,6 +13,8 @@ pub enum Scene {
     Paused,
     /// The same, until the person goes on.
     Open,
+    /// The same, until the game ends.
+    Playing,
     /// Paused, the jobs that ran are being waited for.
     Finishing,
     Idle,
@@ -27,10 +29,11 @@ pub enum Scene {
 }
 
 impl Scene {
-    pub const ALL: [(Self, &str); 9] = [
+    pub const ALL: [(Self, &str); 10] = [
         (Self::Running, "running"),
         (Self::Paused, "paused"),
         (Self::Open, "open"),
+        (Self::Playing, "playing"),
         (Self::Finishing, "finishing"),
         (Self::Idle, "idle"),
         (Self::Fresh, "fresh"),
@@ -46,7 +49,7 @@ impl Scene {
     pub fn pause(self, now: Seconds) -> Option<Pause> {
         match self {
             Self::Paused => Some(Pause::new(now - 11 * 60, Some(60), false)),
-            Self::Open => Some(Pause::new(now - 11 * 60, Some(12 * 60), false)),
+            Self::Open | Self::Playing => Some(Pause::new(now - 11 * 60, Some(12 * 60), false)),
             Self::Finishing => Some(Pause::new(now - 20, Some(60), false)),
             _ => None,
         }
@@ -128,7 +131,7 @@ impl MadeUp {
                 facts.ended = self.before();
                 facts.holds = vec![share("shop", 12_000), share("blog", 1400)];
             }
-            Scene::Paused | Scene::Open => {
+            Scene::Paused | Scene::Open | Scene::Playing => {
                 facts.ended = self.before().into_iter().map(|job| Ended { at: job.at - 300, ..job }).collect();
                 facts.waiting = vec![
                     self.job("blog", "All tests", "PR 683", 720, 6),
@@ -186,7 +189,7 @@ impl MadeUp {
     fn memory(&self) -> Facts {
         let free_mb = match self.scene {
             Scene::Running => 5900,
-            Scene::Paused | Scene::Open => 8200,
+            Scene::Paused | Scene::Open | Scene::Playing => 8200,
             Scene::Finishing | Scene::Crowded => 900,
             Scene::Idle | Scene::Fresh | Scene::Silent | Scene::Welcome => 21_500,
         };

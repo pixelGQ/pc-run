@@ -10,6 +10,7 @@ mod autostart;
 mod commands;
 mod flyout;
 mod program;
+mod steam;
 mod tray;
 mod words;
 
@@ -49,6 +50,7 @@ fn main() -> ExitCode {
             commands::resume,
             commands::autostart,
             commands::language,
+            commands::pause_while_playing,
             commands::set_up,
         ])
         .setup(move |app| {

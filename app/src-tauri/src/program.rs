@@ -1,8 +1,7 @@
 //! What the parts of the program share, and the thread that looks at the sources.
 
-use crate::{flyout, tray};
+use crate::{flyout, steam, tray};
 use queue_core::desk::{Desk, Watcher};
-use queue_core::language::LanguageStore;
 use queue_core::now;
 use queue_core::settings::Language;
 use queue_core::source::made_up::Scene;
@@ -38,7 +37,7 @@ pub enum Ask {
 impl Program {
     pub fn new(settings_file: PathBuf, history_folder: PathBuf, scene: Option<Scene>) -> (Self, Receiver<Ask>) {
         let (ask, asked) = channel();
-        let real = || Desk::new(LanguageStore::beside(settings_file.clone()));
+        let real = || Desk::new(&settings_file);
         let desk = scene.map_or_else(real, |scene| Desk::demo(scene, now(), Language::Auto));
         let program = Self {
             settings_file,
@@ -81,7 +80,14 @@ pub fn watch(app: AppHandle, asked: Receiver<Ask>, scene: Option<Scene>, quiet: 
         let mut first = true;
         loop {
             let look = watcher.look(now());
-            program.desk().take(look, now());
+            let playing = !program.demo && steam::plays();
+            {
+                let mut desk = program.desk();
+                desk.take(look, now());
+                if !program.demo {
+                    desk.play(playing, now());
+                }
+            }
             tray::show(&app);
             if first && !quiet {
                 flyout::open(&app);

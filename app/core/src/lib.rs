@@ -2,11 +2,12 @@
 //! Nothing here opens a window, runs a program or trusts a text it reads.
 
 pub mod board;
+pub mod choices;
 pub mod clock;
 pub mod demo;
 pub mod desk;
+pub mod ends;
 pub mod files;
-pub mod language;
 pub mod pause;
 pub mod place;
 pub mod settings;

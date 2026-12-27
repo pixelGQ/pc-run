@@ -2,10 +2,11 @@
 //! the desk holds the latest picture and the switch.
 
 use crate::Seconds;
-use crate::board::{Board, Ends, Kept, Picture, Reading};
+use crate::board::{Board, Kept, Picture, Reading};
+use crate::choices::{Choices, Chosen};
 use crate::clock::Zone;
 use crate::demo;
-use crate::language::LanguageStore;
+use crate::ends::{Ends, Known};
 use crate::pause::{LONGEST, Pause, PauseStore};
 use crate::settings::{Language, Settings};
 use crate::source::made_up::Scene;
@@ -111,45 +112,60 @@ pub struct Desk {
     pub settings: Settings,
     pub picture: Picture,
     pause: PauseStore,
-    /// What this program knows about a pause of its own beyond the file, by the time that stands there.
-    ends: Option<(Seconds, Ends)>,
+    ends: Known,
+    game: Game,
     /// What failed while no page was there to say so: `pause` or `resume`.
     pub trouble: Option<&'static str>,
-    language: LanguageStore,
+    choices: Choices,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Game {
+    None,
+    /// One runs without a pause of its own, because the person has set one or it is just beginning.
+    Runs,
+    Paused,
+    /// Its pause was ended before it. There is no other until the next game.
+    Refused,
 }
 
 impl Desk {
-    /// The language is known from the first moment on, before anybody has looked.
-    pub fn new(language: LanguageStore) -> Self {
-        let settings = Settings { language: language.read().unwrap_or_default(), ..Settings::default() };
+    /// The language is known from the first moment on, before anybody has looked. Files of the program's own lie beside the settings.
+    pub fn new(settings_file: &Path) -> Self {
+        let ends = Known::load(settings_file.with_file_name("pause-ends.json"));
+        Self { ends, ..Self::with(Choices::beside(settings_file.into())) }
+    }
+
+    fn with(choices: Choices) -> Self {
+        let language = choices.read().map(|chosen| chosen.language).unwrap_or_default();
+        let settings = Settings { language, ..Settings::default() };
         let (picture, pause) = (Picture::default(), PauseStore::Memory(None));
-        Self { settings, picture, pause, ends: None, trouble: None, language }
+        Self { settings, picture, pause, ends: Known::default(), game: Game::None, trouble: None, choices }
     }
 
     pub fn demo(scene: Scene, now: Seconds, language: Language) -> Self {
         let settings = Settings { language, ..demo::settings(scene) };
         let (pause, ends) = demo::pause(scene, now);
-        Self { settings, pause, ends, ..Self::new(LanguageStore::Memory(language)) }
+        let choices = Choices::Memory(Chosen::from(&settings));
+        Self { settings, pause, ends, ..Self::with(choices) }
     }
 
-    /// The pause and the language are read here, at the last moment, so that a slow look cannot bring back one that was just
+    /// The pause and what is chosen on the page are read here, at the last moment, so that a slow look cannot bring back one that was just
     /// changed.
     pub fn take(&mut self, look: Look, now: Seconds) {
         if look.settings.pause_file != self.settings.pause_file {
             self.pause = look.settings.pause_file.clone().map_or(PauseStore::Memory(None), PauseStore::File);
         }
-        let language = self.language.read().unwrap_or(self.settings.language);
-        self.settings = Settings { language, ..look.settings };
+        let Chosen { language, pause_while_playing } = self.choices.read().unwrap_or(Chosen::from(&self.settings));
+        self.settings = Settings { language, pause_while_playing, ..look.settings };
         self.picture = look.picture;
         self.show_pause(now);
     }
 
     fn show_pause(&mut self, now: Seconds) {
         let pause = self.pause.read(now);
-        let until = pause.as_ref().and_then(|pause| pause.until);
-        let known = self.ends.filter(|(time, _)| Some(*time) == until);
+        self.picture.pause_ends = self.ends.of(pause.as_ref());
         self.picture.set_pause(pause);
-        self.picture.pause_ends = known.map_or(Ends::Time, |(_, ends)| ends);
     }
 
     /// Begins a pause, or gives the one that is on another end. None: until the person goes on.
@@ -165,7 +181,8 @@ impl Desk {
         }
         let pause = self.pause.read(now).unwrap_or(Pause::new(now, None, false));
         self.pause.write(&pause.ending(until))?;
-        (self.ends, self.trouble) = (Some((until, ends)), None);
+        self.ends.set(until, ends);
+        self.trouble = None;
         self.show_pause(now);
         Ok(())
     }
@@ -180,8 +197,17 @@ impl Desk {
     }
 
     pub fn resume(&mut self, now: Seconds) -> io::Result<()> {
+        self.end_pause(now)?;
+        if self.game != Game::None {
+            self.game = Game::Refused;
+        }
+        Ok(())
+    }
+
+    fn end_pause(&mut self, now: Seconds) -> io::Result<()> {
         self.may_pause()?;
         self.pause.remove()?;
+        self.ends.forget();
         self.trouble = None;
         self.show_pause(now);
         Ok(())
@@ -191,9 +217,49 @@ impl Desk {
         if self.settings.can_pause() { Ok(()) } else { Err(io::ErrorKind::PermissionDenied.into()) }
     }
 
-    pub fn choose(&mut self, language: Language) -> io::Result<()> {
-        self.language.write(language)?;
+    /// Told at every look whether a game runs. While one does there is a pause, which ends with the game. One that the person set is
+    /// left alone, and so are the tests that they let go on during a game.
+    pub fn play(&mut self, playing: bool, now: Seconds) {
+        let pause = self.pause.read(now);
+        let is_ours = self.ends.of(pause.as_ref()) == Ends::Game;
+        self.game = match self.game {
+            _ if !playing => Game::None,
+            _ if is_ours => Game::Paused, // also after a new start of the program
+            // It ran out, or somebody removed it.
+            Game::Paused if pause.is_none() => Game::Refused,
+            Game::Refused => Game::Refused,
+            _ => Game::Runs,
+        };
+        let is_wanted = playing && self.settings.pause_while_playing && self.settings.can_pause();
+        let (what, done) = if is_wanted && pause.is_none() && self.game == Game::Runs {
+            ("pause", self.pause_until(now + LONGEST, Ends::Game, now).map(|()| Game::Paused))
+        } else if is_ours && !is_wanted {
+            ("resume", self.end_pause(now).map(|()| if playing { Game::Runs } else { Game::None }))
+        } else {
+            return;
+        };
+        match done {
+            Ok(game) => self.game = game,
+            Err(_) => self.trouble = Some(what),
+        }
+    }
+
+    /// Before the program ends: nobody would be there to end the pause of a game.
+    pub fn leave(&mut self, now: Seconds) {
+        if self.ends.of(self.pause.read(now).as_ref()) == Ends::Game {
+            let _ = self.end_pause(now);
+        }
+    }
+
+    pub fn set_language(&mut self, language: Language) -> io::Result<()> {
+        self.choices.set_language(language)?;
         self.settings.language = language;
+        Ok(())
+    }
+
+    pub fn set_pause_while_playing(&mut self, on: bool) -> io::Result<()> {
+        self.choices.set_pause_while_playing(on)?;
+        self.settings.pause_while_playing = on;
         Ok(())
     }
 }

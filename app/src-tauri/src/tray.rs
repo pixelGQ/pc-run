@@ -55,7 +55,10 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             TWO_HOURS => switch(app, "pause", |desk| desk.pause(Some(now() + 2 * 3600), now())),
             UNTIL_RESUMED => switch(app, "pause", |desk| desk.pause(None, now())),
             RESUME => switch(app, "resume", |desk| desk.resume(now())),
-            QUIT => app.exit(0),
+            QUIT => {
+                app.state::<Program>().desk().leave(now());
+                app.exit(0);
+            }
             name => {
                 if let Some(scene) = Scene::named(name) {
                     app.state::<Program>().ask(Ask::Show(scene));

@@ -3,5 +3,5 @@
   "description": "The only page of the program, from its own files. It gets these commands and nothing of Tauri itself.",
   "windows": ["flyout"],
   "local": true,
-  "permissions": ["allow-view", "allow-fit", "allow-close", "allow-pause", "allow-stop", "allow-resume", "allow-autostart", "allow-language", "allow-set-up"]
+  "permissions": ["allow-view", "allow-fit", "allow-close", "allow-pause", "allow-stop", "allow-resume", "allow-autostart", "allow-language", "allow-pause-while-playing", "allow-set-up"]
 }

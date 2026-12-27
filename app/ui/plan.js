@@ -50,7 +50,8 @@ function mine() {
   const { pause, running, recent } = view.picture;
   const isFree = pause && !running.length;
   const from = isFree ? Math.max(pause.since, ...recent.map(job => job.at)) : now() + lastEnd().seconds;
-  return { from, to: pause ? wish ?? pause.until ?? now() + LONGEST : from + wanted };
+  const latest = now() + LONGEST;
+  return { from, to: pause ? wish ?? pause.until ?? latest : Math.min(latest, from + wanted) };
 }
 
 /* The end that the page shows for a pause that has not begun. */
@@ -201,11 +202,12 @@ export function show(isNew = false) {
   const { pause, can_pause, running } = view.picture;
   const { seconds, sure } = lastEnd();
   let lead = can_pause ? t.atOnce : t.quiet;
-  if (pause && !running.length) lead = t.yoursOpen;
+  const isFree = pause && !running.length;
+  if (isFree) lead = view.picture.pause_ends === "game" ? t.yoursGame : t.yoursOpen;
   else if (pause?.stop) lead = t.stoppingText;
   else if (running.length && (pause || !can_pause)) lead = sure ? t.lastEnds(soon(seconds)) : t.endUnknown;
   else if (running.length) lead = sure ? t.wouldFree(soon(seconds)) : t.wouldFreeUnknown;
-  if (lead === t.yoursOpen && !isOpen(view.picture)) putTime("#plan-lead", t.yoursUntil, clock(end())); else put("#plan-lead", lead);
+  if (isFree && !isOpen(view.picture)) putTime("#plan-lead", t.yoursUntil, clock(end())); else put("#plan-lead", lead);
   $("#chart > svg").setAttribute("aria-label", t.chart);
   $("#spans").hidden = $("#offer-until").hidden = !can_pause || pause !== null;
   for (const input of $$("[name=span]")) {

@@ -28,6 +28,7 @@ const STATES = {
   "paused": ["paused"],
   "paused-longer": ["paused", ["press .over [data-do=extend]", "say calls.at(-1)"]],
   "open": ["open"],
+  "playing": ["playing"],
   "paused-no-pause": ["paused", [], { picture: { can_pause: false } }],
   "pause-by-menu": ["idle", ["press fluent-menu-button", "press fluent-menu-item:last-child", "say calls.at(-1)"]],
   "pause-failed": ["idle", ["press [slot=primary-action]"], { fails: true }],
@@ -52,6 +53,7 @@ const STATES = {
   "plan-paused": ["paused", ["press [data-page=plan]"]],
   "plan-paused-pulled": ["paused", ["press [data-page=plan]", "say word('#plan-lead')", "hold #edge", "pull -40", "say `in the hand: ${word('#plan-lead')}, asked for: ${calls.at(-1) ?? 'nothing'}`", "release", "wait 600", "say `let go: ${word('#plan-lead')}, ${calls.at(-1)}`"]],
   "plan-open": ["open", ["press [data-page=plan]"]],
+  "plan-playing": ["playing", ["press [data-page=plan]"]],
   "plan-finishing": ["finishing", ["press [data-page=plan]"]],
   "plan-unknown": ["running", ["press [data-page=plan]"], { picture: { running: jobs => jobs.map(job => ({ ...job, expected: null })) } }],
   "plan-no-pause": ["running", ["press [data-page=plan]"], { picture: { can_pause: false } }],
@@ -64,7 +66,9 @@ const STATES = {
   "settings-end": ["running", ["press [data-page=settings]", "see #version"], { picture: { history: () => HISTORY } }],
   "settings-language": ["running", ["press [data-page=settings]", "press #language"], { picture: { history: () => HISTORY } }],
   "settings-english": ["running", ["press [data-page=settings]", "press #language", "press #language [value=en]", "say `${calls.at(-1)}, shown: ${word('#settings-title')}, chosen: ${document.querySelector('#language').value}`"]],
-  "settings-switch": ["running", ["press [data-page=settings]", "press #autostart", "say calls.at(-1)"], { fails: true }],
+  "settings-game": ["running", ["press [data-page=settings]", "press #pause-while-playing", "say `${calls.at(-1)}, on: ${document.querySelector('#pause-while-playing').checked}`"]],
+  "settings-failed": ["running", ["press [data-page=settings]", "press #autostart", "say `${calls.at(-1)}, on: ${document.querySelector('#autostart').checked}`"], { fails: true }],
+  "settings-no-pause": ["running", ["press [data-page=settings]"], { picture: { can_pause: false } }],
   "settings-trouble": ["crowded", ["press [data-page=settings]", "see #version"], { problems: ["sources[2].folder", "projects[1].color"], picture: { history: () => ({ ...HISTORY, works: false }) } }],
   "back": ["running", ["press [data-page=today]", "press #today header fluent-button", "say `shown: ${document.querySelector('.view:not([hidden])').id}`"]],
 };
@@ -87,6 +91,7 @@ function program(view, fails) {
     stop() { picture.pause.stop = true; },
     resume() { picture.pause = null; },
     autostart({ on }) { view.autostart = on; },
+    pause_while_playing({ on }) { view.pause_while_playing = on; },
     language({ name }) { [view.language_choice, view.language] = [name, name === "auto" ? view.language : name]; },
   };
   window.__TAURI__ = { core: { async invoke(command, input = {}) {
@@ -103,12 +108,13 @@ function program(view, fails) {
 
 /* Whatever stands outside of the window or is wider than its line without a sign that it goes on. */
 function leftovers() {
-  const width = document.documentElement.clientWidth;
-  return [...document.querySelectorAll(".view:not([hidden]) :is(h1, h2, p, b, span, em, div, li, fluent-button, fluent-switch, fluent-dropdown)")].filter(element => {
+  const { clientWidth: width, clientHeight: height } = document.documentElement;
+  const menus = [...document.querySelectorAll(":popover-open")].filter(menu => menu.getBoundingClientRect().bottom > height);
+  return [...menus, ...[...document.querySelectorAll(".view:not([hidden]) :is(h1, h2, p, b, span, em, div, li, fluent-button, fluent-switch, fluent-dropdown)")].filter(element => {
     const box = element.getBoundingClientRect();
     const cut = element.scrollWidth > element.clientWidth + 1 && getComputedStyle(element).display !== "inline" && getComputedStyle(element).textOverflow !== "ellipsis" && element.id !== "edge";
     return box.width && (box.right > width + 1 || box.left < -1 || cut);
-  }).map(element => `${element.tagName.toLowerCase()}${element.id && "#" + element.id} "${element.textContent.trim().slice(0, 40)}"`).join("; ");
+  })].map(element => `${element.tagName.toLowerCase()}${element.id && "#" + element.id} "${element.textContent.trim().slice(0, 40)}"`).join("; ");
 }
 
 const pause = ms => new Promise(done => setTimeout(done, ms));
@@ -148,7 +154,7 @@ async function take(name, scene, steps = [], { fails = false, ...changes } = {},
   await send("Emulation.setTimezoneOverride", { timezoneId: "UTC" });
   await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: theme }] });
   const view = changed({ picture: scene, language, language_choice: "auto", version: "0.5.0", demo: false, settings_file: "C:\\Users\\me\\AppData\\Roaming\\local.test-queue.tray\\settings.json",
-    settings_exist: true, problems: [], trouble: null, autostart: true }, changes);
+    settings_exist: true, problems: [], trouble: null, autostart: true, pause_while_playing: true }, changes);
   await send("Page.addScriptToEvaluateOnNewDocument", { source: `(${program})(${JSON.stringify(view)}, ${fails})` });
   await resize(420);
   await contents.loadURL("http://tauri.localhost/index.html");
@@ -195,11 +201,13 @@ async function take(name, scene, steps = [], { fails = false, ...changes } = {},
 
 async function sheet(name, pictures, folder) {
   const window = new BrowserWindow({ width: 1552, height: 1000, useContentSize: true, frame: false, show: true });
+  await window.loadURL("about:blank");
+  window.webContents.debugger.attach("1.3");
+  await window.webContents.debugger.sendCommand("Emulation.setDeviceMetricsOverride", { width: 1552, height: 1000, deviceScaleFactor: 1, mobile: false });
   const figures = pictures.map(one => `<figure><img src="${one}.png" width="368"><figcaption>${one}</figcaption></figure>`).join("");
   const file = path.join(folder, `${name}.html`);
   fs.writeFileSync(file, `<!doctype html><style>body { margin: 16px; display: flex; flex-wrap: wrap; gap: 16px; align-items: start; background: #7c848e; font: 13px sans-serif; } figure { margin: 0; }</style>${figures}`);
   await window.loadFile(file);
-  window.webContents.debugger.attach("1.3");
   const { cssContentSize } = await window.webContents.debugger.sendCommand("Page.getLayoutMetrics");
   const { data } = await window.webContents.debugger.sendCommand("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { ...cssContentSize, x: 0, y: 0, scale: 1 } });
   fs.writeFileSync(path.join(folder, `${name}.png`), Buffer.from(data, "base64"));

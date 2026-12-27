@@ -62,7 +62,8 @@ fluent-menu-list { min-width: 200px; }
 fluent-menu-item, fluent-option { background: transparent; }
 fluent-menu-item:hover, fluent-option:hover { background: rgba(128, 128, 128, .18); }
 
-/* The first page */
+/* The first page. The menu of the button must fit into the window, also when there is nothing else to show. */
+#queue:has(#offer:not([hidden])) .inner { min-height: 230px; }
 #queue-lead, #plan-lead { margin-top: 2px; }
 .act { display: flex; gap: 8px; margin-top: 16px; }
 .grow { flex: 1; }
@@ -141,7 +142,7 @@ line.now { stroke: var(--fg); stroke-width: 1.5; stroke-linecap: round; }
 #today ul { margin-top: 12px; }
 #today-note { margin-top: 14px; white-space: pre-line; }
 #settings h2 { margin: 16px 0 8px; }
-#settings section:first-of-type h2 { margin-top: 6px; }
+#settings section:not(section:not([hidden]) ~ section) h2 { margin-top: 6px; }
 .card + .card { margin-top: 4px; }
 .card > :is(b, div) { flex: 1; min-width: 0; }
 .card b { display: block; font-weight: 400; overflow-wrap: anywhere; }

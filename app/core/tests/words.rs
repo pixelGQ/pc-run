@@ -8,7 +8,7 @@ use std::iter::Peekable;
 use std::str::Chars;
 
 /// What stays as it is in a Russian text: names, a key of the settings file, and the language for `plural`.
-const LATIN: [&str; 5] = ["Windows", "sources", "ru", "Test", "Queue"];
+const LATIN: [&str; 6] = ["Windows", "Steam", "sources", "ru", "Test", "Queue"];
 
 #[derive(Debug, PartialEq)]
 enum Token {

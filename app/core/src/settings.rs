@@ -43,7 +43,7 @@ impl Language {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub language: Language,
     /// Any number of connectors, each of one kind; see `source`.
@@ -51,9 +51,25 @@ pub struct Settings {
     pub pause_file: Option<PathBuf>,
     /// Those who start tests read the pause file. Until then the program does not offer to write one.
     pub pause_readers_installed: bool,
+    /// A pause of its own while a game of Steam runs.
+    pub pause_while_playing: bool,
     pub projects: BTreeMap<String, Project>,
     /// The places of wrong values, such as `projects[1].color`.
     pub problems: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            language: Language::Auto,
+            sources: Vec::new(),
+            pause_file: None,
+            pause_readers_installed: false,
+            pause_while_playing: true,
+            projects: BTreeMap::new(),
+            problems: Vec::new(),
+        }
+    }
 }
 
 /// One place that knows about jobs.
@@ -210,6 +226,7 @@ impl Reader {
                 local_path(value).filter(|path| path.extension().is_some_and(|end| end.eq_ignore_ascii_case("json")))
             }),
             pause_readers_installed: self.value(file, "", "pause_readers_installed", Value::as_bool).unwrap_or(false),
+            pause_while_playing: self.value(file, "", "pause_while_playing", Value::as_bool).unwrap_or(true),
             projects: self.projects(file),
             problems: Vec::new(),
         };

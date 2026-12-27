@@ -48,7 +48,8 @@ function runningLine(job, start) {
     put(ran, job.since === null ? "" : counted(age));
     if (length !== null) {
       const known = job.since === null ? t.usual(minutes) : t.left(about(length - age));
-      put(rest, age > length ? t.over(minutes) : job.expected === null ? t.limit(minutes) : known);
+      const isStopped = view.picture.pause?.stop;
+      put(rest, isStopped ? "" : age > length ? t.over(minutes) : job.expected === null ? t.limit(minutes) : known);
     }
     if (bar) bar.value = Math.min(100, age / length * 100);
   };
@@ -125,7 +126,7 @@ function load() {
 }
 
 function showHead() {
-  const { pause, running, sources, last, waiting } = view.picture;
+  const { pause, pause_ends, running, sources, last, waiting } = view.picture;
   const state = situation();
   const [used, shares] = load();
   const { seconds, sure } = plan.lastEnd();
@@ -139,7 +140,7 @@ function showHead() {
     broken: () => [t.broken, t.brokenText],
     ending: () => [t.ending, sure ? t.endingText(count, plan.soon(seconds)) : t.endingUnknown(count)],
     stopping: () => [t.stopping, t.stoppingText],
-    yours: () => [t.yours, ""],
+    yours: () => [pause_ends === "game" ? t.yoursGame : t.yours, ""],
   };
   const [title, lead] = words[state]();
   const isYours = state === "yours";
@@ -162,7 +163,7 @@ function showHead() {
 }
 
 function showQueue() {
-  const { pause, can_pause, pause_ends, sources, running, waiting, last } = view.picture;
+  const { pause, can_pause, sources, running, waiting, last } = view.picture;
   const isQuiet = !running.length && !waiting.length;
   $("#offer").hidden = !can_pause || pause !== null;
   for (const button of $$("#offer .big")) button.setAttribute("appearance", running.length ? "primary" : "secondary");
@@ -222,10 +223,18 @@ function showToday() {
   put("#today-note", notes.join("\n"));
 }
 
+/* Fluent's list of choices is ready only some moments after the page, and breaks off when it is given a value before that. */
+function showLanguage() {
+  const list = $("#language");
+  if (list.listbox?.options?.length) list.value = view.language_choice; else requestAnimationFrame(showLanguage);
+}
+
 function showSettings() {
   const { sources, history } = view.picture;
+  $("#own-pause").hidden = !view.picture.can_pause;
+  $("#pause-while-playing").checked = view.pause_while_playing;
   $("#autostart").checked = view.autostart;
-  $("#language").value = view.language_choice;
+  showLanguage();
   $("#sources").replaceChildren(...sources.map(one => {
     const card = make("div", "card");
     const text = make("div");
@@ -349,9 +358,13 @@ $("#autostart").addEventListener("change", async event => {
   await ask("autostart", { on: event.target.checked }, t.autostartFailed);
   $("#autostart").checked = view.autostart;
 });
+$("#pause-while-playing").addEventListener("change", async event => {
+  await ask("pause_while_playing", { on: event.target.checked }, notSaved);
+  $("#pause-while-playing").checked = view.pause_while_playing;
+});
 $("#language").addEventListener("change", async event => {
   await ask("language", { name: event.target.value }, notSaved);
-  $("#language").value = view.language_choice;
+  showLanguage();
 });
 
 /* An open menu takes the key for itself. This comes first, while it is still open. */
@@ -371,11 +384,9 @@ function receive(answer) {
 
 async function poll() {
   const before = asked;
-  try {
-    const answer = await invoke("view");
-    if (before === asked) receive(answer); // else it is older than what came meanwhile
-  } catch { /* the next one may work */ }
-  setTimeout(poll, view ? POLL : 200); // the very first look may still be going on
+  const answer = await invoke("view").catch(() => null); // the next one may work
+  setTimeout(poll, answer || view ? POLL : 200); // the very first look may still be going on
+  if (answer && before === asked) receive(answer); // else it is older than what came meanwhile
 }
 
 poll().then(() => $("#queue-title").focus());

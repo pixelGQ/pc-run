@@ -1,6 +1,7 @@
 //! The one picture of everything: what the page shows and the icon says.
 
 use crate::Seconds;
+use crate::ends::Ends;
 use crate::pause::Pause;
 use crate::settings::{Connector, Project, Settings};
 use crate::source::{Answer, Ended, Facts, Job, Memory, REMEMBERED, Share};
@@ -21,16 +22,6 @@ pub enum Icon {
     Idle,
     Running,
     Paused,
-}
-
-/// What ends a pause. The file always holds a time; that another end is meant only this program knows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Ends {
-    #[default]
-    Time,
-    /// The person, who goes on with the tests.
-    Person,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
