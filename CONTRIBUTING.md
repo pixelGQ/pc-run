@@ -14,8 +14,9 @@ Reports from other PCs help most now: what worked, what did not, on which Window
 | `relay.cs` | passes data from ssh to the virtual machine | Windows |
 | `agent.py`, `launch.sh` | run the jobs, each in a sandbox | the virtual machine |
 | `image/` | builds the system image | Windows, once |
+| `app/` | Test Queue, the program in the tray, with [a page of its own](app/CONTRIBUTING.md) | Windows |
 
-There are no packages to install: the standard library of Python, bash and Windows PowerShell 5.1.
+Apart from `app/` there are no packages to install: the standard library of Python, bash and Windows PowerShell 5.1.
 
 ## Tests
 

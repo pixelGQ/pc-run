@@ -1,4 +1,4 @@
-name: Something does not work
+name: Something in pc-run does not work
 description: Что-то не работает. English or Russian, as you like.
 labels: [bug]
 body:

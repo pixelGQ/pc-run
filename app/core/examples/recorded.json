@@ -1,0 +1,497 @@
+{
+ "settings": {
+  "language": "auto",
+  "sources": [
+   {
+    "kind": "queue",
+    "name": "Shared queue",
+    "folder": "C:\\Tests\\queue"
+   },
+   {
+    "kind": "greeting",
+    "name": "Test machine",
+    "port": 45000,
+    "project": "shop",
+    "owners": {
+     "blog-": "blog"
+    },
+    "memory_mb": 5120
+   }
+  ],
+  "pause_file": "C:\\Tests\\pause.json",
+  "pause_readers_installed": true,
+  "projects": [
+   {
+    "key": "shop",
+    "name": "Shop",
+    "color": "#2f7d5b",
+    "mark": {
+     "place": [
+      4,
+      4,
+      16,
+      16
+     ],
+     "view": [
+      0,
+      0,
+      16,
+      16
+     ],
+     "shapes": [
+      {
+       "path": "M2 5H14L13 15H3Z"
+      },
+      {
+       "path": "M5 5A3 3 0 0 1 11 5H9.5A1.5 1.5 0 0 0 6.5 5Z"
+      }
+     ]
+    }
+   },
+   {
+    "key": "blog",
+    "name": "Blog",
+    "color": "ink",
+    "mark": {
+     "place": [
+      5,
+      5,
+      14,
+      14
+     ],
+     "view": [
+      0,
+      0,
+      14,
+      14
+     ],
+     "shapes": [
+      {
+       "rect": [
+        1,
+        2,
+        12,
+        2.4,
+        1.2
+       ]
+      },
+      {
+       "rect": [
+        1,
+        6,
+        12,
+        2.4,
+        1.2
+       ]
+      },
+      {
+       "rect": [
+        1,
+        10,
+        7,
+        2.4,
+        1.2
+       ]
+      }
+     ]
+    }
+   }
+  ]
+ },
+ "scenes": {
+  "empty": {
+   "now": "2026-12-22T17:30:00.0000000Z",
+   "queue": [
+    {
+     "Name": "end",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T15:00:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:26:00.0000000Z"
+    },
+    {
+     "Name": "gate",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T15:00:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T15:00:00.0000000Z"
+    },
+    {
+     "Name": "start",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T15:00:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T15:00:00.0000000Z"
+    },
+    {
+     "Name": "together",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T15:00:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T15:00:00.0000000Z"
+    },
+    {
+     "Name": "served.shop.0000000040",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T17:26:48.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:26:48.0000000Z"
+    },
+    {
+     "Name": "served.blog.0000000041",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T17:28:50.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:28:50.0000000Z"
+    }
+   ],
+   "greeting": {
+    "version": "1",
+    "slots": 8,
+    "running": [],
+    "waiting": 0,
+    "queued": []
+   },
+   "free_mb": 21500,
+   "pause": null
+  },
+  "machine-off": {
+   "now": "2026-12-22T17:30:00.0000000Z",
+   "queue": [
+    {
+     "Name": "end",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T15:00:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:26:00.0000000Z"
+    },
+    {
+     "Name": "gate",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T15:00:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T15:00:00.0000000Z"
+    },
+    {
+     "Name": "start",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T15:00:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T15:00:00.0000000Z"
+    },
+    {
+     "Name": "together",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T15:00:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T15:00:00.0000000Z"
+    },
+    {
+     "Name": "served.shop.0000000040",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T17:26:48.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:26:48.0000000Z"
+    },
+    {
+     "Name": "served.blog.0000000041",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T17:28:50.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:28:50.0000000Z"
+    }
+   ],
+   "greeting": null,
+   "free_mb": 26800,
+   "pause": null
+  },
+  "busy": {
+   "now": "2026-12-22T17:30:00.0000000Z",
+   "queue": [
+    {
+     "Name": "end",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T15:00:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:26:00.0000000Z"
+    },
+    {
+     "Name": "gate",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T15:00:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T15:00:00.0000000Z"
+    },
+    {
+     "Name": "start",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T15:00:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T15:00:00.0000000Z"
+    },
+    {
+     "Name": "together",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T15:00:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T15:00:00.0000000Z"
+    },
+    {
+     "Name": "served.shop.0000000040",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T17:26:48.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:26:48.0000000Z"
+    },
+    {
+     "Name": "served.blog.0000000041",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T17:28:50.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:28:50.0000000Z"
+    },
+    {
+     "Name": "run.shop.8192.8.9.c4ca4238a0b923820dcc509a6f75849b.pull-request-204",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T17:26:48.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:26:50.0000000Z"
+    },
+    {
+     "Name": "run.blog.5120.8.7.c81e728d9d4c2f636f067f89cc14862c.-",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T17:28:50.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:28:52.0000000Z"
+    },
+    {
+     "Name": "wait.0000000042.shop.8192.8.0.eccbc87e4b5ce2fe28308fd9f2a7baf3.pull-request-207",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T17:27:30.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:29:58.0000000Z"
+    },
+    {
+     "Name": "wait.0000000043.blog.5120.8.0.a87ff679a2f3e71d9181a67b7542122c.main",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T17:28:30.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:29:57.0000000Z"
+    },
+    {
+     "Name": "wait.0000000044.shop.8192.8.0.e4da3b7fbbce2345d7772b0674a318d5.-",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T17:29:30.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:29:59.0000000Z"
+    },
+    {
+     "Name": "wait.0000000039.blog.5120.8.0.1679091c5a880faf6fb5e6087eb1b2dc.gone",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T17:15:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:23:20.0000000Z"
+    }
+   ],
+   "greeting": {
+    "version": "1",
+    "slots": 8,
+    "running": [
+     "shop-cart: npm run test, unit, 48 s",
+     "shop-search: npx tsc --noEmit, 12 s",
+     "blog-comments: pytest -q tests/test_comments.py, 95 s",
+     "shop-cart: urgent (nobody can pay): npm run lint, 4 s",
+     "blog-tags: bash tools/import.sh, 20 s"
+    ],
+    "waiting": 4,
+    "queued": [
+     "shop-search: npm run test, waiting 210 s",
+     "blog-tags: pytest -q, waiting 190 s",
+     "shop-cart: npm run e2e -- cart, waiting 65 s",
+     "blog-comments: ruff check ., waiting 8 s"
+    ],
+    "memory_mb": 8920
+   },
+   "free_mb": 2100,
+   "pause": null
+  },
+  "lab-only": {
+   "now": "2026-12-22T17:30:00.0000000Z",
+   "queue": [
+    {
+     "Name": "end",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T15:00:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:26:00.0000000Z"
+    },
+    {
+     "Name": "gate",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T15:00:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T15:00:00.0000000Z"
+    },
+    {
+     "Name": "start",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T15:00:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T15:00:00.0000000Z"
+    },
+    {
+     "Name": "together",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T15:00:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T15:00:00.0000000Z"
+    },
+    {
+     "Name": "served.shop.0000000040",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T17:26:48.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:26:48.0000000Z"
+    },
+    {
+     "Name": "served.blog.0000000041",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T17:28:50.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:28:50.0000000Z"
+    },
+    {
+     "Name": "run.shop.8192.8.9.c4ca4238a0b923820dcc509a6f75849b.pull-request-204",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T17:26:48.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:26:50.0000000Z"
+    }
+   ],
+   "greeting": null,
+   "free_mb": 14100,
+   "pause": null
+  },
+  "paused-ending": {
+   "now": "2026-12-22T17:30:00.0000000Z",
+   "queue": [
+    {
+     "Name": "end",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T15:00:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:26:00.0000000Z"
+    },
+    {
+     "Name": "gate",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T15:00:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T15:00:00.0000000Z"
+    },
+    {
+     "Name": "start",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T15:00:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T15:00:00.0000000Z"
+    },
+    {
+     "Name": "together",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T15:00:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T15:00:00.0000000Z"
+    },
+    {
+     "Name": "served.shop.0000000040",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T17:26:48.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:26:48.0000000Z"
+    },
+    {
+     "Name": "served.blog.0000000041",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T17:28:50.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:28:50.0000000Z"
+    },
+    {
+     "Name": "run.shop.8192.8.9.c4ca4238a0b923820dcc509a6f75849b.pull-request-204",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T17:26:48.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:26:50.0000000Z"
+    },
+    {
+     "Name": "wait.0000000042.shop.8192.8.0.eccbc87e4b5ce2fe28308fd9f2a7baf3.pull-request-207",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T17:27:30.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:29:58.0000000Z"
+    },
+    {
+     "Name": "wait.0000000043.blog.5120.8.0.a87ff679a2f3e71d9181a67b7542122c.main",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T17:28:30.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:29:57.0000000Z"
+    }
+   ],
+   "greeting": {
+    "version": "1",
+    "slots": 8,
+    "running": [
+     "shop-cart: npm run test, unit, 48 s",
+     "shop-search: npx tsc --noEmit, 12 s"
+    ],
+    "waiting": 0,
+    "queued": []
+   },
+   "free_mb": 9000,
+   "pause": {
+    "protocol": 1,
+    "since": "2026-12-22T17:29:00Z",
+    "until": "2026-12-22T18:30:00Z",
+    "stop": false
+   }
+  },
+  "paused": {
+   "now": "2026-12-22T17:30:00.0000000Z",
+   "queue": [
+    {
+     "Name": "end",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T15:00:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:26:00.0000000Z"
+    },
+    {
+     "Name": "gate",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T15:00:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T15:00:00.0000000Z"
+    },
+    {
+     "Name": "start",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T15:00:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T15:00:00.0000000Z"
+    },
+    {
+     "Name": "together",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T15:00:00.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T15:00:00.0000000Z"
+    },
+    {
+     "Name": "served.shop.0000000040",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T17:26:48.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:26:48.0000000Z"
+    },
+    {
+     "Name": "served.blog.0000000041",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T17:28:50.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:28:50.0000000Z"
+    },
+    {
+     "Name": "wait.0000000042.shop.8192.8.0.eccbc87e4b5ce2fe28308fd9f2a7baf3.pull-request-207",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T17:27:30.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:29:58.0000000Z"
+    },
+    {
+     "Name": "wait.0000000043.blog.5120.8.0.a87ff679a2f3e71d9181a67b7542122c.main",
+     "Length": 0,
+     "CreationTimeUtc": "2026-12-22T17:28:30.0000000Z",
+     "LastWriteTimeUtc": "2026-12-22T17:29:57.0000000Z"
+    }
+   ],
+   "greeting": null,
+   "free_mb": 26000,
+   "pause": {
+    "protocol": 1,
+    "since": "2026-12-22T17:29:00Z",
+    "until": "2026-12-22T18:30:00Z",
+    "stop": false
+   }
+  },
+  "queue-unreadable": {
+   "now": "2026-12-22T17:30:00.0000000Z",
+   "queue": null,
+   "greeting": {
+    "version": "1",
+    "slots": 8,
+    "running": [
+     "shop-cart: npm run test, unit, 48 s"
+    ],
+    "waiting": 0,
+    "queued": []
+   },
+   "free_mb": 16000,
+   "pause": null
+  }
+ }
+}

@@ -30,6 +30,19 @@ The output appears in your terminal and the exit code is that of your tests, as 
 - **The PC stays yours.** The virtual machine starts when there is work and turns itself off after 4 idle minutes. No service is installed, nothing starts with Windows, and [a few steps](docs/install.md#undo) take it off again.
 - **Several jobs at a time.** Four side by side with the default settings, up to 8 with more processors; the rest waits in a queue. Handy when coding agents work in parallel.
 
+## See it on the PC
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="app/docs/images/window-en-dark.png">
+    <img src="app/docs/images/window-en-light.png" width="760" alt="Two windows of Test Queue. Left: three tests run, six wait in line, and a button says Pause for 1 hour. Right: the PC is yours until 6:19 PM, and a button says Resume the tests.">
+  </picture>
+</p>
+
+**[Test Queue](app/README.md)** is a small program for the tray of a Windows PC. It shows which tests run and what waits, and one button gives the PC back to you: for an hour, until you resume, or by itself while a game from Steam runs. The tests wait and go on afterwards. [Download it](https://github.com/pixelGQ/pc-run/releases/latest).
+
+It also works without `pc-run`, with [any script](app/docs/status-files.md) that runs tests on the PC. `pc-run` itself will show its jobs there and obey the pause from version 0.3 on, which comes next.
+
 ## How it works
 
 <p align="center">
@@ -81,6 +94,7 @@ pc-run -- npm test           # 6. your tests, on the PC
 | install it, or take it off again | [Install](docs/install.md) |
 | run the tests of my project on the PC | [Connect a project](docs/connect-a-project.md) |
 | use it in an npm script, a git hook, CI or with coding agents | [Use it in your checks](docs/in-your-checks.md) |
+| see the tests on the PC, and pause them there | [Test Queue](app/README.md) |
 | understand a message or an error | [When something is wrong](docs/troubleshooting.md) |
 | look up an option, a setting or an exit code | [Reference](docs/reference.md) |
 | know what stays at home, and what an attacker could do | [Security](SECURITY.md) |

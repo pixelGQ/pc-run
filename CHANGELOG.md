@@ -2,6 +2,16 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a minor version may change settings; it is then said here, with what to do.
 
+## Test Queue 0.5.1 - 2026-12-27
+
+The first public version of [Test Queue](app/README.md), the program for the tray of the PC, in the folder `app/`. `pc-run` itself is the one of 0.2.0.
+
+- **What runs and what waits** on the PC, whose it is, how long it still takes, and why the next one waits. In the look of Windows 11, light and dark, in English and Russian.
+- **The pause:** for 30 minutes, one or two hours, or until you resume; also from the menu of the icon. Running tests end normally, or "Stop them now" stops them.
+- **The timetable:** who had the PC, who comes next, and an edge that you pull to the end of your pause.
+- **A pause by itself** while a game from Steam runs. The settings page has a switch for it.
+- **Guides** with scripts to copy, for the jobs of [any script](app/docs/status-files.md) and for [the pause](app/docs/pause.md).
+
 ## 0.2.0 - 2026-12-26
 
 More names stay on your machine. Update: `git pull`, `./install.sh`, then `pc-run --setup` and `pc-run --refresh`. The system image stays.
