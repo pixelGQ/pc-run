@@ -41,7 +41,7 @@ The output appears in your terminal and the exit code is that of your tests, as 
 
 **[Test Queue](app/README.md)** is a small program for the tray of a Windows PC. It shows which tests run and what waits, and one button gives the PC back to you: for an hour, until you resume, or by itself while a game from Steam runs. The tests wait and go on afterwards. [Download it](https://github.com/pixelGQ/pc-run/releases/latest).
 
-It also works without `pc-run`, with [any script](app/docs/status-files.md) that runs tests on the PC. `pc-run` itself will show its jobs there and obey the pause from version 0.3 on, which comes next.
+It also works without `pc-run`, with [any script](app/docs/status-files.md) that runs tests on the PC. `pc-run` obeys the pause without any setting; to see its jobs there too, [set one port on both sides](docs/tray.md).
 
 ## How it works
 
@@ -94,8 +94,7 @@ pc-run -- npm test           # 6. your tests, on the PC
 | install it, or take it off again | [Install](docs/install.md) |
 | run the tests of my project on the PC | [Connect a project](docs/connect-a-project.md) |
 | use it in an npm script, a git hook, CI or with coding agents | [Use it in your checks](docs/in-your-checks.md) |
-| see the jobs in the tray of the PC, and pause them there | [See your jobs in the tray](docs/tray.md) |
-| see the tests on the PC, and pause them there | [Test Queue](app/README.md) |
+| see the jobs in the tray of the PC, and pause them there | [See your jobs in the tray](docs/tray.md), and the program itself: [Test Queue](app/README.md) |
 | understand a message or an error | [When something is wrong](docs/troubleshooting.md) |
 | look up an option, a setting or an exit code | [Reference](docs/reference.md) |
 | know what stays at home, and what an attacker could do | [Security](SECURITY.md) |

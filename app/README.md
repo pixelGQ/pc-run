@@ -38,7 +38,7 @@ Scripts, a CI runner or coding agents run tests on your PC. You want to know wha
 
 ## What it does not do
 
-It starts no tests. It shows the jobs that others tell it about, and its pause is a small file. Whoever starts tests has to look at that file first. For your own scripts that is [one line](docs/pause.md). [pc-run](../README.md), the tool in this repository that runs tests from a Linux machine on a Windows PC, does both from version 0.3 on.
+It starts no tests. It shows the jobs that others tell it about, and its pause is a small file. Whoever starts tests has to look at that file first. For your own scripts that is [one line](docs/pause.md). [pc-run](../README.md), the tool in this repository that runs tests from a Linux machine on a Windows PC, does both from version 0.3 on: [the settings](../docs/tray.md).
 
 ## Start
 
