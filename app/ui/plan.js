@@ -202,6 +202,7 @@ export function show(isNew = false) {
   const { seconds, sure } = lastEnd();
   let lead = can_pause ? t.atOnce : t.quiet;
   if (pause && !running.length) lead = t.yoursOpen;
+  else if (pause?.stop) lead = t.stoppingText;
   else if (running.length && (pause || !can_pause)) lead = sure ? t.lastEnds(soon(seconds)) : t.endUnknown;
   else if (running.length) lead = sure ? t.wouldFree(soon(seconds)) : t.wouldFreeUnknown;
   if (lead === t.yoursOpen && !isOpen(view.picture)) putTime("#plan-lead", t.yoursUntil, clock(end())); else put("#plan-lead", lead);

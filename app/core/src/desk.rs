@@ -170,6 +170,15 @@ impl Desk {
         Ok(())
     }
 
+    /// The tests that still run shall not be waited for. The pause stays as it is otherwise.
+    pub fn stop(&mut self, now: Seconds) -> io::Result<()> {
+        self.may_pause()?;
+        let pause = self.pause.read(now).ok_or(io::ErrorKind::NotFound)?;
+        self.pause.write(&Pause { stop: true, ..pause })?;
+        self.show_pause(now);
+        Ok(())
+    }
+
     pub fn resume(&mut self, now: Seconds) -> io::Result<()> {
         self.may_pause()?;
         self.pause.remove()?;

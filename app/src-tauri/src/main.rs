@@ -45,6 +45,7 @@ fn main() -> ExitCode {
             commands::fit,
             commands::close,
             commands::pause,
+            commands::stop,
             commands::resume,
             commands::autostart,
             commands::language,

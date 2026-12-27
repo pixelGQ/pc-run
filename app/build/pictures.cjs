@@ -2,7 +2,8 @@
      cargo run -q -p queue-core --example scenes >scenes.json
      electron build/pictures.cjs scenes.json <folder> [state ...]
    LANGUAGES and THEMES say which ("ru en", "dark light"). With the output of `recorded` every scene is a state.
-   Fails when the page writes an error, breaks its content policy or runs out of the window. */
+   Beside the pictures lie sheets with eight of them. Fails when the page writes an error, breaks its content policy or runs out
+   of the window. */
 const { app, BrowserWindow, protocol } = require("electron");
 const fs = require("fs");
 const path = require("path");
@@ -22,6 +23,8 @@ const STATES = {
   "large": ["running", [], { picture: { running: jobs => jobs.map((job, n) => n ? job : { ...job, title: "", kind: "check", detail: "pr-204" }) } }],
   "finishing": ["finishing"],
   "finishing-unknown": ["finishing", [], { picture: { running: jobs => jobs.map(job => ({ ...job, expected: null, limit: 1500 })) } }],
+  "stopping": ["finishing", ["press [data-do=stop]", "say calls.at(-1)"]],
+  "plan-stopping": ["finishing", ["press [data-page=plan]", "press #plan [data-do=stop]"]],
   "paused": ["paused"],
   "paused-longer": ["paused", ["press .over [data-do=extend]", "say calls.at(-1)"]],
   "open": ["open"],
@@ -42,7 +45,7 @@ const STATES = {
   "plan": ["running", ["press [data-page=plan]"]],
   "plan-idle": ["idle", ["press [data-page=plan]"]],
   "plan-4h": ["running", ["press [data-page=plan]", "press #spans label:last-of-type", "wait 700"]],
-  "plan-pulled": ["running", ["press [data-page=plan]", "hold #edge", "pull -60", "say at('#edge')", "release", "wait 500", "say `pause until ${word('#offer-until')}, asked for: ${calls.at(-1) ?? 'nothing'}`"]],
+  "plan-pulled": ["running", ["press [data-page=plan]", "hold #edge", "pull -60", "say `${at('#edge')}, the hand at ${hand.toFixed(1)}`", "release", "wait 500", "say `pause until ${word('#offer-until')}, asked for: ${calls.at(-1) ?? 'nothing'}`"]],
   "plan-pulled-far": ["running", ["press [data-page=plan]", "hold #edge", "pull 60", "wait 900", "say `held for 0.9 s: ${word('#offer-until')}`", "wait 700", "say `held on: ${word('#offer-until')}`", "release", "wait 600"]],
   "plan-keys": ["idle", ["press [data-page=plan]", "focus #edge", "key ArrowUp", "key ArrowUp", "wait 500", "say `two steps: ${word('#offer-until')}`"]],
   "plan-began": ["running", ["press [data-page=plan]", "say word('#offer-until')", "press #offer-until fluent-button", "say `${calls.at(-1)}, ends ${new Date(view.picture.pause.until * 1000).toISOString().slice(11, 19)}`", "wait 600"]],
@@ -81,6 +84,7 @@ function program(view, fails) {
       picture.pause = { since: picture.pause?.since ?? picture.now, until: until ?? picture.now + 12 * 3600, stop: false };
       picture.pause_ends = until ? "time" : "person";
     },
+    stop() { picture.pause.stop = true; },
     resume() { picture.pause = null; },
     autostart({ on }) { view.autostart = on; },
     language({ name }) { [view.language_choice, view.language] = [name, name === "auto" ? view.language : name]; },
@@ -158,7 +162,12 @@ async function take(name, scene, steps = [], { fails = false, ...changes } = {},
       await mouse("mouseMoved");
       await mouse("mousePressed", hand[0], 1);
     },
-    async pull(pixels) { for (let n = 1; n <= 8; n++) await mouse("mouseMoved", hand[0] + Number(pixels) * n / 8, 1); hand[0] += Number(pixels); await pause(60); },
+    async pull(pixels) {
+      for (let n = 1; n <= 8; n++) await mouse("mouseMoved", hand[0] + Number(pixels) * n / 8, 1);
+      hand[0] += Number(pixels);
+      await run(`window.hand = ${hand[0]}`);
+      await pause(60);
+    },
     release: () => mouse("mouseReleased"),
     async press(selector) { await STEPS.hold(selector); await STEPS.release(); await pause(350); },
     async key(key) {
@@ -184,20 +193,37 @@ async function take(name, scene, steps = [], { fails = false, ...changes } = {},
   window.destroy();
 }
 
+async function sheet(name, pictures, folder) {
+  const window = new BrowserWindow({ width: 1552, height: 1000, useContentSize: true, frame: false, show: true });
+  const figures = pictures.map(one => `<figure><img src="${one}.png" width="368"><figcaption>${one}</figcaption></figure>`).join("");
+  const file = path.join(folder, `${name}.html`);
+  fs.writeFileSync(file, `<!doctype html><style>body { margin: 16px; display: flex; flex-wrap: wrap; gap: 16px; align-items: start; background: #7c848e; font: 13px sans-serif; } figure { margin: 0; }</style>${figures}`);
+  await window.loadFile(file);
+  window.webContents.debugger.attach("1.3");
+  const { cssContentSize } = await window.webContents.debugger.sendCommand("Page.getLayoutMetrics");
+  const { data } = await window.webContents.debugger.sendCommand("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { ...cssContentSize, x: 0, y: 0, scale: 1 } });
+  fs.writeFileSync(path.join(folder, `${name}.png`), Buffer.from(data, "base64"));
+  fs.unlinkSync(file);
+  window.destroy();
+}
+
 app.whenReady().then(async () => {
   const [scenesFile, out, ...names] = process.argv.slice(process.argv.findIndex(one => path.resolve(one) === __filename) + 1);
   const [scenes, folder] = [JSON.parse(fs.readFileSync(scenesFile, "utf8")), path.resolve(out)];
   fs.mkdirSync(folder, { recursive: true });
   protocol.handle("http", serve);
   const states = scenes.running ? STATES : Object.fromEntries(Object.keys(scenes).map(name => [name, [name]]));
-  const work = [];
+  const [work, sheets] = [[], []];
   for (const language of (process.env.LANGUAGES || "ru en").split(" ")) {
     for (const theme of (process.env.THEMES || "dark light").split(" ")) {
-      for (const name of names.length ? names : Object.keys(states)) work.push([name, ...[...states[name], [], {}].slice(0, 3).map((part, n) => n ? part : scenes[part]), language, theme, folder]);
+      const all = names.length ? names : Object.keys(states);
+      for (let n = 0; n < all.length; n += 8) sheets.push([`sheet-${language}-${theme}-${n / 8 + 1}`, all.slice(n, n + 8).map(name => `${name}-${language}-${theme}`)]);
+      for (const name of all) work.push([name, ...[...states[name], [], {}].slice(0, 3).map((part, n) => n ? part : scenes[part]), language, theme, folder]);
     }
   }
   const count = work.length;
   await Promise.all(Array.from({ length: 4 }, async () => { while (work.length) await take(...work.shift()); }));
+  for (const [name, pictures] of sheets) await sheet(name, pictures, folder);
   console.log(`${count} pictures, ${failed} faults`);
   app.exit(failed ? 1 : 0);
 });

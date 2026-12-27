@@ -76,6 +76,11 @@ pub fn pause(app: AppHandle, program: State<'_, Program>, until: Option<Seconds>
 }
 
 #[tauri::command(async)]
+pub fn stop(app: AppHandle, program: State<'_, Program>) -> Answer {
+    switch(&app, &program, |desk| desk.stop(now()))
+}
+
+#[tauri::command(async)]
 pub fn resume(app: AppHandle, program: State<'_, Program>) -> Answer {
     switch(&app, &program, |desk| desk.resume(now()))
 }

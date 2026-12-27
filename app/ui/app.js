@@ -106,7 +106,8 @@ const withAnswer = answer => view.picture.sources.filter(one => one.answer === a
 
 function situation() {
   const { pause, running, waiting, sources } = view.picture;
-  if (pause) return running.length ? "ending" : "yours";
+  if (pause && running.length) return pause.stop ? "stopping" : "ending";
+  if (pause) return "yours";
   if (running.length) return "running";
   if (!sources.length) return isBroken() ? "broken" : "welcome";
   // Nothing is known when the only ones that could tell do not answer.
@@ -137,6 +138,7 @@ function showHead() {
     welcome: () => [t.welcome, view.settings_exist ? t.welcomeEdit : t.welcomeText],
     broken: () => [t.broken, t.brokenText],
     ending: () => [t.ending, sure ? t.endingText(count, plan.soon(seconds)) : t.endingUnknown(count)],
+    stopping: () => [t.stopping, t.stoppingText],
     yours: () => [t.yours, ""],
   };
   const [title, lead] = words[state]();
@@ -168,6 +170,8 @@ function showQueue() {
     for (const act of $$(`.${name}`)) act.hidden = !can_pause || !pause || !isOn;
   }
   for (const button of $$("[data-do=extend]")) button.hidden = !pause || plan.isOpen(view.picture);
+  for (const button of $$("[data-do=stop]")) button.hidden = !pause || pause.stop;
+  for (const button of $$(".ending [data-do=resume]")) button.classList.toggle("grow", Boolean(pause?.stop));
   $("#welcome").hidden = sources.length > 0;
   put("#welcome .path", view.settings_file);
   $("#set-up").hidden = sources.length > 0 || view.settings_exist;
@@ -331,6 +335,7 @@ const DOES = {
   "pause": ({ minutes }) => pause(minutes ? now() + Number(minutes) * 60 : null),
   "pause-until": () => pause(Math.round(plan.end())),
   "extend": () => ask("pause", { until: Math.min(view.picture.pause.until + HALF_AN_HOUR, now() + plan.LONGEST) }, t.notChanged),
+  "stop": () => change("stop", {}, t.notChanged),
   "resume": () => change("resume", {}, t.failed.resume),
   "set-up": () => change("set_up", {}, t.setUpFailed),
 };

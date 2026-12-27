@@ -147,6 +147,25 @@ fn until_the_person_goes_on() {
 }
 
 #[test]
+fn running_tests_are_only_stopped_when_asked() {
+    let folder = Folder::new("desk-stop");
+    let (mut watcher, mut desk) = ready(&folder);
+    assert!(desk.stop(NOW).is_err()); // there is no pause
+    desk.pause(None, NOW).unwrap();
+    assert_eq!(desk.picture.pause, pause(NOW, NOW + 12 * HOUR));
+    desk.stop(NOW + 60).unwrap();
+    let stopped = |until| Some(Pause { since: NOW, until: Some(until), stop: true });
+    assert_eq!((desk.picture.pause.clone(), desk.picture.pause_ends), (stopped(NOW + 12 * HOUR), Ends::Person));
+    desk.take(watcher.look(NOW + 70), NOW + 70);
+    desk.pause(Some(NOW + HOUR), NOW + 80).unwrap();
+    assert_eq!(desk.picture.pause, stopped(NOW + HOUR));
+    // The next pause lets them end again.
+    desk.resume(NOW + 90).unwrap();
+    desk.pause(Some(NOW + HOUR), NOW + 100).unwrap();
+    assert_eq!(desk.picture.pause, pause(NOW + 100, NOW + HOUR));
+}
+
+#[test]
 fn what_went_wrong_unseen_is_told_until_it_goes_well() {
     let folder = Folder::new("desk-trouble");
     let (_, mut desk) = ready(&folder);
