@@ -150,7 +150,7 @@ function showHead() {
   $("#queue-lead").title = shares;
   $("#head").classList.toggle("yours", isYours);
   put("#rest", isYours ? counted(hasEnd ? pause.until - now() : now() - pause.since) : "");
-  $("#rest").title = isYours && !hasEnd && pause.until !== null ? t.atMost(clock(pause.until)) : "";
+  $("#rest").title = isYours && pause_ends === "person" ? t.atMost(clock(pause.until)) : "";
 
   const isQuiet = !count && !waiting.length;
   const silent = withAnswer("failed").map(one => one.name).join(", ");

@@ -31,9 +31,9 @@ impl Pause {
         Self { since: self.since.max(until - LONGEST), until: Some(until), ..self.clone() }
     }
 
-    /// Anything but a whole and valid file is no pause.
+    /// Read as those read it who start tests: an editor's byte order mark is allowed, and `stop` may be missing.
     pub fn parse(text: &str) -> Option<Self> {
-        let file: Value = serde_json::from_str(text).ok()?;
+        let file: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
         if file.get("protocol")?.as_u64()? != 1 {
             return None;
         }
@@ -42,12 +42,13 @@ impl Pause {
             Value::Null => None,
             value => Some(utc::parse(value.as_str()?)?),
         };
-        let stop = file.get("stop")?.as_bool()?;
+        let stop = file.get("stop") == Some(&Value::Bool(true));
         until.is_none_or(|until| until > since).then_some(Self { since, until, stop })
     }
 
-    pub fn holds(&self, now: Seconds) -> bool {
-        self.until.is_none_or(|until| now < until)
+    /// When it is over for everybody who reads it.
+    pub fn end(&self) -> Seconds {
+        self.until.unwrap_or(Seconds::MAX).min(self.since + LONGEST)
     }
 
     fn to_text(&self) -> io::Result<String> {
@@ -73,11 +74,16 @@ pub enum PauseStore {
 
 impl PauseStore {
     pub fn read(&self, now: Seconds) -> Option<Pause> {
+        self.look(now).unwrap_or_default()
+    }
+
+    /// An error: nobody can tell now, as another program holds the file.
+    pub fn look(&self, now: Seconds) -> io::Result<Option<Pause>> {
         let pause = match self {
-            Self::File(path) => read_file(path),
+            Self::File(path) => read_file(path)?,
             Self::Memory(pause) => pause.clone(),
         };
-        pause.filter(|pause| pause.holds(now))
+        Ok(pause.filter(|pause| now < pause.end()))
     }
 
     pub fn write(&mut self, pause: &Pause) -> io::Result<()> {
@@ -103,11 +109,14 @@ impl PauseStore {
 }
 
 /// Opened so that others may read, write and delete it meanwhile, which is what the standard library asks Windows for.
-fn read_file(path: &Path) -> Option<Pause> {
-    if !fs::symlink_metadata(path).ok()?.is_file() {
-        return None;
+fn read_file(path: &Path) -> io::Result<Option<Pause>> {
+    match fs::symlink_metadata(path) {
+        Ok(found) if found.is_file() => {}
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => return Ok(None),
     }
-    let mut text = String::new();
-    let size = File::open(path).ok()?.take(MAX_BYTES + 1).read_to_string(&mut text).ok()?;
-    (size as u64 <= MAX_BYTES).then(|| Pause::parse(&text))?
+    let mut bytes = Vec::new();
+    File::open(path)?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    let text = String::from_utf8(bytes).ok().filter(|text| text.len() as u64 <= MAX_BYTES);
+    Ok(text.and_then(|text| Pause::parse(&text)))
 }

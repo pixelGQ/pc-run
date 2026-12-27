@@ -18,7 +18,7 @@ fn written_whole_in_the_agreed_form() {
     assert_eq!(folder.names(), ["pause.json"]);
     // The next one takes its place.
     store.write(&Pause::new(T, None, true)).unwrap();
-    assert_eq!(store.read(T + 1_000_000), Some(Pause { since: T, until: None, stop: true }));
+    assert_eq!(store.read(T + 1_000), Some(Pause { since: T, until: None, stop: true }));
     assert_eq!(folder.names(), ["pause.json"]);
 }
 
@@ -41,13 +41,11 @@ fn a_broken_file_is_no_pause() {
         "{".into(),
         "[]".into(),
         "null".into(),
-        format!(r#"{{"protocol":1,{since},"until":null}}"#),
         format!(r#"{{"protocol":1,{since},"stop":false}}"#),
         format!(r#"{{"protocol":2,{since},"until":null,"stop":false}}"#),
         format!(r#"{{"protocol":1,{since},"until":"later","stop":false}}"#),
         format!(r#"{{"protocol":1,{since},"until":"2026-12-23T08:26:40+03:00","stop":false}}"#),
         format!(r#"{{"protocol":1,{since},"until":"2026-12-23T04:26:39Z","stop":false}}"#),
-        format!(r#"{{"protocol":1,{since},"until":null,"stop":0}}"#),
         format!(r#"{{"protocol":1,{since},"until":null,"stop":false,"more":"{}"}}"#, "x".repeat(5000)),
     ] {
         fs::write(folder.0.join("pause.json"), &text).unwrap();
@@ -58,6 +56,23 @@ fn a_broken_file_is_no_pause() {
     fs::write(folder.0.join("pause.json"), format!(r#"{{"protocol":1,{since},"until":null,"stop":false,"more":1}}"#))
         .unwrap();
     assert!(store.read(T).is_some());
+}
+
+#[test]
+fn one_written_by_hand_counts_as_for_those_who_start_tests() {
+    let folder = Folder::new("hand");
+    let store = PauseStore::File(folder.0.join("pause.json"));
+    let since = r#""protocol":1,"since":"2026-12-23T04:26:40Z""#;
+    for (text, until) in [
+        (format!("{{{since},\"until\":\"2026-12-23T05:26:40Z\"}}"), T + 3600),
+        (format!("\u{feff}{{{since},\"until\":\"2026-12-23T05:26:40Z\",\"stop\":false}}"), T + 3600),
+        // Nobody waits for more than twelve hours.
+        (format!("{{{since},\"until\":null}}"), T + 12 * 3600),
+        (format!("{{{since},\"until\":\"2026-12-30T04:26:40Z\"}}"), T + 12 * 3600),
+    ] {
+        fs::write(folder.0.join("pause.json"), &text).unwrap();
+        assert!(store.read(until - 1).is_some_and(|pause| !pause.stop) && store.read(until).is_none(), "{text}");
+    }
 }
 
 #[test]

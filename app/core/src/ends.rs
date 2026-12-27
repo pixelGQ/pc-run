@@ -20,22 +20,28 @@ pub enum Ends {
     Game,
 }
 
-/// It counts for the pause with this end, and for no other.
+/// Kept in the program's own file.
 #[derive(Default)]
 pub struct Known {
     /// None in the demo.
     file: Option<PathBuf>,
+    /// It counts for the pause with this end, and for no other.
     pause: Option<(Seconds, Ends)>,
+    /// The game during which the tests go on, because its pause was ended before it.
+    refused: Option<u32>,
 }
 
 impl Known {
     pub fn load(file: PathBuf) -> Self {
-        let pause = fs::read_to_string(&file).ok().and_then(|text| parse(&text));
-        Self { file: Some(file), pause }
+        let text = fs::read_to_string(&file).unwrap_or_default();
+        let kept: Value = serde_json::from_str(&text).unwrap_or_default();
+        let until = kept["until"].as_str().and_then(utc::parse);
+        let refused = kept["refused"].as_u64().and_then(|game| game.try_into().ok());
+        Self { file: Some(file), pause: until.zip(Ends::deserialize(&kept["ends"]).ok()), refused }
     }
 
     pub fn made_up(until: Seconds, ends: Ends) -> Self {
-        Self { file: None, pause: Some((until, ends)) }
+        Self { pause: Some((until, ends)), ..Self::default() }
     }
 
     pub fn of(&self, pause: Option<&Pause>) -> Ends {
@@ -43,26 +49,40 @@ impl Known {
         self.pause.filter(|(time, _)| Some(*time) == until).map_or(Ends::Time, |(_, ends)| ends)
     }
 
+    /// The end that the pause of a game has in the file.
+    pub fn of_game(&self) -> Option<Seconds> {
+        self.pause.filter(|(_, ends)| *ends == Ends::Game).map(|(until, _)| until)
+    }
+
+    pub fn forget_game(&mut self) {
+        self.keep(self.pause.filter(|(_, ends)| *ends != Ends::Game), self.refused);
+    }
+
+    pub fn is_refused(&self, game: u32) -> bool {
+        self.refused == Some(game)
+    }
+
+    pub fn set(&mut self, pause: Option<(Seconds, Ends)>) {
+        self.keep(pause.filter(|(_, ends)| *ends != Ends::Time), self.refused);
+    }
+
+    pub fn refuse(&mut self, game: Option<u32>) {
+        self.keep(self.pause, game);
+    }
+
     /// Trouble with the file is none: only a new start of the program would not know it.
-    pub fn set(&mut self, until: Seconds, ends: Ends) {
-        if ends == Ends::Time {
-            return self.forget();
+    fn keep(&mut self, pause: Option<(Seconds, Ends)>, refused: Option<u32>) {
+        if (pause, refused) == (self.pause, self.refused) {
+            return;
         }
-        self.pause = Some((until, ends));
-        if let (Some(file), Ok(time)) = (&self.file, utc::format(until)) {
-            let _ = files::replace(file, &format!("{}\n", json!({ "until": time, "ends": ends })));
-        }
+        (self.pause, self.refused) = (pause, refused);
+        let Some(file) = &self.file else { return };
+        let (until, ends) = pause.unzip();
+        let until = until.and_then(|until| utc::format(until).ok());
+        let _ = if until.is_none() && refused.is_none() {
+            files::remove(file)
+        } else {
+            files::replace(file, &format!("{}\n", json!({ "until": until, "ends": ends, "refused": refused })))
+        };
     }
-
-    pub fn forget(&mut self) {
-        self.pause = None;
-        if let Some(file) = &self.file {
-            let _ = files::remove(file);
-        }
-    }
-}
-
-fn parse(text: &str) -> Option<(Seconds, Ends)> {
-    let file: Value = serde_json::from_str(text).ok()?;
-    Some((utc::parse(file.get("until")?.as_str()?)?, Ends::deserialize(file.get("ends")?).ok()?))
 }

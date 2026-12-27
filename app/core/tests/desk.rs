@@ -166,11 +166,19 @@ fn running_tests_are_only_stopped_when_asked() {
     assert_eq!(desk.picture.pause, pause(NOW + 100, NOW + HOUR));
 }
 
-/// A look at the files and the word whether a game runs, as the program does it every few seconds.
+/// The number of a game in Steam.
+const GAME: u32 = 7;
+
+/// A look at the files and the word which game runs, as the program does it every few seconds.
 fn look(watcher: &mut Watcher, desk: &mut Desk, playing: bool, now: i64) -> (Option<Pause>, Ends) {
     desk.take(watcher.look(now), now);
-    desk.play(playing, now);
+    desk.play(playing.then_some(GAME), now);
     (desk.picture.pause.clone(), desk.picture.pause_ends)
+}
+
+/// Its pause reaches half an hour ahead of the look that has written it.
+fn of_a_game(since: i64, written: i64) -> (Option<Pause>, Ends) {
+    (pause(since, written + HOUR / 2), Ends::Game)
 }
 
 #[test]
@@ -179,63 +187,102 @@ fn a_game_brings_its_pause_and_takes_it_away() {
     let (mut watcher, mut desk) = ready(&folder);
     let mut look = |desk: &mut Desk, playing, now| look(&mut watcher, desk, playing, now);
     assert_eq!(look(&mut desk, false, NOW), (None, Ends::Time));
-    assert_eq!(look(&mut desk, true, NOW + 10), (pause(NOW + 10, NOW + 10 + 12 * HOUR), Ends::Game));
-    assert_eq!(look(&mut desk, true, NOW + 20), (pause(NOW + 10, NOW + 10 + 12 * HOUR), Ends::Game));
-    assert_eq!(look(&mut desk, false, NOW + 30), (None, Ends::Time));
+    assert_eq!(look(&mut desk, true, NOW + 10), of_a_game(NOW + 10, NOW + 10));
+    assert_eq!(look(&mut desk, true, NOW + 300), of_a_game(NOW + 10, NOW + 10));
+    assert_eq!(look(&mut desk, true, NOW + 310), of_a_game(NOW + 10, NOW + 310));
+    assert_eq!(look(&mut desk, false, NOW + 320), (None, Ends::Time));
     assert!(!folder.0.join("pause.json").exists() && !folder.0.join("pause-ends.json").exists());
 
     // The program starts anew during a game, and still knows whose pause it is.
-    look(&mut desk, true, NOW + 40);
+    look(&mut desk, true, NOW + 400);
     let mut desk = Desk::new(&folder.0.join("settings.json"));
-    assert_eq!(look(&mut desk, true, NOW + 50).1, Ends::Game);
+    assert_eq!(look(&mut desk, true, NOW + 410).1, Ends::Game);
     let mut desk = Desk::new(&folder.0.join("settings.json"));
-    assert_eq!(look(&mut desk, false, NOW + 60), (None, Ends::Time));
+    assert_eq!(look(&mut desk, false, NOW + 420), (None, Ends::Time));
 
     // When the program ends, nobody would end it later.
-    look(&mut desk, true, NOW + 70);
-    desk.leave(NOW + 71);
+    look(&mut desk, true, NOW + 430);
+    desk.leave(NOW + 431);
     assert!(!folder.0.join("pause.json").exists());
 }
 
 #[test]
-fn a_game_leaves_the_persons_choice_alone() {
+fn a_game_leaves_the_persons_pause_alone_until_it_runs_out() {
     let folder = Folder::new("desk-game-person");
     let (mut watcher, mut desk) = ready(&folder);
     let mut look = |desk: &mut Desk, playing, now| look(&mut watcher, desk, playing, now);
-    // Their own pause outlives the game, and the program.
     desk.pause(None, NOW).unwrap();
     assert_eq!(look(&mut desk, true, NOW + 10), (pause(NOW, NOW + 12 * HOUR), Ends::Person));
     assert_eq!(look(&mut desk, false, NOW + 20), (pause(NOW, NOW + 12 * HOUR), Ends::Person));
     desk.leave(NOW + 21);
     assert!(folder.0.join("pause.json").exists());
     desk.resume(NOW + 22).unwrap();
-    // It runs out in the middle of a game: then that of the game follows.
+    // One that runs out during a game goes over into that of the game, before a test can start in between.
     desk.pause(Some(NOW + 100), NOW + 30).unwrap();
-    assert_eq!(look(&mut desk, true, NOW + 40).1, Ends::Time);
-    assert_eq!(look(&mut desk, true, NOW + 100), (pause(NOW + 100, NOW + 100 + 12 * HOUR), Ends::Game));
-    // They go on with the tests during the game.
-    desk.resume(NOW + 110).unwrap();
-    assert_eq!(look(&mut desk, true, NOW + 120).0, None);
-    // They make a pause during the game: it is theirs.
+    assert_eq!(look(&mut desk, true, NOW + 54), (pause(NOW + 30, NOW + 100), Ends::Time));
+    assert_eq!(look(&mut desk, true, NOW + 55), of_a_game(NOW + 30, NOW + 55));
+    // One that they make during the game is theirs.
     desk.pause(Some(NOW + HOUR), NOW + 130).unwrap();
-    assert_eq!(look(&mut desk, false, NOW + 140).0, pause(NOW + 130, NOW + HOUR));
-    desk.resume(NOW + 150).unwrap();
-    assert_eq!(look(&mut desk, true, NOW + 160).1, Ends::Game); // the next game
+    assert_eq!(look(&mut desk, false, NOW + 140), (pause(NOW + 30, NOW + HOUR), Ends::Time));
 }
 
 #[test]
-fn a_forgotten_game_does_not_hold_the_tests_for_days() {
-    let folder = Folder::new("desk-game-forgotten");
+fn a_game_that_lasts() {
+    let folder = Folder::new("desk-game-lasts");
     let (mut watcher, mut desk) = ready(&folder);
-    let mut look = |playing, now| look(&mut watcher, &mut desk, playing, now);
-    look(true, NOW);
-    assert_eq!(look(true, NOW + 12 * HOUR).0, None);
-    assert_eq!(look(true, NOW + 13 * HOUR).0, None);
-    look(false, NOW + 14 * HOUR);
-    look(true, NOW + 15 * HOUR);
-    // Somebody else removes its file: that is an answer, too.
+    look(&mut watcher, &mut desk, true, NOW);
+    // The PC sleeps in the middle of the game.
+    let mut now = NOW + 11 * HOUR;
+    assert_eq!(look(&mut watcher, &mut desk, true, now), of_a_game(now, now));
+    // A forgotten one does not hold the tests for days.
+    for _ in 0..12 * 60 - 2 {
+        now += 60;
+        desk.play(Some(GAME), now);
+        assert_eq!(desk.picture.pause_ends, Ends::Game);
+    }
+    desk.play(Some(GAME), now + 60);
+    assert_eq!(desk.picture.pause, None);
+    desk.play(Some(GAME), now + 70);
+    assert_eq!(desk.picture.pause, None);
+}
+
+#[test]
+fn tests_that_go_on_during_a_game_go_on_until_the_next_one() {
+    let folder = Folder::new("desk-game-refused");
+    let (mut watcher, mut desk) = ready(&folder);
+    look(&mut watcher, &mut desk, true, NOW);
+    desk.resume(NOW + 5).unwrap();
+    assert_eq!(look(&mut watcher, &mut desk, true, NOW + 10).0, None);
+    // After a new start of the program, too.
+    let mut desk = Desk::new(&folder.0.join("settings.json"));
+    assert_eq!(look(&mut watcher, &mut desk, true, NOW + 20).0, None);
+    // Another game comes right after it.
+    desk.play(Some(GAME + 1), NOW + 30);
+    assert_eq!(desk.picture.pause_ends, Ends::Game);
+    // Somebody else removes the file before its end: that is an answer, too.
     fs::remove_file(folder.0.join("pause.json")).unwrap();
-    assert_eq!(look(true, NOW + 15 * HOUR + 10).0, None);
+    for now in [NOW + 40, NOW + 2 * HOUR] {
+        desk.play(Some(GAME + 1), now);
+        assert!(!folder.0.join("pause.json").exists());
+    }
+    desk.play(None, NOW + 2 * HOUR + 10);
+    desk.play(Some(GAME + 1), NOW + 2 * HOUR + 20);
+    assert!(folder.0.join("pause.json").exists());
+}
+
+#[test]
+fn a_broken_settings_file_leaves_a_pause_in_the_persons_hands() {
+    let folder = Folder::new("desk-broken-settings");
+    let (mut watcher, mut desk) = ready(&folder);
+    desk.pause(Some(NOW + HOUR), NOW).unwrap();
+    desk.set_pause_while_playing(false).unwrap();
+    look(&mut watcher, &mut desk, true, NOW + 10);
+    fs::write(folder.0.join("settings.json"), "{").unwrap();
+    assert_eq!(look(&mut watcher, &mut desk, true, NOW + 20).0, pause(NOW, NOW + HOUR));
+    assert!(desk.picture.can_pause && desk.settings.problems == ["settings.json"]);
+    desk.resume(NOW + 21).unwrap();
+    // What was switched off stays so.
+    assert_eq!(look(&mut watcher, &mut desk, true, NOW + 30).0, None);
 }
 
 #[test]
@@ -268,22 +315,27 @@ fn a_game_whose_pause_cannot_be_written_is_told() {
     let (mut watcher, mut desk) = ready(&folder);
     fs::create_dir(folder.0.join("pause.json")).unwrap();
     assert_eq!(look(&mut watcher, &mut desk, true, NOW).0, None);
-    assert_eq!(desk.trouble, Some("pause"));
+    assert_eq!(desk.trouble(), Some("pause"));
+    look(&mut watcher, &mut desk, false, NOW + 10);
+    assert_eq!(desk.trouble(), None); // the game is over
+    look(&mut watcher, &mut desk, true, NOW + 20);
     fs::remove_dir(folder.0.join("pause.json")).unwrap();
-    assert_eq!(look(&mut watcher, &mut desk, true, NOW + 10).1, Ends::Game);
-    assert_eq!(desk.trouble, None);
+    assert_eq!(look(&mut watcher, &mut desk, true, NOW + 30).1, Ends::Game);
+    assert_eq!(desk.trouble(), None);
 }
 
 #[test]
 fn what_went_wrong_unseen_is_told_until_it_goes_well() {
     let folder = Folder::new("desk-trouble");
-    let (_, mut desk) = ready(&folder);
+    let (mut watcher, mut desk) = ready(&folder);
     fs::create_dir(folder.0.join("pause.json")).unwrap();
     assert!(desk.pause(None, NOW).is_err() && desk.picture.pause.is_none());
     desk.trouble = Some("pause");
+    look(&mut watcher, &mut desk, false, NOW + 10);
+    assert_eq!(desk.trouble(), Some("pause"));
     fs::remove_dir(folder.0.join("pause.json")).unwrap();
-    desk.pause(None, NOW).unwrap();
-    assert_eq!(desk.trouble, None);
+    desk.pause(None, NOW + 20).unwrap();
+    assert_eq!(desk.trouble(), None);
 }
 
 #[test]

@@ -46,20 +46,21 @@ file that is read-only or held by another program is left alone, and the view sa
 While it is valid, start no test. Running ones end normally with `stop` as `false`; with `true` they are stopped at once. That is
 what "Stop them now" writes, a button that is there while the last ones end, so look at the file again as long as tests run. A time that has
 passed or a file that cannot be read is no pause. This program always writes an end, 1 minute to 12 hours away; a reader should also let a
-file with `until` as `null` or a later end count for no more than 12 hours after `since`.
+file with `until` as `null` or a later end count for no more than 12 hours after `since`, and take one without `stop` as `false`.
 The program writes the file whole and moves it into place, and removes it when the PC is given back.
 
-"Until I go on" and a game are written as 12 hours. That something else ends them stands only in the program's own `pause-ends.json`
-beside the settings.
+"Until I go on" is written as 12 hours. A game is written as 30 minutes, anew every five while it runs, with the same `since`: should the
+program be killed, the tests go on by themselves. What really ends a pause stands only in the program's own `pause-ends.json` beside the
+settings.
 
 A game is what Steam says it runs: the program reads two numbers of Steam in the registry every few seconds and changes nothing there. That
-includes tools started from Steam. The pause ends with the game or with this program. One that you set yourself stays as you set it, and
-when you let the tests go on during a game, they do until the next one.
+includes tools started from Steam. The pause ends with the game, with this program, or after 12 hours of play. One that you set yourself stays
+as you set it; should it run out during a game, that of the game follows. When you let the tests go on during a game, they do until the next one.
 
 ## Install and remove
 
 Run the installer; it is for the current user only and not signed, so SmartScreen asks once (More info, Run anyway).
-Silently: `"Test Queue_0.5.0_x64-setup.exe" /S`. To remove everything, the settings included:
+Silently: `"Test Queue_0.5.1_x64-setup.exe" /S`. To remove everything, the settings included:
 
 ```bat
 "%LOCALAPPDATA%\Test Queue\uninstall.exe" /S /DELETEAPPDATA

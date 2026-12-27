@@ -46,7 +46,7 @@ fn picture(settings: &Settings, name: &str, scene: &Value) -> Value {
         let facts = readers.iter_mut().map(|reader| reader.read(look, now));
         let mut sources: Vec<_> = settings.sources.iter().cloned().zip(facts).collect();
         let memory = Memory { total_mb: 32_600, free_mb: look["free_mb"].as_u64().expect("free_mb") };
-        let pause = Pause::parse(&look["pause"].to_string()).filter(|pause| pause.holds(now));
+        let pause = Pause::parse(&look["pause"].to_string()).filter(|pause| now < pause.end());
         let around = Around { memory: Some(memory), busy: None, paused: pause.is_some() };
         let today = Some(watch.see(now, Zone(0), &mut sources, around));
         let memory = Facts { memory: Some(memory), ..Facts::only(Answer::On) };

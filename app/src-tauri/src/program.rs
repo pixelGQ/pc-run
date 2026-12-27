@@ -80,12 +80,12 @@ pub fn watch(app: AppHandle, asked: Receiver<Ask>, scene: Option<Scene>, quiet: 
         let mut first = true;
         loop {
             let look = watcher.look(now());
-            let playing = !program.demo && steam::plays();
+            let game = if program.demo { None } else { steam::plays() };
             {
                 let mut desk = program.desk();
                 desk.take(look, now());
                 if !program.demo {
-                    desk.play(playing, now());
+                    desk.play(game, now());
                 }
             }
             tray::show(&app);

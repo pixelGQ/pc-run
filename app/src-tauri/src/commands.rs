@@ -39,7 +39,7 @@ type Answer = Result<View, Failed>;
 fn answer(program: &Program) -> Answer {
     let (picture, settings, trouble) = {
         let desk = program.desk();
-        (desk.picture.clone(), desk.settings.clone(), desk.trouble)
+        (desk.picture.clone(), desk.settings.clone(), desk.trouble())
     };
     if picture.now == 0 {
         return Err(Failed);

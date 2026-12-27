@@ -51,6 +51,7 @@ const STATES = {
   "plan-keys": ["idle", ["press [data-page=plan]", "focus #edge", "key ArrowUp", "key ArrowUp", "wait 500", "say `two steps: ${word('#offer-until')}`"]],
   "plan-began": ["running", ["press [data-page=plan]", "say word('#offer-until')", "press #offer-until fluent-button", "say `${calls.at(-1)}, ends ${new Date(view.picture.pause.until * 1000).toISOString().slice(11, 19)}`", "wait 600"]],
   "plan-paused": ["paused", ["press [data-page=plan]"]],
+  "plan-ended-by-key": ["paused", ["press [data-page=plan]", "focus #edge", "key ArrowRight", "press #plan [data-do=resume]", "wait 900", "say `${calls.at(-1)}, pause: ${view.picture.pause}`"]],
   "plan-paused-pulled": ["paused", ["press [data-page=plan]", "say word('#plan-lead')", "hold #edge", "pull -40", "say `in the hand: ${word('#plan-lead')}, asked for: ${calls.at(-1) ?? 'nothing'}`", "release", "wait 600", "say `let go: ${word('#plan-lead')}, ${calls.at(-1)}`"]],
   "plan-open": ["open", ["press [data-page=plan]"]],
   "plan-playing": ["playing", ["press [data-page=plan]"]],
@@ -153,7 +154,7 @@ async function take(name, scene, steps = [], { fails = false, ...changes } = {},
   await send("Runtime.addBinding", { name: "fitted" });
   await send("Emulation.setTimezoneOverride", { timezoneId: "UTC" });
   await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: theme }] });
-  const view = changed({ picture: scene, language, language_choice: "auto", version: "0.5.0", demo: false, settings_file: "C:\\Users\\me\\AppData\\Roaming\\local.test-queue.tray\\settings.json",
+  const view = changed({ picture: scene, language, language_choice: "auto", version: "0.5.1", demo: false, settings_file: "C:\\Users\\me\\AppData\\Roaming\\local.test-queue.tray\\settings.json",
     settings_exist: true, problems: [], trouble: null, autostart: true, pause_while_playing: true }, changes);
   await send("Page.addScriptToEvaluateOnNewDocument", { source: `(${program})(${JSON.stringify(view)}, ${fails})` });
   await resize(420);

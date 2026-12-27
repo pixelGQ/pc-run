@@ -110,6 +110,7 @@ function bring(group, list) {
 
 function draw() {
   const { running, waiting, recent, pause } = view.picture;
+  const isEndless = pause !== null && isOpen(view.picture);
   const x = along(seen);
   const projects = lanes();
   const bottom = TOP + Math.max(2, projects.length) * LANE;
@@ -146,7 +147,7 @@ function draw() {
       x: round(from), y: top(lane), width: round(width), height: BAR, rx: round(Math.min(4, width / 2)) }];
   };
   const shapes = [];
-  const [a, b] = [x(seen.a), pause && isOpen(view.picture) ? WIDTH + 8 : x(seen.b)];
+  const [a, b] = [x(seen.a), isEndless ? WIDTH + 8 : x(seen.b)];
   if (ownsTime()) {
     shapes.push({ key: "mine", tag: "rect", class: pause ? "mine on" : "mine", x: round(a), y: TOP, width: round(Math.max(0, b - a)), height: bottom - TOP, rx: 6 });
   }
@@ -156,7 +157,8 @@ function draw() {
     shapes.push(...block(job, job.since, now(), "ran"));
   }
   const begins = starts(ownsTime() ? seen.b : now());
-  waiting.forEach((job, n) => shapes.push(...block(job, begins[n], begins[n] + (job.expected ?? UNKNOWN), "next")));
+  // Behind a pause without an end nobody knows when they begin.
+  if (!isEndless) waiting.forEach((job, n) => shapes.push(...block(job, begins[n], begins[n] + (job.expected ?? UNKNOWN), "next")));
   const [begin, end] = [Math.max(a, LEFT), Math.min(b, WIDTH)];
   if (ownsTime() && end - begin > 72) {
     const [middle, centre] = [round((begin + end) / 2), TOP + (bottom - TOP) / 2];
@@ -171,7 +173,7 @@ function draw() {
     svg.setAttribute("viewBox", box);
     svg.setAttribute("height", bottom);
   }
-  edge.hidden = !ownsTime() || Boolean(pause && isOpen(view.picture));
+  edge.hidden = !ownsTime() || isEndless;
   edge.style.left = `${round(x(seen.b))}px`;
   edge.style.height = `${bottom - TOP}px`;
 }
@@ -235,7 +237,7 @@ let later = 0;
 async function done() {
   clearTimeout(later);
   if (wish === null) return;
-  await write(wish);
+  if (view.picture.pause) await write(wish); // else it has been ended meanwhile, and must not begin again
   wish = null;
   show();
 }

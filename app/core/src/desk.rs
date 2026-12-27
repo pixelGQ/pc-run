@@ -24,6 +24,13 @@ use std::thread;
 
 /// So long a pause can still take. All have an end, so that a forgotten one does not hold the tests for days.
 const LENGTHS: RangeInclusive<Seconds> = 60..=LONGEST;
+/// The pause of a game reaches only so far ahead, and is written anew when so much of it is gone. So the tests go on by themselves when
+/// this program is no longer there to end it.
+const GAME: Seconds = 30 * 60;
+const RENEWED: Seconds = 5 * 60;
+/// During a game its pause takes the place of another one so long before the end of that: a few looks, and the time for which others
+/// remember what they read in the file.
+const SOON: Seconds = 45;
 /// The history keeps so many days, and at most so many bytes for each; a busy day needs a tenth of that.
 const DAYS: usize = 30;
 const DAY_BYTES: u64 = 4 * 1024 * 1024;
@@ -79,7 +86,12 @@ impl Watcher {
     /// The settings file counts anew each time, so a change in it needs no new start.
     pub fn look(&mut self, now: Seconds) -> Look {
         if let Some(file) = &self.file {
-            let settings = Settings::load(file);
+            let mut settings = Settings::load(file);
+            if settings.is_unreadable() {
+                // Until it is right again, a pause must stay in the person's hands.
+                settings.pause_file.clone_from(&self.settings.pause_file);
+                settings.pause_readers_installed = self.settings.pause_readers_installed;
+            }
             if settings.sources != self.settings.sources {
                 self.sources = settings.sources.iter().map(connect).collect();
             }
@@ -113,20 +125,15 @@ pub struct Desk {
     pub picture: Picture,
     pause: PauseStore,
     ends: Known,
-    game: Game,
+    choices: Choices,
     /// What failed while no page was there to say so: `pause` or `resume`.
     pub trouble: Option<&'static str>,
-    choices: Choices,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Game {
-    None,
-    /// One runs without a pause of its own, because the person has set one or it is just beginning.
-    Runs,
-    Paused,
-    /// Its pause was ended before it. There is no other until the next game.
-    Refused,
+    /// The same for the pause of a game, as of the last look.
+    game_trouble: Option<&'static str>,
+    /// The game that ran at the last look, by its number, and for how long it has been running while the PC was awake.
+    game: Option<u32>,
+    played: Seconds,
+    looked: Seconds,
 }
 
 impl Desk {
@@ -140,7 +147,8 @@ impl Desk {
         let language = choices.read().map(|chosen| chosen.language).unwrap_or_default();
         let settings = Settings { language, ..Settings::default() };
         let (picture, pause) = (Picture::default(), PauseStore::Memory(None));
-        Self { settings, picture, pause, ends: Known::default(), game: Game::None, trouble: None, choices }
+        let (ends, trouble, game_trouble, game) = (Known::default(), None, None, None);
+        Self { settings, picture, pause, ends, choices, trouble, game_trouble, game, played: 0, looked: 0 }
     }
 
     pub fn demo(scene: Scene, now: Seconds, language: Language) -> Self {
@@ -156,8 +164,9 @@ impl Desk {
         if look.settings.pause_file != self.settings.pause_file {
             self.pause = look.settings.pause_file.clone().map_or(PauseStore::Memory(None), PauseStore::File);
         }
-        let Chosen { language, pause_while_playing } = self.choices.read().unwrap_or(Chosen::from(&self.settings));
-        self.settings = Settings { language, pause_while_playing, ..look.settings };
+        let chosen = self.choices.read().unwrap_or(Chosen::from(&self.settings));
+        let pause_while_playing = chosen.pause_while_playing.unwrap_or(self.settings.pause_while_playing);
+        self.settings = Settings { language: chosen.language, pause_while_playing, ..look.settings };
         self.picture = look.picture;
         self.show_pause(now);
     }
@@ -181,7 +190,7 @@ impl Desk {
         }
         let pause = self.pause.read(now).unwrap_or(Pause::new(now, None, false));
         self.pause.write(&pause.ending(until))?;
-        self.ends.set(until, ends);
+        self.ends.set(Some((until, ends)));
         self.trouble = None;
         self.show_pause(now);
         Ok(())
@@ -198,50 +207,56 @@ impl Desk {
 
     pub fn resume(&mut self, now: Seconds) -> io::Result<()> {
         self.end_pause(now)?;
-        if self.game != Game::None {
-            self.game = Game::Refused;
-        }
+        self.ends.refuse(self.game);
         Ok(())
     }
 
     fn end_pause(&mut self, now: Seconds) -> io::Result<()> {
         self.may_pause()?;
         self.pause.remove()?;
-        self.ends.forget();
+        self.ends.set(None);
         self.trouble = None;
         self.show_pause(now);
         Ok(())
+    }
+
+    pub fn trouble(&self) -> Option<&'static str> {
+        self.trouble.or(self.game_trouble)
     }
 
     fn may_pause(&self) -> io::Result<()> {
         if self.settings.can_pause() { Ok(()) } else { Err(io::ErrorKind::PermissionDenied.into()) }
     }
 
-    /// Told at every look whether a game runs. While one does there is a pause, which ends with the game. One that the person set is
-    /// left alone, and so are the tests that they let go on during a game.
-    pub fn play(&mut self, playing: bool, now: Seconds) {
-        let pause = self.pause.read(now);
+    /// Told at every look which game runs. While one does there is a pause, which ends with the game. The person's own is left alone until
+    /// it runs out, and so are the tests when they have let them go on during this game.
+    pub fn play(&mut self, game: Option<u32>, now: Seconds) {
+        // Looks are some seconds apart; a longer time between two of them the PC was asleep.
+        let passed = (now - self.looked).clamp(0, 60);
+        self.played = if game.is_some() && game == self.game { self.played + passed } else { 0 };
+        (self.game, self.looked) = (game, now);
+        let Ok(pause) = self.pause.look(now) else { return };
         let is_ours = self.ends.of(pause.as_ref()) == Ends::Game;
-        self.game = match self.game {
-            _ if !playing => Game::None,
-            _ if is_ours => Game::Paused, // also after a new start of the program
-            // It ran out, or somebody removed it.
-            Game::Paused if pause.is_none() => Game::Refused,
-            Game::Refused => Game::Refused,
-            _ => Game::Runs,
-        };
-        let is_wanted = playing && self.settings.pause_while_playing && self.settings.can_pause();
-        let (what, done) = if is_wanted && pause.is_none() && self.game == Game::Runs {
-            ("pause", self.pause_until(now + LONGEST, Ends::Game, now).map(|()| Game::Paused))
-        } else if is_ours && !is_wanted {
-            ("resume", self.end_pause(now).map(|()| if playing { Game::Runs } else { Game::None }))
-        } else {
-            return;
-        };
-        match done {
-            Ok(game) => self.game = game,
-            Err(_) => self.trouble = Some(what),
+
+        // Its file is gone before its end: somebody has let the tests go on.
+        let is_ended = pause.is_none() && self.ends.of_game().is_some_and(|until| now < until);
+        if !is_ours {
+            self.ends.forget_game();
         }
+        let is_refused = game.is_some_and(|game| self.ends.is_refused(game)) || is_ended || self.played >= LONGEST;
+        self.ends.refuse(game.filter(|_| is_refused));
+
+        let is_wanted = game.is_some() && !is_refused && self.settings.pause_while_playing && self.settings.can_pause();
+        let left = pause.map_or(0, |pause| pause.end() - now);
+        let is_due = left <= if is_ours { GAME - RENEWED } else { SOON };
+        let (what, done) = if is_wanted && is_due {
+            ("pause", self.pause_until(now + GAME, Ends::Game, now))
+        } else if is_ours && !is_wanted {
+            ("resume", self.end_pause(now))
+        } else {
+            ("", Ok(()))
+        };
+        self.game_trouble = done.is_err().then_some(what);
     }
 
     /// Before the program ends: nobody would be there to end the pause of a game.

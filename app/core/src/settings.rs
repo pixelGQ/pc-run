@@ -169,6 +169,10 @@ impl Settings {
         Self { problems: vec!["settings.json".into()], ..Self::default() }
     }
 
+    pub fn is_unreadable(&self) -> bool {
+        self.problems == Self::unreadable().problems
+    }
+
     /// A first file: one status folder, and nothing else to know.
     pub fn starter(folder: &Path, language: Language) -> String {
         let file = json!({

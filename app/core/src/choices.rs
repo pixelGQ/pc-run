@@ -17,12 +17,13 @@ const WHILE_PLAYING: &str = "pause_while_playing";
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Chosen {
     pub language: Language,
-    pub pause_while_playing: bool,
+    /// None: there is no settings file that says it.
+    pub pause_while_playing: Option<bool>,
 }
 
 impl From<&Settings> for Chosen {
     fn from(settings: &Settings) -> Self {
-        Self { language: settings.language, pause_while_playing: settings.pause_while_playing }
+        Self { language: settings.language, pause_while_playing: Some(settings.pause_while_playing) }
     }
 }
 
@@ -45,7 +46,7 @@ impl Choices {
         Ok(match self {
             Self::Files { settings, own } => match settings::load(settings)? {
                 Some((text, _)) => Chosen::from(&Settings::parse(&text)),
-                None => Chosen::from(&Settings::load(own)),
+                None => Chosen { language: Settings::load(own).language, pause_while_playing: None },
             },
             Self::Memory(chosen) => *chosen,
         })
@@ -77,7 +78,7 @@ impl Choices {
             Self::Files { settings, .. } if change(settings, WHILE_PLAYING, &on.into())? => Ok(()),
             Self::Files { .. } => Err(io::ErrorKind::NotFound.into()),
             Self::Memory(chosen) => {
-                chosen.pause_while_playing = on;
+                chosen.pause_while_playing = Some(on);
                 Ok(())
             }
         }
