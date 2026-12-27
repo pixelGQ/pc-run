@@ -72,6 +72,11 @@
 | `main has no package-lock.json. …` | В main нет `package-lock.json`. Если он есть в вашем последнем коммите, добавьте `--from HEAD`, иначе закоммитьте его. Если файл остаётся на Linux, потому что в нём есть токен, уберите токен |
 | `this clone has no origin/main, origin/master or origin/HEAD` | В этом клоне нет ни одной из этих веток. Выполните `git fetch` или добавьте `--from HEAD` к `--layer` |
 | `Docker is not here …`, `mksquashfs 4.5 or later is not here` | Не установлен Docker или mksquashfs версии 4.5 и новее. Они нужны только проектам с пакетами, команда есть в сообщении |
+| `the packages of shop need a yes: …` | В пакетах есть что-то новое, что именно, сказано в сообщении. Запустите команду, которую оно печатает, в терминале, прочитайте список и наберите `yes` |
+| `nothing can be installed from the lock files as they are. … has no sum` | В lock-файле нет контрольной суммы для этого пакета. Создайте файл заново свежей версией npm, pnpm или uv. У пакета из git или с адреса без https её не бывает: нужен [свой рецепт](connect-a-project.md#свой-рецепт) |
+| `the lock file of shop cannot be read here` | Для pnpm: `sudo apt-get install python3-yaml`. Для uv, если Python старше 3.11: `sudo apt-get install python3-tomli` |
+| `closed for builds: registry.example.com (…)` в конце неудачной сборки | Сборка хотела обратиться туда, куда ей нельзя. Если это ваша локальная сеть: [`build_local`](connect-a-project.md#сеть-во-время-сборки-пакетов). Если сервер нужен вашему собственному рецепту: `"hosts"`. Незнакомый сервер не открывайте, а посмотрите, какому пакету он понадобился |
+| `the container could not use the socket in …` | Единственный выход из сборки это сокет, который должен открыть контейнер. Его запрещает SELinux (Fedora, RHEL) или Docker, который работает на другой машине либо в другой файловой системе, или в вашем `Dockerfile` нет python3. Мы пробовали это только с Docker Engine на Ubuntu |
 
 ## Тесты падают только на ПК
 

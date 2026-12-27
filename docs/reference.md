@@ -41,7 +41,7 @@ Options come before the command; `pc-run --help` prints a short manual.
 | `--old-deps` | run although the worktree changes the files the guest's packages are made from |
 | `--verbose` | name all files that stayed, not only the first eight, and print the times of each step |
 | `--look [--from COMMIT]` | list what of this repository would go to the PC, what stays and why, and what its layer holds; tables, databases, dumps and big files stand apart. Also for a repository that is not approved. Sends nothing, starts nothing on the PC, writes nothing. `--verbose` names every file; `--from`: the commit for the layer |
-| `--connect [NAME]` | let this repository go to the PC. Shows the lists of `--look`, asks what has to stay and what packages it needs, shows the entry for `environments.json` and the recipe, and writes only after `yes` typed at a terminal; the file from before stays beside it. Building the packages and sending them is a second question. Without a terminal it prints and writes nothing. `NAME`: the environment, else after the repository |
+| `--connect [NAME]` | let this repository go to the PC. Shows the lists of `--look`, asks what has to stay and what packages it needs, shows the entry for `environments.json` and from where its packages come, and writes only after `yes` typed at a terminal; the file from before stays beside it. The same yes builds the packages and sends them. Without a terminal it prints and writes nothing. `NAME`: the environment, else after the repository |
 | `--forget NAME` | take a project away again: its entry, its layer and what a build left here, its layers on the PC. Shows all of it first and removes it only after `yes` typed at a terminal. Your own recipe and the system image stay. With `owner/name` instead it takes only that repository out of the entries that name it. Needs the PC; exit 1 when the running guest still uses a layer, then again later |
 | `--check` | name the first thing that is still missing for a job, and the command that mends it: programs, ssh, the shell on the PC, Hyper-V, the image, an approved repository, the packages, `--refresh`. It logs in to the PC and brings its script there, into `.pc-run` of your account, but starts and changes nothing else. Exit 0 when nothing is missing, else 1 |
 | `--status` | what runs and waits on the PC, and what the next job waits for; when the virtual machine is off, why it did not start in the last two minutes |
@@ -51,7 +51,8 @@ Options come before the command; `pc-run --help` prints a short manual.
 | `--setup` | make the folder, the relay and the virtual machine on the PC; also after an update of `pc-run` |
 | `--refresh` | tell the virtual machine about changed settings and new layers |
 | `--remove` | delete the virtual machine, the relay, `folder` with all layers, and the scripts in `.pc-run` of your account there |
-| `--layer NAME [--from COMMIT]` | build a project's packages (default commit: `origin/main`, else `origin/master` or `origin/HEAD`) |
+| `--layer NAME [--from COMMIT]` | build a project's packages (default commit: `origin/main`, else `origin/master` or `origin/HEAD`). It asks when no yes covers them: [the yes to packages](#the-yes-to-packages) |
+| `--renew` | one round for a timer: build the packages anew of each project whose lock file changed on main, then `--refresh`. Never asks: [Renewal by itself](connect-a-project.md#renewal-by-itself) |
 | `--belongs -- CMD` | run nothing; exit 0 if CMD is a build or test in a worktree whose packages are on the PC (`base` or a built layer), else 1 (for your own scripts) |
 
 ## Exit codes
@@ -118,6 +119,8 @@ When there is not enough for the next job, a smaller one that fits goes before i
 | `pause_file` | `pc-run-pause.json` | the file with which the owner of the PC [pauses the jobs](tray.md): a name in the home folder of the account there, or a full Windows path that ends with `.json`, without spaces and outside `folder`; `""` turns it off |
 | `tray_port` | `0` (off) | loopback port on the PC where every program there can read the [list of jobs](tray.md#who-can-see-the-jobs) |
 | `layer_folder` | `~/.cache/pc-run/layers` | where layers are built |
+| `build_local` | `[]` | hosts in your local network, `HOST` or `HOST:PORT`, that a layer build may reach: [the network](connect-a-project.md#the-network-while-packages-are-built) |
+| `build_proxy` | `""` | `http://HOST:PORT` of a proxy through which layer builds reach the internet; without a password |
 | `here` | `[]` | words put before a `--here` command, such as your own job queue |
 | `heavy` | `[]` | more programs or script paths that `--belongs` counts as heavy |
 | `neighbours` | `[]` | up to 8 other VMs that go first: `{"vm"}`, or with `folder`, `files`, `memory_gb`: a new file there announces a start that wants that memory, and the guest makes room |
@@ -144,6 +147,7 @@ The variable `PC_RUN_LAYER_MEMORY` (default `700m`) limits the memory of a layer
 | `layer.inputs` | required in `layer` | files a layer is made from |
 | `layer.reads` | `[]` | more files the recipe reads; a change does not outdate the layer. Of a folder, here and in `inputs`, `npm`, `pnpm`, `pip` and `uv` get only the `.patch` and `.diff` files; a recipe of your own gets all |
 | `layer.mounts` | `[]` | folders below `/opt` or `/usr` that the layer provides |
+| `layer.hosts` | `[]` (all public addresses) | only for a recipe of your own: the hosts from which it may download |
 | `base` | `false` | the one environment with a prepared checkout; not together with `layer` |
 | `dependencies.paths` | `[]` (everywhere) | base only, like all `dependencies`: where to look for files that decide about packages |
 | `dependencies.names` | `package.json`, lock files of npm, pnpm and yarn, `pnpm-workspace.yaml`, `.nvmrc`, `.pnpmfile.cjs`, `.npmrc` | their file names |
@@ -160,7 +164,22 @@ A project may have this file in its root, all keys optional: `environment` (when
 
 The guest is offline, so a job cannot install anything. A layer is one read-only disk with a project's packages and its main branch. `pc-run --layer NAME` makes it, and the next `pc-run --refresh` brings it into use. How it is made says a recipe: `"recipe"` in the entry names one that comes with `pc-run` (`npm`, `pnpm`, `pip`, `uv`), and without that key it is your own file `~/.config/pc-run/layers/NAME.sh`. A file of yours with the name of one of ours goes before it.
 
-The recipe runs in a throwaway Docker container on the Linux machine. It gets no folder of that machine, no secret and no Docker socket, but it does have the network of that machine: the internet, your local network, services of the Linux machine itself, its VPN, and in a cloud the address 169.254.169.254 with the machine's keys. [Rules for the firewall](connect-a-project.md#the-network-while-packages-are-built), not tried by us, are meant to close all but the internet. Docker adds the proxy settings of `~/.docker/config.json`, which can hold a password. The container has a network of its own, 60 minutes and 16 GB. **Code of the packages may run in it.** The shared part (`layers/common.sh`) turns off install scripts and npm packages from git, and pnpm runs no pnpmfile unless the entry names one itself; then also those that `pnpm-workspace.yaml` names. But a package manager may have other ways. Not checked for npm and pnpm: from which hosts they fetch, whether the lock file has a checksum for each package, and, for pnpm, whether one comes from a git repository. `pip` takes only packages with a hash; its `wheels` installs a list of `NAME==VERSION --hash=sha256:...` and refuses anything else in it. `fetch_node` wants the sha256 of the Node archive. A job whose `inputs` differ from the layer's is refused; of a `package-lock.json` the project's own version number does not count. A `package.json` counts as a whole, so name it in `reads` and only the lock file in `inputs`.
+The recipe runs in a throwaway Docker container on the Linux machine. It gets no folder of that machine, no secret and no Docker socket, and it has no network: a small proxy (`door.py`) lets it reach http and https on public addresses, [for the recipes that come with `pc-run` only on the hosts that you agreed to](connect-a-project.md#the-network-while-packages-are-built). It has 60 minutes and 16 GB. **Code of the packages may still run in it.** The shared part (`layers/common.sh`) turns off install scripts and npm packages from git, and pnpm runs no pnpmfile unless the entry names one itself. But a package manager may have other ways.
+
+`npm`, `pnpm`, `pip` and `uv` take only lock files with a checksum for each package; otherwise nothing is built, and the message names the package. `fetch_node` wants the sha256 of the Node archive. A job whose `inputs` differ from the layer's is refused; of a `package-lock.json` the project's own version number does not count. A `package.json` counts as a whole, so name it in `reads` and only the lock file in `inputs`.
+
+### The yes to packages
+
+What you agreed to stands in `~/.config/pc-run/agreed.json`: the `"layer"` of the entry, the commit, the lock files, the hosts and the kinds of files. A build asks again when
+
+- packages would come from another host, or a file of another kind would go into the build,
+- the `"layer"` of the entry changed,
+- the commit is not on main, or is older than the one of the packages on the PC,
+- a lock file changed after the yes and nothing has been built from what it was about.
+
+Without a terminal it ends with 78 and prints the command. A recipe of your own is not asked about: you wrote it.
+
+### Without a layer
 
 The other way is one environment with `"base": true`: the guest checks out its main once per boot and runs `prepare` there, with packages that are already in the system image. Run `--refresh` for it inside a clone of that repository.
 

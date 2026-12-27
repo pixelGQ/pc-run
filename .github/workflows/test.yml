@@ -14,12 +14,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Library for the boot CD
-        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libarchive13t64
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libarchive13t64 python3-yaml
       - name: Offline tests with an empty home
         run: |
           mkdir "$RUNNER_TEMP/home"
           HOME="$RUNNER_TEMP/home" /usr/bin/python3 -IB test_pc_run.py
           HOME="$RUNNER_TEMP/home" /usr/bin/python3 -IB test_seed_iso.py
+          HOME="$RUNNER_TEMP/home" /usr/bin/python3 -IB test_door.py
           HOME="$RUNNER_TEMP/home" /usr/bin/python3 -IB image/test_image.py
       - name: Shell scripts parse
         run: |

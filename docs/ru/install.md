@@ -42,7 +42,7 @@ New-ItemProperty -Force -PropertyType String -Path HKLM:\SOFTWARE\OpenSSH -Name 
 sudo apt-get install python3 git openssh-client libarchive13t64
 ```
 
-В других системах нужны Python 3.9 или новее по пути `/usr/bin/python3`, git 2.31 или новее, `ssh`, `scp` и `libarchive.so.13`. Для проекта с пакетами понадобятся ещё [Docker](https://docs.docker.com/engine/install/) и `squashfs-tools` 4.5 или новее.
+В других системах нужны Python 3.9 или новее по пути `/usr/bin/python3`, git 2.31 или новее, `ssh`, `scp` и `libarchive.so.13`. Для проекта с пакетами понадобятся ещё [Docker](https://docs.docker.com/engine/install/) и `squashfs-tools` 4.5 или новее, `iproute2`, для pnpm `python3-yaml`, а для uv Python 3.11 или `python3-tomli`. Чего не хватает, скажет `pc-run --check`.
 
 **Вход без пароля.** Создайте ключ, если его ещё нет, и выведите его открытую часть:
 

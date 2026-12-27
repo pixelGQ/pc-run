@@ -79,6 +79,7 @@ SETTINGS = {"slots": 8, "quick_slots": 1, "memory": "2300M", "idle_seconds": 240
             "max_output": 32 * 1024**2, "max_results": 128 * 1024**2, "max_files": 2000}
 PROGRAM = [sys.executable, "-IB", str(HERE / "pc-run")]
 PAUSE = CONFIG / "pause.json"
+AGREED = "agreed.json"  # beside the entries: what the last yes to the packages of each was about
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 MAINS = ("refs/remotes/origin/main", "refs/remotes/origin/master", "refs/remotes/origin/HEAD")  # the first that is there
 STAGE = ".pc-run-"  # folders with results on their way into place
@@ -255,6 +256,7 @@ FORBIDDEN = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]")
 ENVIRONMENT = re.compile(r"[a-z][a-z0-9-]{0,30}")  # the same as in host.ps1
 SAFE_ENV = re.compile("[A-Za-z_][A-Za-z0-9_]{0,63}")
 HOST = r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"
+NEAR = r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*"  # in the local network one word can be a name
 REPOSITORY = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|%s(?:/[A-Za-z0-9_.-]+){2,8}" % HOST  # on GitHub without the host
 # What an environment with a base compares when it does not say so: files that decide about its packages.
 DEPENDENCIES = {"paths": [], "folders": ["patches/"], "names": [
@@ -333,6 +335,9 @@ CONFIG_KEYS = {
     "pause_file": ("pc-run-pause.json", like(r"|(?:[A-Za-z]:[\\/](?:%s[\\/])*)?%s\.json" % (COMPONENT, COMPONENT), 200), "the name of a .json file, or its full Windows path without spaces, or nothing"),
     "tray_port": (0, lambda value: value == 0 and type(value) is int or whole(1024, 65535)(value), "a port from 1024 to 65535, or 0 for none"),
     "layer_folder": ("~/.cache/pc-run/layers", like("~?(?:/(?!\\.\\.?(?:/|$))[^/\\x00-\\x1f]+)+", 200), "a full path, or one that starts with ~/"),
+    # What the container that builds a layer reaches beside public addresses, see door.py.
+    "build_local": ([], lambda value: isinstance(value, list) and all(map(like(NEAR + r"(?::[1-9]\d{0,4})?", 200), value)), "a list of HOST or HOST:PORT in your local network"),
+    "build_proxy": ("", like("|http://" + NEAR + r":[1-9]\d{0,4}", 200), "http://HOST:PORT of the proxy of your company, or nothing"),
     "here": ([], lambda value: lines(value) and (not value or value[0].startswith(("/", "~/"))),
              "a list of words, the first one a full path or one that starts with ~/"),
     "heavy": ([], paths, "a list of program names or ends of script paths"),
@@ -346,6 +351,7 @@ LAYER_KEYS = {
     "reads": ([], paths, "a list of files or folders of the repository"),
     "mounts": ([], lambda value: isinstance(value, list) and all(map(like("/(?:opt|usr)(?:/%s)+" % COMPONENT), value)),
                "a list of full paths below /opt or /usr"),
+    "hosts": ([], lambda value: isinstance(value, list) and all(map(like(HOST, 200), value)), "a list of hosts such as crates.io, for a recipe of your own; none means all public addresses"),
 }
 DEPENDENCY_KEYS = {
     "paths": (DEPENDENCIES["paths"], paths, "a list of files or folders of the repository; none means all of it"),
@@ -449,6 +455,8 @@ def environments(data=None):
             layer = item["layer"] = checked(item["layer"], LAYER_KEYS, "environments.json, %s, layer" % name)
             if away := set(RECIPES.get(layer["recipe"], [])) - set(layer["mounts"]):
                 raise Refused('environments.json, %s, layer: the recipe %s needs "mounts": ["%s"]' % (name, layer["recipe"], '", "'.join(away)))
+            if layer["hosts"] and layer["recipe"] in RECIPES:
+                raise Refused('environments.json, %s, layer: "hosts" is for a recipe of your own; that of %s takes them from the lock file' % (name, layer["recipe"]))
         if full["base"]:
             item["dependencies"] = checked(full["dependencies"], DEPENDENCY_KEYS, "environments.json, %s, dependencies" % name)
         elif "dependencies" in item:
@@ -2712,6 +2720,8 @@ def status():
     show("%s guest: %s%s" % (config()["vm"], answer.get("state"), ", %s GB of memory" % answer["size"] if "size" in answer else ""))
     if pause := planned_pause():
         show(pause_line(pause))
+    for name, note in renewals().items():
+        show("the packages of %s could not be renewed: %s" % (name, note.get("why")))
     if answer.get("state") != "Running" and (refusal := last_refusal()):
         show("a command that wanted the guest was told %d s ago: %s" % refusal)
     if answer.get("state") == "Running":
@@ -2815,6 +2825,11 @@ def settings_digest(settings):
 
 def refresh():
     """Build the guest's boot image. When an environment has a base, this runs in a clone of its repository."""
+    with only_one():
+        make_seed()
+
+
+def make_seed():
     sys.path.insert(0, str(HERE))
     import seed_iso
     known, commit, image = environments(), None, None
@@ -2840,8 +2855,8 @@ def refresh():
         seed_iso.create_image(seed, Path(temp) / "seed.iso", tuple(sorted(path.name for path in seed.iterdir())))
         shutil.copyfile(Path(temp) / "seed.iso", SEED / "seed.iso.new")
         os.replace(SEED / "seed.iso.new", SEED / "seed.iso")
-        (SEED / "seed.json").write_text(json.dumps({"version": version, "commit": commit, "image": image, "layers": layers, "ids": ids, "settings": content,
-                                                    "work": WORK_DISK}) + "\n")
+        write_over(SEED / "seed.json", (json.dumps({"version": version, "commit": commit, "image": image, "layers": layers, "ids": ids, "settings": content,
+                                                    "work": WORK_DISK}) + "\n").encode())
     say("seed %s%s, %d MB" % (version, " from main " + commit[:9] if commit else "", (SEED / "seed.iso").stat().st_size // 1024**2))
 
 
@@ -2903,9 +2918,10 @@ def build_layer(name, revision):
                 "Name each one that is needed in \"reads\" of %s in %s: %s" % (len(left), name, CONFIG / "environments.json", ", ".join(map(name_of, sorted(left)[:8])) + (" and more" if len(left) > 8 else "")))
         say("beside the packages the layer holds all %d files of %s, and they go to the PC with it" % (
             len(files_of(snapshot, tree)), commit[:9] if revision == commit else "%s %s" % (revision or "main", commit[:9])))
+        hosts = way_out_of_a_build(top, name, project, snapshot, commit, inputs, files)
         try:
             image, known = layer.build(name, project["layer"]["recipe"] or name, Path(config()["layer_folder"]).expanduser() / name, tree, commit, snapshot.pack([]), inputs, files,
-                                       config()["home"], [path for path, _, _ in files if path in read])
+                                       config()["home"], [path for path, _, _ in files if path in read], project["layer"]["mounts"], hosts, config()["build_local"], config()["build_proxy"])
         except layer.Failed as error:
             raise NotUsed("the layer was not built: %s" % error) from error
     known.update(rules=layer_rules(project), repository=repository(top))
@@ -2917,7 +2933,11 @@ def make_layer(name, revision):
     """Build a project's layer and put it on the PC. The guest learns of it with the next --refresh."""
     if problem := miss_builder():
         raise NotUsed("%s: %s" % problem, lasting=True)
-    image, known = build_layer(name, revision)
+    with only_one():
+        put_layer(name, *build_layer(name, revision))
+
+
+def put_layer(name, image, known):
     options = shared_connection()
     upload = "%s-%d" % (name, os.getpid())
     try:
@@ -2929,10 +2949,132 @@ def make_layer(name, revision):
     answer = host(options, "layer", upload=upload, layers=[known["name"]], digest=known["sha256"], timeout=300)
     if answer["status"] != "ok":
         raise NotUsed("the PC did not take the layer: %s" % (open_to_others(answer) if answer["status"] == "open" else answer))
-    LAYERS.mkdir(exist_ok=True)
     (LAYERS / (name + ".json.new")).write_text(json.dumps(known) + "\n")
     os.replace(LAYERS / (name + ".json.new"), LAYERS / (name + ".json"))
     say("the packages of %s are on the PC; pc-run --refresh makes the guest use them" % name)
+
+
+@contextlib.contextmanager
+def only_one():
+    """The commands that write layers and the boot CD one after the other: a person's and those of --renew."""
+    LAYERS.mkdir(exist_ok=True)
+    with open(LAYERS / "lock", "w") as lock:
+        for attempt in itertools.count():
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if not attempt:
+                    say("another command makes packages or the boot CD now, this one waits for it")
+                time.sleep(1)
+        yield
+
+
+# --- packages: what a lock file installs, and the yes to it ---------------------------------------------
+
+def reader_of_locks():
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import locks
+    return locks
+
+
+def look_at_packages(layer, commit, inputs, files):
+    """What the lock files of that commit install, by the entry's layer: (for a comparison with the yes, to show). Refuses what has no sum."""
+    locks = reader_of_locks()
+    try:
+        return locks.agreement(layer, commit, inputs, {path: data for path, _, data in files})
+    except locks.Bad as reason:
+        raise Refused("nothing can be installed from the lock files as they are. %s" % one_line(str(reason)) + (
+            "" if isinstance(reason, locks.Unread) else ". When it has to be so, a recipe of your own is the way: %s" % GUIDE)) from None
+
+
+def noted_yes(name):
+    try:
+        return json.loads((CONFIG / AGREED).read_text()).get(name)
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return None
+
+
+def note_yes(name, about):
+    """about: what the yes was about, or nothing to take it away."""
+    CONFIG.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder = os.open(CONFIG, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX)
+        try:
+            known = dict(json.loads((CONFIG / AGREED).read_text()))
+        except (OSError, ValueError, TypeError, RecursionError):
+            known = {}
+        known.pop(name, None)
+        write_over(CONFIG / AGREED, (json.dumps({**known, **({name: about} if about else {})}, indent=2) + "\n").encode())
+    finally:
+        os.close(folder)
+
+
+def on_main(snapshot, commit):
+    try:
+        return snapshot.git("merge-base", commit, snapshot.main(), check=False).decode().strip() == commit
+    except Refused:  # there is no main
+        return False
+
+
+def is_older(snapshot, commit, name):
+    """Whether that commit lies before the one that the packages of a project were built from last, or the clone does not know that one."""
+    built = built_layer(name)
+    if not built or commit == built["commit"]:
+        return False
+    if not snapshot.git("rev-parse", "--verify", "-q", built["commit"] + "^{commit}", check=False).strip():
+        return True
+    return snapshot.git("merge-base", commit, built["commit"], check=False).decode().strip() == commit
+
+
+def why_ask(snapshot, name, now):
+    """Why a person has to say yes before these packages are built, or nothing."""
+    return reader_of_locks().asks_again(noted_yes(name), now, first=not built_layer(name), main=on_main(snapshot, now["commit"]), older=is_older(snapshot, now["commit"], name))
+
+
+def tell_packages(name, layer, now, packages):
+    """What would be installed, from where, and what a yes covers later on."""
+    locks = reader_of_locks()
+    tell("INSTALLS now, and again when these files change:")
+    for path, (names, places) in packages.items():
+        tell("  %d packages by %s from %s, out of %s" % (len(names), layer["recipe"], name_of(path), ", ".join(sorted(places)) or "nowhere"))
+    for place in sorted(locks.FOR_EVERYBODY & set(now["hosts"])):
+        tell("  %s: everybody can publish there, the yes covers all of it." % place)
+    tell("Each has its sum in that file, and one with another content is refused. They are put together here in a container that gets only the files named in the entry, by the recipe %s. It reaches nothing of "
+         "this machine or your network, and of the internet only %s. Install scripts are turned off." % (
+             recipe_file(layer["recipe"]), ", ".join(sorted(locks.way_out(layer["recipe"], now["hosts"])))))
+    tell("Later builds take whatever the lock files then name from these places, also packages that are not there today, without asking. Another place or kind of file asks again, and so does "
+         "a commit that is not on main or an older one.")
+
+
+def recipe_file(recipe):
+    return next(path for path in layer_tools().recipe_files(recipe) if path.name == recipe + ".sh")
+
+
+def way_out_of_a_build(top, name, project, snapshot, commit, inputs, files):
+    """The hosts that the build of this layer may reach, or None for all public ones. For a recipe that comes with pc-run it reads the
+    lock files and asks when no yes covers them."""
+    layer = project["layer"]
+    if layer["recipe"] not in RECIPES:  # a person wrote that recipe
+        if config()["build_proxy"] and not layer["hosts"]:
+            raise Refused('behind "build_proxy" the layer of %s needs "hosts", the list of those that its recipe fetches from' % name)
+        return layer["hosts"] or None
+    now, packages = look_at_packages(layer, commit, inputs, files)
+    if reasons := why_ask(snapshot, name, now):
+        if not at_a_terminal():
+            raise Refused("the packages of %s need a yes: %s. Nothing was built. At a terminal: cd %s && pc-run --layer %s --from %s" % (
+                name, "; ".join(reasons), shlex.quote(str(top)), name, commit))
+        tell()
+        tell("The packages of %s need a yes: %s." % (name, "; ".join(reasons)))
+        tell_packages(name, layer, now, packages)
+        if ask("Type yes to build them here and to send them, with all files of commit %s, to the PC:" % commit[:9]) != "yes":
+            raise Refused("without a yes nothing was built")
+        note_yes(name, {**now, "clone": str(top)})
+    elif at_a_terminal() and noted_yes(name).get("clone") != str(top):  # --renew works in the clone of the last person
+        note_yes(name, {**noted_yes(name), "clone": str(top)})
+    return sorted(reader_of_locks().way_out(layer["recipe"], now["hosts"]))
 
 
 def setup():
@@ -3071,6 +3213,8 @@ def miss_builder():
     version = re.search(r"version (\d+)\.(\d+)", text + errors)
     if code == 127 or not shutil.which("unsquashfs") or version and (int(version[1]), int(version[2])) < (4, 5):
         return "mksquashfs 4.5 or later is not here", "sudo apt-get install squashfs-tools"
+    if not shutil.which("ip"):
+        return "ip is not here, and without it a build cannot be kept away from this machine", "sudo apt-get install iproute2"
 
 
 def layer_tools():
@@ -3091,6 +3235,8 @@ def miss_layers():
             layer.recipe_files(environments()[name]["layer"]["recipe"] or name)
         except layer.Failed as error:
             return str(error), "write it: %s has examples" % GUIDE
+        if lacking := reader_of_locks().lacks(environments()[name]["layer"]["recipe"]):
+            return "the lock file of %s cannot be read here" % name, lacking
         if not built_layer(name):
             return "the packages of %s are not on the PC yet" % name, "pc-run --layer %s   in that project" % name
 
@@ -3437,6 +3583,15 @@ def package_choices(snapshot):
         if not all(map(re.compile(r"[A-Za-z0-9_.@+/ -]+").fullmatch, inputs + reads)) or not paths(inputs + reads):
             remarks.append("%s: a file that its recipe needs has a name with unusual signs, so the entry has to be written by hand" % name_of(inputs[0]))
             continue
+        try:
+            wanted = [name for name in [*inputs, *reads] if name in files]
+            reader_of_locks().of_entry(recipe, inputs, {name: snapshot.git("cat-file", "blob", snapshot.tree + ":" + name) for name in wanted})
+        except reader_of_locks().Unread as reason:
+            remarks.append("%s cannot be read here. %s" % (name_of(inputs[0]), reason))
+            continue
+        except reader_of_locks().Bad as reason:
+            remarks.append("nothing can be installed from it as it is, %s. A recipe of your own can: %s" % (reason, GUIDE))
+            continue
         choices.append(("packages by %s from %s" % (recipe, " and ".join(map(name_of, inputs))),
                         {"recipe": recipe, "inputs": inputs, **({"reads": reads} if reads else {}), **({"mounts": RECIPES[recipe]} if RECIPES[recipe] else {})}, folder))
     return choices, remarks
@@ -3502,13 +3657,41 @@ def tell_entry(name, entry):
         tell("  " + line)
 
 
-def tell_recipe(recipe):
-    path = next(path for path in layer_tools().recipe_files(recipe) if path.name == recipe + ".sh")
-    tell("Its recipe is %s. It runs here in a container that gets only the files named in the entry:" % path)
-    for line in path.read_text(errors="replace").splitlines():
-        tell("  | " + line)
-    tell("That container reaches the internet, your local network, and what this machine itself offers on the network. Install scripts are turned off, but code of the packages "
-         "may still run in it. Rules for the firewall: %s" % GUIDE)
+def commit_for_packages(snapshot, layer, wanted):
+    """(commit, what it goes by): the one whose files go with the packages. Main when it has their lock files, else the last commit of
+    this branch, and no commit when that has none either."""
+    has = lambda revision: all(snapshot.item(path, snapshot.commit(revision)) for path in layer["inputs"])
+    try:
+        main = snapshot.main()
+    except Refused:
+        main = ""
+    revision = wanted or ("" if main and has(main) else "HEAD")
+    if not has(revision or main):
+        return "", revision
+    # Its id from here on: while the question stands, a git fetch or a commit can move the name to other files.
+    return snapshot.git("rev-parse", "--verify", (revision or main) + "^{commit}").decode().strip(), revision
+
+
+def later_layer(name, revision):
+    return "pc-run --layer %s%s, then pc-run --refresh" % (name, " --from " + revision if revision else "")
+
+
+def packages_to_come(top, folders, snapshot, project, going, options):
+    """Shows what the build of a new entry would install. Returns the commit for it and what a yes is about, or nothing when it comes later."""
+    name, layer = project["environment"], project["layer"]
+    commit, revision = commit_for_packages(snapshot, layer, options.revision)
+    if commit and revision:  # main was shown already
+        tell_layer(top, next(folders), {**project, "environment": "", "layer": None}, snapshot.verdicts, going, argparse.Namespace(revision=commit, verbose=options.verbose), revision)
+    tell()
+    if commit:
+        clean, _ = layer_snapshot(top, next(folders), project, commit, snapshot.verdicts)
+        inputs = {path: clean.input_id(path) for path in layer["inputs"]}
+        if all(inputs.values()):
+            now, packages = look_at_packages(layer, commit, inputs, given_files(clean, clean.tree, [*inputs, *layer["reads"]], patches=True, left=[]))
+            tell_packages(name, layer, now, packages)
+            return commit, now
+    tell("Its packages come later: %s is not in a commit yet. After that: %s" % (", ".join(layer["inputs"]), later_layer(name, revision)))
+    return "", None
 
 
 def connect_project(options):
@@ -3585,11 +3768,14 @@ def connect_project(options):
             entry = choices[int(answer) - 1][1]
             tell("This would be new in %s:" % (CONFIG / "environments.json"))
         tell_entry(name, entry)
+        commit = about = None
         if entry.get("layer"):
-            tell_recipe(entry["layer"]["recipe"] or name)
+            layer = checked(entry["layer"], LAYER_KEYS, "the layer")
+            commit, about = packages_to_come(top, folders, snapshot, plain_project(environment=name, layer=layer), going, options)
     tell_own_file(top, name)
     tell("A yes holds for every branch, worktree and clone of %s on this account, for files that come later, and for every program here that can start pc-run." % mine)
-    if ask("Type yes to write it; anything else leaves all as it is:") != "yes":
+    more = ", to build these packages here and to send them, with all files of commit %s, to the PC" % commit[:9] if about else ""
+    if ask("Type yes to write it%s; anything else leaves all as it is:" % more) != "yes":
         tell("Nothing was written.")
         return 0
     if name in known:
@@ -3597,38 +3783,40 @@ def connect_project(options):
     else:
         backup = change_environments(lambda data: data.update({name: entry}), seen)
     tell("Written.%s" % (" The file from before: %s" % backup if backup else ""))
+    if about:
+        note_yes(name, {**about, "clone": str(top)})
+        options.revision = commit
     return offer_layer(top, configuration(top), options)
 
 
 def offer_layer(top, project, options):
-    """The second question: to build the packages and send them. Then the guest learns of the entry."""
+    """What follows on the yes: the packages, and the guest learns of the entry. Where one of these steps failed, the next --connect goes on
+    from there, and asks only for what no yes covers."""
     name, layer = project["environment"], project["layer"]
     if layer and not built_layer(name):
         with tempfile.TemporaryDirectory(prefix="pc-run-") as temp:
             snapshot = Snapshot(top, temp, project["send"], strict=True, keep=project["keep"], notes=False)
-            has = lambda revision: all(snapshot.item(path, snapshot.commit(revision)) for path in layer["inputs"])
-            try:
-                main = snapshot.main()
-            except Refused:
-                main = ""
-            revision = options.revision or ("" if main and has(main) else "HEAD")
-            later = "pc-run --layer %s%s, then pc-run --refresh" % (name, " --from " + revision if revision else "")
-            if not has(revision or main):
+            commit, revision = commit_for_packages(snapshot, layer, options.revision)
+            later = later_layer(name, revision)
+            if not commit:
                 tell("Its packages come later: %s is not in a commit yet. After that: %s" % (", ".join(layer["inputs"]), later))
                 return 0
-            folder = Path(temp) / "layer"
-            folder.mkdir()
-            # Its id from here on: while the question stands, a git fetch or a commit can move the name to other files.
-            options.revision = main if not revision else snapshot.git("rev-parse", "--verify", revision + "^{commit}").decode().strip()
-            tell_layer(top, folder, project, None, None, options, revision or "main")
+            covered = layer["recipe"] in RECIPES and (noted_yes(name) or {}).get("commit") == commit
+            if not covered:
+                folder = Path(temp) / "layer"
+                folder.mkdir()
+                options.revision = commit
+                tell_layer(top, folder, project, None, None, options, revision or "main")
         if problem := miss_builder():
             tell("Its packages cannot be put together yet. %s: %s" % problem)
             tell("After that: " + later)
             return 0
-        if not at_a_terminal() or ask("Type yes to build the packages here now and to send them, with these files, to the PC:") != "yes":
+        # With a recipe that comes with pc-run the build itself asks, and shows what it installs.
+        if not covered and (not at_a_terminal() or layer["recipe"] not in RECIPES and ask(
+                "Type yes to build the packages here now and to send them, with these files, to the PC:") != "yes"):
             tell("Not now. Later: " + later)
             return 0
-        make_layer(name, options.revision)
+        make_layer(name, commit)
     if not at_a_terminal() and (problem := miss_refresh()):
         tell("%s: %s" % problem)
         return 0
@@ -3688,6 +3876,8 @@ def forget(name):
         return 0
     if name in known:
         tell("The entry is gone. The file from before: %s" % change_environments(lambda data: data.pop(name), seen))
+    if noted_yes(name):
+        note_yes(name, None)
     left = host(options, "forget", forget=name).get("left", ["unknown"]) if there else []
     for path in here:
         if path == broken:
@@ -3727,6 +3917,82 @@ def forget_repository(name, known, seen):
             data[entry]["repositories"] = [other for other in data[entry]["repositories"] if other.lower() != name.lower()]
     tell("Written. The file from before: %s" % change_environments(change, seen))
     return 0
+
+
+# --- renewal: a timer calls --renew -----------------------------------------------------------------------
+
+RENEW_AGAIN = 30 * 60, 6 * 3600  # seconds after the first failure of a commit, and after every later one
+RENEW_SECONDS = 3 * 3600  # of one build with its way to the PC
+
+
+def renew():
+    """One round, which asks nobody: makes the packages of each project anew whose lock files on main are others than the ones they were
+    made from. Whatever goes wrong, the PC keeps the packages it has, and --status says why."""
+    if pause := paused():
+        say(pause_line(pause) + ". The packages are looked at afterwards")
+        return
+    known = environments()
+    if base_environment(known):
+        raise Refused("--renew cannot work beside an entry with a base, because its --refresh needs a clone of that repository")
+    notes = renewals()
+    for name in [name for name, item in known.items() if item.get("layer") and built_layer(name) and (noted_yes(name) or {}).get("clone")]:
+        try:
+            renew_one(name, Path(noted_yes(name)["clone"]), notes)
+        except (NotUsed, Refused, OSError, subprocess.SubprocessError) as reason:
+            notes[name] = {**notes.get(name, {}), "why": one_line(str(reason))[:400]}
+        say("%s: %s" % (name, notes.get(name, {}).get("why") or "its packages are those of main"))
+        write_over(LAYERS / "renewal", json.dumps({name: note for name, note in notes.items() if name in known and note}).encode())
+    if any(item["name"] != (built_layer(name) or item)["name"] for name, item in seed_facts()["layers"].items()):
+        refresh()
+
+
+def renewals():
+    """{name: what went wrong in the last try to renew its packages}"""
+    try:
+        return dict(json.loads((LAYERS / "renewal").read_text()))
+    except (OSError, ValueError, TypeError, RecursionError):
+        return {}
+
+
+def renew_one(name, top, notes):
+    if not top.is_dir():
+        raise NotUsed("its clone %s is gone. pc-run --layer %s in another one names that" % (top, name))
+    fetch_main(top)
+    project = configuration(top)
+    with tempfile.TemporaryDirectory(prefix="pc-run-") as temp:
+        snapshot = Snapshot(top, temp, project["send"], strict=True, keep=project["keep"], notes=False)
+        commit = snapshot.main()
+        snapshot.tree = snapshot.commit(commit)
+        same = all(snapshot.input_id(path) == item for path, item in built_layer(name)["inputs"].items())
+    if same:
+        notes.pop(name, None)
+        return
+    before = notes.get(name, {})
+    count = before.get("count", 0) if before.get("commit") == commit else 0
+    if count and time.time() < before["next"]:
+        return
+    host(shared_connection(), "status")  # a PC that is off ends this before the work
+    done = subprocess.run([*PROGRAM, "--layer", name, "--from", commit], cwd=top, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=RENEW_SECONDS)
+    if done.returncode == 0:
+        notes.pop(name, None)
+        return
+    said = [line for line in done.stdout.decode("utf8", "replace").splitlines() if line.startswith("pc-run: ")] or ["pc-run: no word"]
+    notes[name] = {"commit": commit, "count": count + 1, "next": time.time() + RENEW_AGAIN[min(count, 1)], "why": one_line(said[-1][8:])[:400]}
+
+
+def fetch_main(top):
+    """Brings the main branch of a connected clone, and no other. Nothing can ask for a password."""
+    git = lambda *words, **options: subprocess.run([*GIT, "-C", str(top), *words], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+                                                   env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true", "SSH_ASKPASS_REQUIRE": "never"}, **options)
+    there = next((name for name in MAINS if git("rev-parse", "-q", "--verify", name + "^{commit}", timeout=60).returncode == 0), "")
+    if there.endswith("/HEAD"):
+        there = git("symbolic-ref", there, timeout=60).stdout.decode().strip()
+    if not there.startswith("refs/remotes/origin/"):
+        raise NotUsed("the clone %s has no main of its origin" % top)
+    branch = there[len("refs/remotes/origin/"):]
+    done = git("fetch", "-q", "--no-tags", "--no-recurse-submodules", "origin", "+refs/heads/%s:%s" % (branch, there), timeout=600)
+    if done.returncode:
+        raise NotUsed("git cannot fetch %s: %s" % (branch, one_line(done.stderr.decode("utf8", "replace").strip()[-300:])))
 
 
 def renew_guest():
@@ -3866,7 +4132,7 @@ def main(argv):
     parser.add_argument("--at")
     parser.add_argument("--urgent")
     parser.add_argument("--first")
-    for name in ("--here", "--old-deps", "--resume", "--status", "--look", "--check", "--verbose", "--setup", "--refresh", "--off", "--remove", "--belongs"):
+    for name in ("--here", "--old-deps", "--resume", "--status", "--look", "--check", "--verbose", "--setup", "--refresh", "--renew", "--off", "--remove", "--belongs"):
         parser.add_argument(name, action="store_true")
     parser.add_argument("--connect", nargs="?", const="")
     parser.add_argument("--forget")
@@ -3875,7 +4141,7 @@ def main(argv):
     parser.add_argument("command", nargs=argparse.REMAINDER)
     options = parser.parse_args(argv)
     options.started = time.monotonic()
-    for name, action in (("status", status), ("check", check), ("setup", setup), ("refresh", refresh)):
+    for name, action in (("status", status), ("check", check), ("setup", setup), ("refresh", refresh), ("renew", renew)):
         if getattr(options, name):
             return action() or 0
     if options.look:

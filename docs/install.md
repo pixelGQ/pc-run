@@ -42,7 +42,7 @@ The programs, on Ubuntu 24.04:
 sudo apt-get install python3 git openssh-client libarchive13t64
 ```
 
-Elsewhere: Python 3.9 or later at `/usr/bin/python3`, git 2.31 or later, `ssh`, `scp` and `libarchive.so.13`. For a project with packages also [Docker](https://docs.docker.com/engine/install/) and `squashfs-tools` 4.5 or later.
+Elsewhere: Python 3.9 or later at `/usr/bin/python3`, git 2.31 or later, `ssh`, `scp` and `libarchive.so.13`. For a project with packages also [Docker](https://docs.docker.com/engine/install/) and `squashfs-tools` 4.5 or later, `iproute2`, for pnpm `python3-yaml`, and for uv Python 3.11 or `python3-tomli`; `pc-run --check` names what is missing.
 
 **A login without a password.** Make a key if you have none, and show its public half:
 

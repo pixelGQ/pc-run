@@ -70,6 +70,11 @@
 | `main has no package-lock.json. …` | `--from HEAD` when your last commit has it, else commit it. If it stays because it holds a token, take the token out |
 | `this clone has no origin/main, origin/master or origin/HEAD` | `git fetch`, or `--from HEAD` with `--layer` |
 | `Docker is not here …`, `mksquashfs 4.5 or later is not here` | Only projects with packages need them; the message has the command |
+| `the packages of shop need a yes: …` | Something is new in them; the message says what. Run the command that it prints, at a terminal, read the list and type `yes` |
+| `nothing can be installed from the lock files as they are. … has no sum` | The lock file has no checksum for that package. Make it anew with a current npm, pnpm or uv. A package from git or from an address without https never has one: [a recipe of your own](connect-a-project.md#a-recipe-of-your-own) |
+| `the lock file of shop cannot be read here` | `sudo apt-get install python3-yaml` for pnpm; for uv with a Python before 3.11 `sudo apt-get install python3-tomli` |
+| `closed for builds: registry.example.com (…)` at the end of a failed build | The build wanted to reach a place that is not open to it. In your local network: [`build_local`](connect-a-project.md#the-network-while-packages-are-built). A host that a recipe of your own needs: `"hosts"`. Any other that you do not know: do not open it, look which package wants it |
+| `the container could not use the socket in …` | The only way out of a build is a socket that the container has to open. SELinux (Fedora, RHEL) or a Docker that runs on another machine or in another file system forbids it, or your own `Dockerfile` has no python3. We have tried it with Docker Engine on Ubuntu only |
 
 ## The tests fail only on the PC
 

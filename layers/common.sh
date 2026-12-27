@@ -2,7 +2,7 @@
 #   $HOME   the job's home (/home/runner); ~/project is its checkout, so packages lie in the project where their tools look
 #   the "mounts" of the environment, read-only for jobs
 # Install scripts of packages are turned off: only ready-made wheels, and npm without scripts. That is no promise that no code of a
-# package runs: a package manager has other ways to start some, and what does run here reaches the internet, your local network and the machine it runs on.
+# package runs: a package manager has other ways to start some, and what does run here reaches the hosts that door.py leaves open.
 set -euo pipefail
 # Every Python package needs a hash, and pip has none for a folder or a repository.
 export PIP_ONLY_BINARY=:all: PIP_REQUIRE_HASHES=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_PROGRESS_BAR=off

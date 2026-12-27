@@ -4,11 +4,31 @@ Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a minor ve
 
 ## 0.3.0 - unreleased
 
-Update: `git pull`, `./install.sh`, then `pc-run --setup` and `pc-run --refresh`. The system image and your settings stay.
+Update: `git pull`, `./install.sh`, then `pc-run --setup` and `pc-run --refresh`. The system image, your settings and the packages on the PC stay.
+
+**What to do.**
+
+- **Your next `pc-run --layer NAME` asks once**, at a terminal, as there is no yes for your packages yet. A script that runs it without a terminal gets 78 until then.
+- A project whose lock file has packages without a checksum, from git or without https keeps the packages it has, but gets no new ones from our recipes: [a recipe of your own](docs/connect-a-project.md#a-recipe-of-your-own) still can.
+- A registry in your local network, or a company's proxy, now needs [a setting](docs/connect-a-project.md#the-network-while-packages-are-built).
+- For pnpm the Linux machine needs `python3-yaml`, for uv Python 3.11 or `python3-tomli`. `pc-run --check` says so.
+
+**The PC**
 
 - **The owner of the PC can pause the jobs there**, with the button of [Test Queue](https://github.com/pixelGQ/test-queue) or any program that writes its small file. No job starts then, running ones end or are stopped at once and begin again later, and the virtual machine gives its memory back. `pc-run` looks for the file without any setting; `"pause_file"` names another place, or `""` turns it off.
 - **The jobs in the tray:** with `"tray_port"`, off by default, the PC tells there which jobs run and wait. Every program on the PC can read that list. [Settings for both sides, and who sees what](docs/tray.md).
 - Values in a command that look secret are left out where the queue shows it.
+
+**Packages**
+
+- **A build has no network any more, only a way out to agreed hosts:** those of your lock file and of the recipe, over http and https. Before, it reached your local network and the machine itself. The rules for a firewall are gone from the guide.
+- **`--connect` shows the packages before the yes:** how many, by which program, from which hosts. One yes then writes the entry, builds the packages and sends them.
+- **A lock file needs a checksum for each package.** One without, or a package from git or without https, is refused with its name.
+- **`pc-run --renew`** builds packages anew when a lock file changed on main. A timer for it comes along, off until you turn it on.
+- New settings: `"build_local"` and `"build_proxy"` in `config.json`, `"hosts"` in the `"layer"` of an entry for a recipe of your own.
+
+**The queue**
+
 - **The queue is fair:** projects take turns, and the one that used least of the PC in the last hour goes next. A job that has waited 10 minutes gets every second start.
 - **More jobs side by side.** What runs counts as what it really uses, not as two processors each, and a short pause of the PC's own programs no longer changes the number of jobs.
 - **`--first WHY`** for the check that a merge or a release waits for. `--urgent` no longer waits for a free processor.

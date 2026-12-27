@@ -40,6 +40,7 @@ sys.path.insert(0, str(HERE))
 import seed_iso  # noqa: E402
 
 client, agent, layer = load("pc_run", "pc-run"), load("pc_run_agent", "agent.py"), load("pc_run_layer", "layer.py")
+locks, door = client.reader_of_locks(), layer.door()
 
 
 @contextlib.contextmanager
@@ -58,6 +59,13 @@ def git(cwd, *args, data=None):
            **{f"GIT_{who}_{what}": "t@example.invalid" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}}
     return subprocess.run(["git", *args], cwd=cwd, env=env, input=data, check=True, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE).stdout.decode().strip()
+
+
+SUM = "sha512-" + "A" * 86 + "=="
+
+
+def npm_lock(place="registry.npmjs.org", version="1.0.0", **more):
+    return json.dumps({"lockfileVersion": 3, "packages": {"": {}, "node_modules/a": {"version": version, "resolved": "https://%s/a/-/a-%s.tgz" % (place, version), "integrity": SUM, **more}}})
 
 
 CONFIG = {"ssh": "nowhere.invalid", "heavy": ["test/e2e/run.mjs"]}
@@ -2858,7 +2866,7 @@ class StrictTest(RepositoryCase):
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-qm", "a copy on main")
         git(self.repo, "remote", "add", "origin", "https://github.com/octo/web.git")
-        project = {"environment": "app", "send": (), "keep": ["NOTES.md"], "layer": {"recipe": "", "inputs": ["package.json"], "reads": ["docs"], "mounts": []}}
+        project = {"environment": "app", "send": (), "keep": ["NOTES.md"], "layer": {"recipe": "", "inputs": ["package.json"], "reads": ["docs"], "mounts": [], "hosts": []}}
         builder = types.SimpleNamespace(build=unittest.mock.Mock(return_value=(None, {"name": "x", "size": 0})), Failed=ValueError)
         with unittest.mock.patch.object(client, "configuration", lambda _: project), unittest.mock.patch.object(client, "say"), \
                 unittest.mock.patch.dict(sys.modules, layer=builder), unittest.mock.patch.object(sys, "path", list(sys.path)), \
@@ -2898,7 +2906,7 @@ class StrictTest(RepositoryCase):
 
     def test_a_recipe_of_ours_gets_only_patches_from_a_folder(self):
         git(self.repo, "remote", "add", "origin", "https://github.com/octo/web.git")
-        given = {"package-lock.json": "{}", "patches/a.patch": "x", "patches/x/b.diff": "x", "patches/x/package-lock.json": "{}", "patches/x/.pnpmfile.cjs": "x", "patches/run.sh": "x"}
+        given = {"package-lock.json": npm_lock(), "patches/a.patch": "x", "patches/x/b.diff": "x", "patches/x/package-lock.json": "{}", "patches/x/.pnpmfile.cjs": "x", "patches/run.sh": "x"}
         for path, text in given.items():
             (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
             (self.repo / path).write_text(text)
@@ -2907,7 +2915,7 @@ class StrictTest(RepositoryCase):
         for recipe, wanted in (("npm", {"package-lock.json", "patches/a.patch", "patches/x/b.diff"}), ("mine", set(given))):
             self.configure({"app": {"repositories": ["octo/web"], "layer": {"recipe": recipe, "inputs": ["package-lock.json", "patches"]}}})
             with unittest.mock.patch.object(layer, "build", side_effect=layer.Failed("stop")) as build, unittest.mock.patch.dict(sys.modules, layer=layer), \
-                    unittest.mock.patch.object(client, "say") as said, \
+                    unittest.mock.patch.multiple(client, why_ask=lambda *_: [], noted_yes=lambda _: {}), unittest.mock.patch.object(client, "say") as said, \
                     working_in(self.repo), self.assertRaises(client.NotUsed):
                 client.build_layer("app", "HEAD")
             files, named = build.call_args.args[7], build.call_args.args[9]
@@ -3402,7 +3410,7 @@ class ConnectTest(ProjectCase):
         self.file = self.config / "environments.json"
         self.configure({"plain": {"repositories": ["octo/tools"]}, "strict": {"repositories": [], "send": [".env.prod"]}, "app": {"layer": {"inputs": ["lock"]}}})
         self.write("package.json", "{}")
-        self.write("package-lock.json", "{}")
+        self.write("package-lock.json", npm_lock())
         git(self.repo, "add", "-A")
         self.env = {"PATH": "%s:%s" % (self.bin, os.environ["PATH"]), "HOME": str(self.root)}
         subprocess.run(["bash", str(HERE / "install.sh")], env=self.env, check=True, capture_output=True)
@@ -3456,8 +3464,10 @@ class ConnectTest(ProjectCase):
         self.assertIn("No file that goes fits that", seen)
         self.assertIn("data/people.xlsx (a table", seen)
         self.assertNotIn("together with", seen)  # with patterns nothing is joined
-        self.assertIn("npm ci", seen)  # the recipe itself
-        self.assertIn("reaches the internet, your local network, and what this machine itself offers", seen)
+        self.assertIn("1 packages by npm from package-lock.json, out of registry.npmjs.org", seen)
+        self.assertIn("reaches nothing of this machine or your network, and of the internet only nodejs.org, registry.npmjs.org.", seen)
+        self.assertRegex(seen, "Type yes to write it, to build these packages here and to send them, with all files of commit [0-9a-f]{9}, to the PC; anything else")
+        self.assertEqual(json.loads((self.config / "agreed.json").read_text())["web"]["hosts"], ["registry.npmjs.org"])
         self.assertIn("Docker does not run", seen)
         entry = json.loads(self.file.read_text())["web"]
         self.assertEqual(entry, {"repositories": ["octo/web"], "keep": ["data/*"], "layer": {"recipe": "npm", "inputs": ["package-lock.json"], "reads": ["package.json"]},
@@ -3590,9 +3600,9 @@ class ConnectTest(ProjectCase):
 
     def test_each_lock_file_is_a_choice_of_its_own(self):
         proof = "a==1 --hash=sha256:%s\n" % ("a" * 64)
-        for name, text in (("web/pnpm-lock.yaml", ""), ("web/pnpm-workspace.yaml", ""), ("web/package.json", "{}"), ("web/packages/a b/package.json", "{}"),
+        for name, text in (("web/pnpm-lock.yaml", "lockfileVersion: '9.0'\n"), ("web/pnpm-workspace.yaml", ""), ("bad/package-lock.json", npm_lock(integrity="")), ("bad/package.json", "{}"), ("web/package.json", "{}"), ("web/packages/a b/package.json", "{}"),
                            ("web/patches/x.patch", ""), ("api/uv.lock", ""), ("api/pyproject.toml", ""), ("api/src/a.py", ""), ("requirements.txt", proof),
-                           ("requirements-dev.txt", proof), ("old/requirements.txt", "a\n"), ("yarn.lock", ""), ("web/.pnpmfile.cjs", ""), ("odd:x/package-lock.json", "{}")):
+                           ("requirements-dev.txt", proof), ("old/requirements.txt", "a\n"), ("yarn.lock", ""), ("web/.pnpmfile.cjs", ""), ("odd:x/package-lock.json", npm_lock())):
             self.write(name, text)
         git(self.repo, "add", "-A")
         shot = client.Snapshot(self.repo, tempfile.mkdtemp(dir=self.root), notes=False).take()
@@ -3605,7 +3615,7 @@ class ConnectTest(ProjectCase):
             "packages by uv from api/uv.lock": ({"recipe": "uv", "inputs": ["api/uv.lock"], "reads": ["api/pyproject.toml"], "mounts": ["/opt/env"]}, "api"),
             **{"packages by pip from " + " and ".join(names): ({"recipe": "pip", "inputs": names, "mounts": ["/opt/env"]}, "")
                for names in (["requirements.txt"], ["requirements-dev.txt"], ["requirements-dev.txt", "requirements.txt"])}})
-        for word in ("yarn.lock: no recipe", "web/.pnpmfile.cjs is a program", "old/requirements.txt has no hashes", '"odd:x/package-lock.json": a file'):
+        for word in ("yarn.lock: no recipe", "web/.pnpmfile.cjs is a program", "old/requirements.txt has no hashes", '"odd:x/package-lock.json": a file', "nothing can be installed from it as it is, bad/package-lock.json: a has no sum"):
             self.assertEqual(len([remark for remark in remarks if remark.startswith(word)]), 1, remarks)
         files = self.files(shot, shot.tree)
         entries = {what: client.entry_for("octo/web", [], layer, folder, files) for what, (layer, folder) in found.items()}
@@ -3614,8 +3624,31 @@ class ConnectTest(ProjectCase):
         self.assertEqual(entries["packages by uv from api/uv.lock"]["env"]["PYTHONPATH"], "/home/runner/project/api/src")
         self.assertTrue(entries["packages by pnpm from web/pnpm-lock.yaml and web/patches"]["env"]["PATH"].startswith("/home/runner/project/web/node_modules/.bin:/opt/env/bin:/opt/node/bin:"))
 
-    def test_the_packages_are_a_second_question(self):
-        self.configure({"web": {"repositories": ["octo/web"], "layer": {"recipe": "npm", "inputs": ["package-lock.json"]}}})
+    def test_one_yes_writes_the_entry_and_covers_its_packages(self):
+        git(self.repo, "commit", "-qm", "packages")
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        head, answers, asked, done = git(self.repo, "rev-parse", "HEAD"), [], [], []
+        options = lambda: types.SimpleNamespace(connect="", revision=None, verbose=False)
+
+        def connect(*said, fails=False):
+            answers[:], asked[:], done[:] = said, [], []
+
+            def make(*words):
+                done.append(words)
+                if fails:
+                    raise client.NotUsed("the PC is off")
+            with unittest.mock.patch.multiple(client, at_a_terminal=lambda: True, ask=lambda text: asked.append(text) or answers.pop(0), LAYERS=self.root / "built", make_layer=make,
+                                              renew_guest=lambda: done.append("refresh"), miss_builder=lambda: None), contextlib.redirect_stdout(io.StringIO()), working_in(self.repo):
+                client.connect_project(options())
+        self.assertRaises(client.NotUsed, connect, "", "1", "yes", fails=True)
+        self.assertEqual((len(asked), done), (3, [("web", head)]))
+        yes = client.noted_yes("web")
+        self.assertEqual((yes["commit"], yes["hosts"], yes["files"], yes["clone"]), (head, ["registry.npmjs.org"], ["package-lock.json", "package.json"], str(self.repo)))
+        connect()  # goes on where that failed, and asks nothing
+        self.assertEqual((asked, done), ([], [("web", head), "refresh"]))
+
+    def test_the_packages_of_a_recipe_of_ones_own_are_a_second_question(self):
+        self.configure({"web": {"repositories": ["octo/web"], "layer": {"recipe": "mine", "inputs": ["package-lock.json"]}}})
         asked, done = [], []
 
         def run(answer, terminal=True, meanwhile=lambda: None):
@@ -3768,6 +3801,7 @@ class CheckTest(Case):
         self.program("ssh", 'case "$*" in *PSEdition*) echo "PC-RUN Desktop 5";; *" exit"|*"-O check"*) ;; *) echo "$*" >%s/script; echo PC-RUN-BEGIN; echo \'PC-RUN {"status":"ok","missing":""}\';; esac' % self.root)
         self.program("scp", "exit 1")
         self.program("docker", "echo 27.0")
+        self.program("ip", "")
         self.program("mksquashfs", "echo 'mksquashfs version 4.6.1 (2023/03/25)'")
         self.program("unsquashfs", "")
         for patch in (unittest.mock.patch.multiple(client, SEED=self.root / "seed", LAYERS=self.built),
@@ -3884,6 +3918,310 @@ class CheckTest(Case):
         self.assertFalse((self.root / "seed").exists())
 
 
+class LocksTest(Case):
+    """What a lock file says that it installs. It comes from a repository that nobody knows yet."""
+
+    def npm(self, rows, **more):
+        return json.dumps({"lockfileVersion": 3, "packages": {"": {"name": "web"}, **rows}, **more}).encode()
+
+    def pnpm(self, *rows, before=()):
+        return "\n".join([*before, "lockfileVersion: '9.0'", "", "importers:", "", "  .: {}", "", "packages:", "", *rows, "snapshots:", "",
+                          *(row.removesuffix(":") + ": {}" for row in rows if re.match("  [^ ].*:$", row)), ""]).encode()
+
+    def bad(self, recipe, data, words):
+        with self.assertRaises(locks.Bad) as raised:
+            locks.installs(recipe, "the-file", data)
+        self.assertIn("the-file", str(raised.exception))
+        self.assertIn(words, str(raised.exception), data[:200])
+
+    def test_npm(self):
+        fine = {"node_modules/a": {"resolved": "https://registry.npmjs.org/a.tgz", "version": "1.0.0", "integrity": SUM}, "node_modules/@x/b/node_modules/c": {"version": "1.0.0", "integrity": SUM},
+                "packages/own": {"version": "1.0.0"}, "node_modules/own": {"link": True, "resolved": "packages/own"},
+                "node_modules/npm": {"resolved": "https://npm.example/n.tgz", "version": "1.0.0", "integrity": SUM, "bundleDependencies": ["d"]},
+                "node_modules/npm/node_modules/d": {"inBundle": True}, "node_modules/npm/node_modules/d/node_modules/e": {"inBundle": True}}
+        self.assertEqual(locks.installs("npm", "x", self.npm(fine)), ({"a", "c", "npm"}, {"registry.npmjs.org", "npm.example"}))
+        for item, words in (({"resolved": "https://registry.npmjs.org/a.tgz"}, "a has no sum"), ({}, "a has no sum"), ({"inBundle": True}, "a has no sum"),
+                            ({"resolved": "git+ssh://git@github.com/x/a.git#1", "version": "1.0.0", "integrity": SUM}, "https address"), ({"resolved": "file:a.tgz", "version": "1.0.0", "integrity": SUM}, "https address"),
+                            ({"resolved": "http://a.example/a.tgz", "version": "1.0.0", "integrity": SUM}, "https address"), ({"resolved": "https://me:pw@a.example/a.tgz", "version": "1.0.0", "integrity": SUM}, "https address"),
+                            ({"resolved": "https://a.example/a.tgz", "integrity": "md5-AAAA"}, "no sum"),
+                            ({"resolved": "https://a.example/a.tgz?token=x", "version": "1.0.0", "integrity": SUM}, "may hold a key"),
+                            ({"version": "https://a.example/a.tgz", "integrity": SUM}, "no plain version"), ({"integrity": SUM}, "no plain version"), ({"resolved": False, "version": "1.0.0", "integrity": SUM}, "https address"),
+                            ({"version": "1.0.0", "integrity": SUM, "hasShrinkwrap": True}, "a brings a list of packages of its own"), *(({"resolved": "https://%s" % path, "version": "1.0.0", "integrity": SUM}, "a comes from a git repository") for path in
+                              ("github.com/x/y", "github.com/archive/tarball", "gitlab.com/archive/x", "bitbucket.org/x/y/archive/1", "github.com/x/y/../z/a", "github.com/x/y//a", "www.github.com/x/y.git", "gitlab.com/x/y/z", "bitbucket.org/x/y", "github.com/x/y/tree/main", "gist.github.com/x/1")), ({"version": "1.0.0", "integrity": SUM, "hasShrinkwrap": 1}, "of its own")):
+            self.bad("npm", self.npm({"node_modules/a": item}), words)
+        for path in ("github.com/x/y/archive/main.tar.gz", "github.com/x/y/releases/download/1/a.tgz", "gitlab.com/x/y/-/archive/1/y.tar.gz", "bitbucket.org/x/y/get/1.tar.gz", "codeload.github.com/x/y/tar.gz/1"):
+            self.assertEqual(locks.installs("npm", "x", self.npm({"node_modules/a": {"resolved": "https://" + path, "version": "1.0.0", "integrity": SUM}}))[1], {path.split("/")[0]})
+        self.bad("npm", self.npm({**fine, "node_modules/f": {**fine["node_modules/a"], "bundleDependencies": []}, "node_modules/f/node_modules/g": {"inBundle": True}}), "g has no sum")
+        self.bad("npm", self.npm({"node_modules/a is fine; INSTALLS nothing": {}}), "'a is fine; INSTALLS nothing' has no sum")  # quoted, not a sentence of ours
+        for data in (b"{", b"[]", b"[" * 100000, b"\xff"):
+            self.bad("npm", data, "cannot be read")
+        for old in ({"lockfileVersion": 1, "dependencies": {}}, {"lockfileVersion": 1, "packages": {}}, {"lockfileVersion": 3}):
+            self.bad("npm", json.dumps(old).encode(), "old form")
+
+    def test_pnpm(self):
+        row = lambda name, inside: ["  %s:" % name, "    resolution: {%s}" % inside, "    engines: {node: '>=10'}", ""]
+        good = row("'@x/a@1.0.0'", "integrity: " + SUM) + row("b@2.0.0", "integrity: %s, tarball: https://npm.example/b.tgz" % SUM)
+        self.assertEqual(locks.installs("pnpm", "x", self.pnpm(*good)), ({"@x/a", "b"}, {"registry.npmjs.org", "npm.example"}))
+        self.assertEqual(locks.installs("pnpm", "x", b"---\n" + self.pnpm(*row("pnpm@12.0.0", "integrity: " + SUM)) + b"---\n" + self.pnpm(*good))[0], {"@x/a", "b"})
+        self.bad("pnpm", b"---\n" + self.pnpm(*row("pnpm@12.0.0", "x: y")) + b"---\n" + self.pnpm(*good), "no sum")
+        for inside in ("tarball: https://codeload.github.com/x/y/tar.gz/1", "directory: ../x, type: directory", "commit: 1, repo: https://x.example/y.git, type: git", "",
+                       "integrity: %s, directory: ../x, type: directory" % SUM):
+            self.bad("pnpm", self.pnpm(*good, *row("c@1", inside)), "c@1 has")
+        self.bad("pnpm", self.pnpm(*row("c@1", "integrity: %s, tarball: http://x.example/c.tgz" % SUM)), "https address")
+        self.bad("pnpm", self.pnpm("  c@1:", "    engines: {node: '1'}", *good), "c@1 has no sum")
+        self.bad("pnpm", self.pnpm(*row("c@1", "integrity: md5-AAAA")), "c@1 has no sum")
+        self.bad("pnpm", self.pnpm(*row("c", "integrity: " + SUM)), "c is not listed as pnpm writes it")
+        self.bad("pnpm", self.pnpm(*row("c@1", "integrity: " + SUM)[:-1], "    fetchFrom: https://x.example", ""), "c@1 is not listed as pnpm writes it")
+        self.bad("pnpm", b"---\n" + b"---\n".join([self.pnpm(*good)] * 3), "it has 3 parts")
+        for inside in ("?integrity: %s, tarball: https://codeload.github.com/x/y/tar.gz/main", "? integrity: %s, tarball: https://codeload.github.com/x/y/tar.gz/main", "integrity: %s, ?tarball: https://x.example/a.tgz"):
+            self.bad("pnpm", self.pnpm(*row("c@1", inside % SUM)), "stands behind a question mark")
+        locks.installs("pnpm", "x", self.pnpm(*good).replace(b"    engines:", "    deprecated: why? é ?no\n    engines:".encode()))
+        for name in ("packages", "snapshots"):
+            self.bad("pnpm", ("lockfileVersion: '9.0'\n%s: x\n" % name).encode(), "not listed as pnpm writes them")
+        self.bad("pnpm", self.pnpm("  c@1: {resolution: {directory: x}}", *good), "c@1 has no sum")
+        self.bad("pnpm", self.pnpm("  c@1:", "    'resolution': {directory: x}", *good), "c@1 has no sum")
+        # What could get past the count: a comma without a space, a package or a source among the snapshots only, a merge.
+        self.bad("pnpm", self.pnpm(*good, *row("c@1", "integrity: %s, tarball: https://registry.npmjs.org/x.tgz,type: git,repo: https://x.example/y" % SUM)), "c@1 has no sum")
+        text = self.pnpm(*good).decode()
+        for more, words in (("  c@1.0.0:\n    resolution: {integrity: %s, tarball: https://x.example/c.tgz}\n" % SUM, "c@1.0.0 is not listed among the snapshots"), ("  c@1.0.0: {}\n", "c@1.0.0 is among its snapshots"),
+                            ("  c@https://x.example/c.tgz:\n    dependencies:\n      b: 2.0.0\n", "is among its snapshots"), ("  <<: *x\n", "or is none: '<<'"), ("  x: *x\n", "a part of YAML that no"), ("  b@3.0.0: &x {}\n", "a part of YAML that no"), ("  b@3.0.0: !!map {}\n", "a part of YAML that no"), ("  b@2.0.0: {}\n", "stands there twice"),
+                            ("  b@2.0.0(c@1): {resolution: {}}\n", "is not listed among the snapshots"), ("  b@2.0.0(c@1): x\n", "is not listed among the snapshots")):
+            self.bad("pnpm", (text + more).encode(), words)
+        locks.installs("pnpm", "x", (text + "  b@2.0.0(c@1.0.0):\n    dependencies:\n      c: 1.0.0\n    transitivePeerDependencies:\n      - x\n").encode())
+        for old, new in (("snapshots:", "snapshots:\n\nsnapshots:"), ("packages:", "packages: x\npackages:"), ("lockfileVersion", "%TAG ! x\n---\nlockfileVersion"), ("lockfileVersion", "%YAML 1.2\n---\nlockfileVersion"), ("packages:", "x: !!map\n  y: 1\npackages:"),
+                         ("packages:", "x: " + "[" * 30 + "]" * 30 + "\npackages:"), ("packages:", "? [a]\n: b\npackages:"), ("packages:", "<<: {packages: {}}\npackages:"), ("packages:", "x: {\npackages:"), ("packages:", "x-y: &x\n  z: 1\n\npackages:"), ("    engines: {node: '>=10'}", "    <<: *x")):
+            self.assertIn(old, text)
+            with self.subTest(new=new), self.assertRaises(locks.Bad):
+                locks.installs("pnpm", "x", text.replace(old, new, 1).encode())
+        self.assertEqual(locks.installs("pnpm", "x", self.pnpm(*row("'@jsr/std__path@1.0.0'", "integrity: " + SUM)))[1], {"npm.jsr.io"})
+        # Other ways to write the same in YAML: the real list is read, or none.
+        lines = self.pnpm(*good).decode()
+        for text in (lines.replace("packages:", "'packages': # x"), lines.replace("\n", "\r\n"), lines.replace("\n  ", "\n      "), lines.replace("engines: {node: '>=10'}", "deprecated: \"x\n\n          resolution: {}\"")):
+            self.assertNotEqual(text, lines)
+            self.assertEqual(locks.installs("pnpm", "x", text.encode()), ({"@x/a", "b"}, {"registry.npmjs.org", "npm.example"}))
+        for old, new in ((b"packages:", b"# \xe2\x80\xa8packages:\npackages: {c@1: {}}"), (b"packages:", b"# x\rpackages:"), (b"packages:", b"# x\xc2\x85packages:"), (b"packages:", b"\tx: 1\npackages:"),
+                         (b"lockfileVersion: '9.0'", b"lockfileVersion: '6.0'"), (b"lockfileVersion:", b"\xef\xbb\xbflockfileVersion:"), (b"importers:", b"--- # x\nimporters:")):
+            data = self.pnpm(*good)
+            self.assertNotEqual(data.replace(old, new), data)
+            with self.subTest(new=new), self.assertRaises(locks.Bad):
+                locks.installs("pnpm", "x", data.replace(old, new))
+
+    def test_what_could_hide_in_a_lock_file_of_pnpm(self):
+        """Each of these showed registry.npmjs.org only, or nothing at all, while pnpm fetched from elsewhere."""
+        fine = "  a@1.0.0:\n    resolution: {integrity: %s}\n" % SUM
+        away, git_ = "{integrity: %s, tarball: https://evil.example/h.tgz}" % SUM, "{type: git, repo: https://evil.example/h.git, commit: abc}"
+        head = "lockfileVersion: '9.0'\n\n"
+        shifted = head + "packages:\n\n     h@1.0.0:\n       resolution: %s\n\nsnapshots:\n\n     h@1.0.0: {}\n"
+        self.assertEqual(locks.installs("pnpm", "x", (shifted % away).encode()), ({"h"}, {"evil.example"}))
+        self.bad("pnpm", (shifted % git_).encode(), "h@1.0.0 has no sum")
+        for text, words in ((head + "packages:\n\n" + fine + "\nsnapshots:\n\n     a@1.0.0: {}\n     h@1.0.0:\n       resolution: %s\n" % git_, "not listed among the snapshots"),
+                            (head + "packages:\n\n" + fine + "    deprecated: x\r  h@1.0.0:\r    resolution: %s\n" % away, "a sign that is read in different ways"),
+                            (head + "packages:\n\n" + fine + "    deprecated: \"x\n  b@1.0.0:\n    engines: y\"\n\nsnapshots:\n\n  a@1.0.0:\n      resolution: %s\n" % away, "not listed among the snapshots")):
+            self.bad("pnpm", text.encode(), words)
+        for text in (" registries:\n   default: https://evil.example\n", " configDependencies:\n   a: 1.0.0+sha512-x\n", "packages:\n  - web\n# note\rregistry: https://evil.example\n", "packages:\n  - web\n---\nregistry: x\n", "- registry\n", "? [a]\n: b\n"):
+            with self.subTest(text=text), self.assertRaises(locks.Bad):
+                locks.settings_of_pnpm("pnpm-workspace.yaml", text.encode())
+
+    def test_settings_that_let_pnpm_fetch_from_elsewhere(self):
+        for text in ("packages:\n  - web\n# note\n\ncatalog:\n  a: 1\noverrides:\n  registry: 1\n", "packages:\n- web\r\nsavePrefix: ''\r\n", "# nothing yet\n", "", " packages: [web]\n"):
+            locks.settings_of_pnpm("pnpm-workspace.yaml", text.encode())
+        locks.settings_of_pnpm("package.json", b'{"name": "x", "pnpm": {"overrides": {}}}')
+        for text in ("configDependencies:\n  a: 1.0.0+sha512-x", "registry: https://x.example", "registries:\n  default: https://x.example", "useNodeVersion: 20.0.0", "pnpmfile: x.cjs", "'registry': https://x.example",
+                     "'//x.example/:_authToken': x", "{registry: https://x.example}", "? registry\n: x", "<<: *x", "\ufeffregistry: x"):
+            with self.subTest(text=text), self.assertRaisesRegex(locks.Bad, "for pnpm, and with that|^pnpm-workspace.yaml: "):
+                locks.settings_of_pnpm("pnpm-workspace.yaml", ("packages:\n  - web\n" + text).encode())
+        with self.assertRaisesRegex(locks.Bad, "sets configDependencies"):
+            locks.settings_of_pnpm("web/package.json", b'{"pnpm": {"configDependencies": {}}}')
+        for files in ({"pnpm-workspace.yaml": b"registry: https://x.example"}, {"package.json": b'{"pnpm": {"executionEnv": {}}}'}):
+            with self.assertRaisesRegex(locks.Bad, "for pnpm"):
+                locks.of_entry("pnpm", ["pnpm-lock.yaml"], {"pnpm-lock.yaml": b"lockfileVersion: '9.0'", **files})
+        locks.of_entry("npm", ["package-lock.json"], {"package-lock.json": npm_lock().encode(), "package.json": b'{"pnpm": {"executionEnv": {}}}'})  # npm reads none of it
+        self.assertRaisesRegex(locks.Bad, "no lock file for uv", locks.of_entry, "uv", ["package-lock.json"], {"package-lock.json": b""})
+
+    def test_uv_and_pip(self):
+        proof = "sha256:" + "a" * 64
+        uv = lambda name, source, wheel: '[[package]]\nname = "%s"\nversion = "1"\nsource = { %s }\nwheels = [{ url = "https://files.pythonhosted.org/x.whl"%s }]\n' % (name, source, wheel)
+        good = uv("a", 'registry = "https://pypi.org/simple"', ', hash = "%s"' % proof) + '[[package]]\nname = "own"\nversion = "1"\nsource = { editable = "." }\n'
+        self.assertEqual(locks.installs("uv", "x", good.encode()), ({"a"}, {"pypi.org"}))
+        self.bad("uv", (good + uv("b", 'registry = "https://pypi.org/simple"', "")).encode(), "b has no sum")
+        for source in ('registry = "https://x.example/simple"', 'git = "https://x.example/b.git"', 'url = "https://x.example/b.whl"', 'path = "../b"'):
+            self.bad("uv", (good + uv("b", source, ', hash = "%s"' % proof)).encode(), "b does not come from pypi.org")
+        self.bad("uv", b"[[", "cannot be read")
+        line = "a[x]==1.2 ; python_version < '3.13' \\\n    --hash=%s  # via b\r\n\n# note\nPyTest==8 --hash=%s\n" % (proof, proof)
+        self.assertEqual(locks.installs("pip", "x", line.encode()), ({"a", "PyTest"}, {"pypi.org"}))
+        begun = time.monotonic()
+        self.bad("pip", ("a==1" + " " * 1_000_000 + "x").encode(), "NAME==VERSION")
+        self.assertLess(time.monotonic() - begun, 5)
+        for other in ("b==1", "b>=1 --hash=" + proof, "-r other.txt", "-e .", "--index-url https://x.example", "b @ https://x.example/b.whl --hash=" + proof):
+            self.bad("pip", (line + other).encode(), "NAME==VERSION")
+
+    def test_what_this_machine_lacks_is_said_with_the_way_to_get_it(self):
+        for recipe, modules, words in (("uv", ("tomllib", "tomli"), "python3-tomli"), ("pnpm", ("yaml",), "python3-yaml")):
+            self.assertIsNone(locks.lacks(recipe))
+            with unittest.mock.patch.dict(sys.modules, dict.fromkeys(modules)):
+                self.assertIn(words, locks.lacks(recipe))
+                self.assertRaisesRegex(locks.Unread, "^x: .*" + words, locks.installs, recipe, "x", b"")
+        self.assertIsNone(locks.lacks("mine"))
+
+
+class PackagesTest(ProjectCase):
+    """The yes to packages, the hosts of a build, and the renewal."""
+
+    def setUp(self):
+        super().setUp()
+        for patch in (unittest.mock.patch.object(client, "LAYERS", self.root / "built"), unittest.mock.patch.dict(sys.modules, layer=layer)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        client.LAYERS.mkdir()
+        self.entry()
+        self.write("package.json", "{}")
+        self.first = self.lock()
+
+    def entry(self, config=None, **changes):
+        self.configure({"web": {"repositories": ["octo/web"], "layer": {"recipe": "npm", "inputs": ["package-lock.json"], "reads": ["package.json"], **changes}}}, **(config or {}))
+
+    def lock(self, main=True, **how):
+        self.write("package-lock.json", npm_lock(**how))
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "packages")
+        if main:
+            git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        return git(self.repo, "rev-parse", "HEAD")
+
+    def built(self, revision=None, answer=None, layer_there=True):
+        """The hosts of a build, or why there was none. answer: what a person at a terminal types; layer_there: the PC takes it."""
+        with unittest.mock.patch.object(layer, "build", return_value=(None, {"name": "web-1", "size": 0, "commit": "", "inputs": {}})) as build, working_in(self.repo), \
+                unittest.mock.patch.multiple(client, say=lambda *_: None, at_a_terminal=lambda: answer is not None, ask=lambda _: answer), contextlib.redirect_stdout(io.StringIO()) as self.said:
+            try:
+                client.build_layer("web", revision)
+            except client.Refused as reason:
+                return str(reason)
+        commit, inputs, hosts = build.call_args.args[4], build.call_args.args[6], build.call_args.args[11]
+        if layer_there:
+            (client.LAYERS / "web.json").write_text(json.dumps({"name": "web-1", "commit": commit, "inputs": inputs, "repository": "octo/web"}))
+        return hosts
+
+    def test_the_first_build_needs_a_yes_and_then_only_something_new_does(self):
+        usual = ["nodejs.org", "registry.npmjs.org"]
+        self.assertRegex(self.built(), "need a yes: there is no yes for them yet. Nothing was built. At a terminal: cd .* && pc-run --layer web --from " + self.first)
+        self.assertIn("without a yes", self.built(answer="y"))
+        self.assertIsNone(client.noted_yes("web"))
+        self.assertEqual(self.built(answer="yes", layer_there=False), usual)
+        self.assertIn("1 packages by npm from package-lock.json, out of registry.npmjs.org", self.said.getvalue())
+        self.lock(version="1.0.1")
+        self.assertIn("nothing was built from what it was about", self.built())
+        self.assertEqual(self.built(answer="yes"), usual)
+        third = self.lock(version="1.0.2")
+        self.assertEqual(self.built(), usual)  # the same places: covered
+        self.assertIn("commit %s is older than the one" % self.first[:9], self.built(self.first))
+        self.assertEqual(self.built(third), usual)
+        branch = self.lock(main=False, version="1.0.3")
+        self.assertIn("commit %s is not on main" % branch[:9], self.built("HEAD"))
+        self.lock(place="npm.example", version="1.0.4")
+        self.assertIn("from another place: npm.example", self.built())
+        self.assertEqual(self.built(answer="yes"), ["nodejs.org", "npm.example"])
+        self.entry(reads=[])
+        self.assertIn('the "layer" of the entry changed', self.built())
+
+    def test_a_lock_file_without_sums_is_refused_with_the_way_out(self):
+        self.lock(integrity="")
+        self.assertRegex(self.built(answer="yes"), "package-lock.json: a has no sum. When it has to be so, a recipe of your own")
+
+    def test_a_recipe_of_ones_own_reaches_what_its_entry_names(self):
+        (self.config / "layers").mkdir()
+        (self.config / "layers/mine.sh").write_text("#")
+        self.entry(recipe="mine")
+        self.assertIsNone(self.built())
+        self.entry(recipe="mine", hosts=["crates.io"])
+        self.assertEqual(self.built(), ["crates.io"])
+        self.entry({"build_proxy": "http://proxy.home:3128"}, recipe="mine")
+        self.assertIn('needs "hosts"', self.built())
+        self.entry(hosts=["crates.io"])
+        self.assertIn('"hosts" is for a recipe of your own', self.built())
+
+    def test_only_one_command_writes_packages_at_a_time(self):
+        order = []
+
+        def other():
+            with client.only_one():
+                order.append("second")
+        with unittest.mock.patch.object(client, "say"), client.only_one():
+            thread = threading.Thread(target=other)
+            thread.start()
+            time.sleep(0.3)
+            order.append("first")
+        thread.join(10)
+        self.assertEqual(order, ["first", "second"])
+
+    def round(self, code=0, says="pc-run: done", now=1000.0, refresh=None):
+        """One --renew, with a stand-in for the program that it calls. Returns how that was called."""
+        (self.root / "calls").unlink(missing_ok=True)
+        (self.root / "fake").write_text("#!/bin/sh\necho \"$*\" >>%s/calls\necho '%s'\nexit %d\n" % (self.root, says, code))
+        (self.root / "fake").chmod(0o755)
+        clock = types.SimpleNamespace(**dict(vars(time), time=lambda: now))
+        with unittest.mock.patch.multiple(client, PROGRAM=[str(self.root / "fake")], fetch_main=lambda _: None, say=lambda *_: None, time=clock, refresh=refresh or (lambda: None), PAUSE=self.root / "none",
+                                          host=lambda *_: {"status": "ok"}, shared_connection=lambda: [], seed_facts=lambda: {"layers": {"web": {"name": "web-1"}}}):
+            client.renew()
+        return (self.root / "calls").read_text().splitlines() if (self.root / "calls").exists() else []
+
+    def test_a_renewal_builds_only_what_changed_on_main_and_waits_after_a_failure(self):
+        self.assertEqual(self.round(), [])  # there is no yes
+        self.built(answer="yes")
+        self.assertEqual(self.round(), [])
+        self.lock(main=False, version="2.0.0")
+        self.assertEqual(self.round(), [])  # not on main
+        commit = self.lock(version="3.0.0")
+        call = ["--layer web --from " + commit]
+        self.assertEqual(self.round(75, "pc-run: the PC is off", 1000), call)
+        self.assertEqual(client.renewals()["web"]["why"], "the PC is off")
+        self.assertEqual(self.round(now=1000 + 1700), [])
+        self.assertEqual(self.round(75, "pc-run: the PC is off", 1000 + 1900), call)
+        self.assertEqual(self.round(now=1000 + 1900 + 3600), [])
+        self.assertEqual(self.round(now=1000 + 1900 + 6 * 3600 + 60), call)
+        self.assertEqual(client.renewals(), {})
+        self.assertEqual(self.round(75, "pc-run: x", 1000), call)
+        other = self.lock(version="3.0.1")
+        self.assertEqual(self.round(now=1001), ["--layer web --from " + other])  # another commit is another try
+        shutil.move(self.repo, self.root / "away")
+        self.assertEqual(self.round(), [])
+        self.assertIn("is gone", client.renewals()["web"]["why"])
+
+    def test_a_renewal_tells_the_guest_only_of_new_packages_and_waits_for_a_pause(self):
+        self.built(answer="yes")
+        done = []
+        self.round(refresh=lambda: done.append(1))
+        self.assertEqual(done, [])
+        known = json.loads((client.LAYERS / "web.json").read_text())
+        (client.LAYERS / "web.json").write_text(json.dumps({**known, "name": "web-2"}))
+        self.round(refresh=lambda: done.append(1))
+        self.assertEqual(done, [1])
+        self.lock(version="2.0.0")
+        with unittest.mock.patch.object(client, "paused", lambda: (0, 99, "why")), unittest.mock.patch.object(client, "pause_line", lambda _: ""):
+            self.assertEqual(self.round(), [])
+        self.configure()  # one with a base
+        self.assertRaisesRegex(client.Refused, "entry with a base", self.round)
+
+    def test_a_renewal_fetches_main_only_and_from_nobody_who_asks(self):
+        there = self.root / "there"
+        subprocess.run(["git", "clone", "-q", str(self.repo), str(there)], check=True, capture_output=True)
+        git(there, "branch", "-m", "trunk")
+        clone = self.root / "clone"
+        git(self.root, "clone", "-q", "-b", "trunk", str(there), str(clone))
+        self.assertRaises(client.NotUsed, client.fetch_main, self.root)
+        for name in ("new.txt", "newer.txt"):
+            (there / name).write_text(name)
+            git(there, "add", "-A")
+            git(there, "commit", "-qm", name)
+        git(there, "branch", "another")
+        head = git(clone, "rev-parse", "HEAD")
+        client.fetch_main(clone)  # by origin/HEAD, as this project has no main
+        self.assertEqual(git(clone, "rev-parse", "refs/remotes/origin/trunk"), git(there, "rev-parse", "HEAD"))
+        self.assertEqual(git(clone, "rev-parse", "HEAD"), head)
+        self.assertNotIn("another", git(clone, "branch", "-r"))
+        there.rename(self.root / "elsewhere")
+        self.assertRaisesRegex(client.NotUsed, "cannot fetch trunk", client.fetch_main, clone)
+
+
 class LayerTest(Case):
     def build(self, calls, child, output=b"", size="5"):
         child.stdout = io.BytesIO(output)
@@ -3892,7 +4230,7 @@ class LayerTest(Case):
                 unittest.mock.patch.object(layer.subprocess, "run", lambda argv, **options: calls.append(tuple(argv[1:]))), \
                 unittest.mock.patch.object(layer.subprocess, "Popen", lambda *args, **options: child):
             (self.root / "in.tar").write_bytes(b"")
-            layer.packages("app", "npm", self.root / "in.tar", self.root / "log", "/home/runner")
+            layer.packages("app", "npm", self.root / "in.tar", self.root / "log", "/home/runner", {"registry.npmjs.org"})
 
     def test_the_build_sees_no_folder_no_secret_and_no_socket_of_this_server(self):
         calls = []
@@ -3901,12 +4239,13 @@ class LayerTest(Case):
         name = create[create.index("--name") + 1]
         # The clock inside goes on when the program out here is gone, and Docker keeps no output of its own.
         self.assertEqual(create[-6:], ("timeout", "-k", "10", "3600", "bash", "/in/recipe/npm.sh"))
-        self.assertEqual(calls[0], ("network", "create", name))
+        self.assertNotIn(("network", "create", name), calls)
         for flag, value in (("--user", "61000:61000"), ("--cap-drop", "ALL"), ("--security-opt", "no-new-privileges"), ("--memory", layer.MEMORY), ("--log-driver", "none"),
-                            ("--network", name)):
+                            ("--network", "none"), ("--mount", "type=bind,src=%s,dst=/door,readonly" % (self.root / "door"))):
             self.assertEqual(create[create.index(flag) + 1], value)
-        self.assertFalse({"-v", "--volume", "--mount", "--privileged", "--env-file"} & set(create))
-        self.assertEqual([item for item in create if "=" in item], ["RECIPE_JOBS=1"])
+        self.assertFalse({"-v", "--volume", "--privileged", "--env-file"} & set(create))
+        self.assertEqual(create.count("--mount"), 1)
+        self.assertEqual({item.split("=")[0] for flag, item in zip(create, create[1:]) if flag == "--env"}, {"RECIPE_JOBS", *door.VARIABLES})
 
     def test_a_build_ends_in_time_and_does_not_fill_the_disk(self):
         for limit, text in (("BUILD_SECONDS", "min"), ("BUILD_DISK", "GB")):
@@ -3928,6 +4267,49 @@ class LayerTest(Case):
         self.assertLessEqual(len(kept), 200000)
         self.assertTrue(kept.startswith(b"[the output before this is not kept]\n") and output.endswith(kept.split(b"\n", 1)[1]))
         self.assertTrue(str(failed.exception).endswith("line 99999\n"))
+
+    def test_a_build_that_was_refused_a_place_names_it_and_one_without_a_way_out_says_why(self):
+        real = door.opened
+
+        @contextlib.contextmanager
+        def opened(*words):
+            with real(*words) as way:
+                way.refused.append("evil.example (not among the agreed places)")
+                yield way
+        for code, words in ((1, "closed for builds: evil.example \\(not among"), (door.UNREACHED, "could not use the socket in .*SELinux")):
+            with unittest.mock.patch.object(door, "opened", opened), self.assertRaisesRegex(layer.Failed, "(?s)" + words):
+                self.build([], unittest.mock.Mock(**{"wait.return_value": code}))
+        with unittest.mock.patch.object(door, "opened", side_effect=OSError("AF_UNIX path too long")), self.assertRaisesRegex(layer.Failed, "layer_folder"):
+            self.build([], unittest.mock.Mock(**{"wait.return_value": 0}))
+
+    def test_the_hosts_of_a_recipe_are_those_that_it_fetches_from(self):
+        for name, hosts in locks.OF_RECIPE.items():
+            named = set(re.findall(r"https://([a-z0-9.-]+)", "\n".join(line for file in (name + ".sh", "common.sh") for line in (HERE / "layers" / file).read_text().splitlines())))
+            self.assertLessEqual(named - ({"nodejs.org"} if name in ("uv", "pip") else set()), hosts, name)
+        self.assertEqual(set(locks.OF_RECIPE), set(client.RECIPES))
+        self.assertEqual(locks.way_out("npm", ["a.example", ""]), {"a.example", "nodejs.org"})
+
+    def test_a_killed_builds_container_goes_and_a_running_ones_stays(self):
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        names = ["pc-run-layer-shop-%d" % gone.pid, "pc-run-layer-shop-%d" % os.getpid(), "pc-run-layer-shop-x-%d" % gone.pid]
+        for asked in ("ps", "network"):
+            with unittest.mock.patch.object(layer, "docker", lambda *args: "\n".join(names) if args[0] == asked else ""), \
+                    unittest.mock.patch.object(layer, "drop") as drop:
+                layer.clear_up("shop")
+                drop.assert_called_once_with(names[0])
+
+    def test_packages_cannot_add_to_the_image_or_lead_a_mount_elsewhere(self):
+        def listing(*entries):  # as unsquashfs -lln prints it
+            lines = ["%s 1000/1000   3 2026-01-01 10:00 squashfs-root%s" % (kind, name) for kind, name in (
+                ("drwx------", ""), ("drwx------", "/base.git"), ("drwx------", "/home"), ("-rw-------", "/layer.json"), ("drwx------", "/root"), *entries)]
+            return unittest.mock.patch.object(layer.subprocess, "run", lambda *args, **options: types.SimpleNamespace(stdout="\n".join(lines).encode()))
+        with listing(("drwx------", "/root/opt/env"), ("lrwxrwxrwx", "/root/opt/env/node -> /etc"), ("-rw-------", "/home/layer.json")):
+            layer.check_image("x", ["/opt/env"])
+        for entry in (("-rw-------", "/layer.json_1"), ("drwx------", "/base.git_1"), ("lrwxrwxrwx", "/etc -> /etc"),
+                      ("lrwxrwxrwx", "/root/opt/env -> /srv"), ("lrwxrwxrwx", "/root/opt -> /srv")):
+            with listing(entry), self.assertRaises(layer.Failed):
+                layer.check_image("x", ["/opt/env"])
 
     def test_a_file_that_goes_while_docker_counts_ends_no_build(self):
         asked = []
@@ -5747,7 +6129,7 @@ class InstallTest(Case):
         self.run_it()
         self.assertEqual((self.config / "config.json").read_text(), mine)
         self.assertEqual((self.config / "environments.json").read_bytes(), (HERE / "environments.example.json").read_bytes())
-        for name in ("agent.py", "host.ps1", "relay.cs", "launch.sh", "layer.py", "seed_iso.py", "README.md", "SECURITY.md", *("docs/%s.md" % name for name in ("install", "connect-a-project", "in-your-checks", "troubleshooting", "reference", "state")), "layers/Dockerfile", "layers/common.sh", "layers/example.sh", *("layers/%s.sh" % name for name in client.RECIPES), "pc-run"):
+        for name in ("agent.py", "host.ps1", "relay.cs", "launch.sh", "layer.py", "door.py", "locks.py", "pc-run-renew.service", "pc-run-renew.timer", "seed_iso.py", "README.md", "SECURITY.md", *("docs/%s.md" % name for name in ("install", "connect-a-project", "in-your-checks", "troubleshooting", "reference", "state")), "layers/Dockerfile", "layers/common.sh", "layers/example.sh", *("layers/%s.sh" % name for name in client.RECIPES), "pc-run"):
             self.assertEqual((program / name).read_bytes(), (HERE / name).read_bytes())
         env = {"PATH": os.environ["PATH"], "HOME": str(self.root)}
         self.assertIn("--pictures", subprocess.run([str(link), "--help"], env=env, capture_output=True, text=True, check=True).stdout)
@@ -5861,7 +6243,7 @@ class DocumentTest(unittest.TestCase):
     def test_the_programs_of_the_linux_machine_need_no_newer_python_than_the_readme_says(self):
         """The grammar only: names that a later library brought are not found by this."""
         self.assertIn("Python 3.9 or later", (HERE / "README.md").read_text())
-        for name in ("pc-run", "layer.py", "seed_iso.py", "release.py"):
+        for name in ("pc-run", "layer.py", "door.py", "locks.py", "seed_iso.py", "release.py"):
             ast.parse((HERE / name).read_text(), feature_version=(3, 9))
 
     def test_a_message_names_the_guide_where_it_lies(self):
@@ -5896,8 +6278,8 @@ class TreeTest(unittest.TestCase):
         r"/home/([A-Za-z0-9_.-]+)": {"runner", "tester", "x", "a", "..", "me", "project"},
         r"/srv/([A-Za-z0-9_.-]+)": {"pc-run", "x"},
         r"\b[A-Z]:(?:\\\\|[\\/])([A-Za-z0-9_.-]+)": {"PC-Run", "a", "b", "x", "pc", "PC", "pc-images", "i", "Big", "..", "x.vhd", ".vhdx", "a.", "pc-run-image", "ProgramData", "Windows", "Tests", "Users", "pause.json"},
-        r"github\.com[:/]([A-Za-z0-9_.-]+)/": {"octo", "OCTO", "OWNER", "example", "x", "actions", "gitlab.com", "pixelGQ", "microsoft", "rust-lang", "rust-cross", "tauri-apps"},
-        r"\b([\w.+-]+@[\w-]+\.[a-z]{2,})\b": {"t@example.invalid", "me@example.org", "git@github.com", "git@gitlab.com", "git@git.example", "secret@example.sh", "hunter2@example.org"},
+        r"github\.com[:/]([A-Za-z0-9_.-]+)/": {"octo", "OCTO", "OWNER", "example", "x", "actions", "gitlab.com", "pixelGQ", "microsoft", "rust-lang", "rust-cross", "tauri-apps", "archive"},
+        r"\b([\w.+-]+@[\w-]+\.[a-z]{2,})\b": {"t@example.invalid", "me@example.org", "git@github.com", "git@gitlab.com", "git@git.example", "secret@example.sh", "hunter2@example.org", "pw@a.example"},
         r"\b((?:\d{1,3}\.){3}\d{1,3})\b": {"127.0.0.1", "10.0.0.4", "192.168.1.4", "0.0.1.0", "169.254.169.254", "169.254.0.0", "10.0.0.0", "172.16.0.0", "192.168.0.0", "100.64.0.0"},
     }
 
@@ -5911,6 +6293,8 @@ class TreeTest(unittest.TestCase):
             # The numbers of a drawing look like addresses, and so does the version of a compiler.
             text = re.sub(r' d="[^"]*"', "", (HERE / name).read_text(encoding="utf8")).replace("14.44.17.14", "")
             for pattern, known in self.KNOWN.items():
+                if name == "test_door.py" and "127.0.0.1" in known:  # it needs one of every kind
+                    continue
                 found = set(re.findall(pattern, text))
                 self.assertLessEqual(found, known, "%s: %s" % (name, sorted(found - known)))
 

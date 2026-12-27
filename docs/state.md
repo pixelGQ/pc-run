@@ -1,6 +1,6 @@
 # State: what has been tried, and what has not
 
-Version 0.2, December 2026. We would rather say this here than let you find out.
+Version 0.3, December 2026. We would rather say this here than let you find out.
 
 [Русский](ru/state.md)
 
@@ -27,14 +27,15 @@ The system image was also built whole on Windows Server 2025, on a machine of Gi
 
 ## Not tried yet
 
-- **Not repeated since the run of 24 December, though the client changed:** a project with packages, from `--connect` to `--forget`, files brought back, eight jobs side by side, new settings or `--off` while a job runs, and `--urgent`.
+- **Not repeated since the run of 24 December, though the client changed:** files brought back, eight jobs side by side, new settings or `--off` while a job runs, and `--urgent`.
+- **New in 0.3.0 and tried by tests only, never on a real PC in this version:** the pause from the PC and the list for the tray, the new order of the queue with `--first`, the end of one job when the guest is nearly out of memory, the door through which packages are built, the one yes of `--connect`, and `--renew`. Our own copy, from which most of this comes, has worked at home for some days; `--renew` is written anew.
 - **Tried by tests only, never on a real PC.** Of 0.1.0: which `.gitignore` of main decides about new files and about `--get`. Of 0.1.1: how long a command from the queue tries again, the repairs of its security, and which files the recipes take; those of npm and pnpm have built packages with a real Docker. Of 0.2.0: what a command hears when the work disk of 32 GB that all jobs share is full, the smaller one of 12 GB when under 100 GB are free on the PC, and all names that stay except the `.csv` above, with the dumps of SQL, freeing such a file with `"send"`, and capital letters in `"keep"`.
 - The default settings: the run used 8 processors, the default is 4.
 - A second PC, Windows 10, a PC where something of Windows is missing, days of use.
 - Somebody who follows the guides without knowing the program.
 - The recipes for pnpm, pip and uv on the PC. They built the packages of small sample projects, and those ran without a network in a container. No recipe has met a big project.
 - A layer build that reaches one of its limits with a real Docker: its clock, the 16 MB of its log, its size.
-- The [firewall rules](connect-a-project.md#the-network-while-packages-are-built) for that build.
+- The door with Docker without root, with SELinux (Fedora, RHEL), with `build_local` or `build_proxy`. Where it cannot work, a build should stop and say so.
 - An environment with `base`, and `neighbours`.
 - The [example for GitHub Actions](in-your-checks.md#github-actions) with a runner.
 

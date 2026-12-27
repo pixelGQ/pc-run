@@ -1,0 +1,8 @@
+# Comes with pc-run-renew.timer. Try it by hand first: pc-run --renew
+[Unit]
+Description=pc-run: new packages for projects whose lock files on main changed
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/pc-run --renew
+Nice=15
