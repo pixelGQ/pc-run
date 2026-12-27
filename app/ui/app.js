@@ -226,7 +226,7 @@ function showToday() {
 /* Fluent's list of choices is ready only some moments after the page, and breaks off when it is given a value before that. */
 function showLanguage() {
   const list = $("#language");
-  if (list.listbox?.options?.length) list.value = view.language_choice; else requestAnimationFrame(showLanguage);
+  if (list.control && list.listbox?.options?.length) list.value = view.language_choice; else requestAnimationFrame(showLanguage);
 }
 
 function showSettings() {
@@ -287,7 +287,8 @@ function draw() {
   if (!$("#plan").hidden) plan.show();
 }
 
-/* The program makes the window as high as the open page would like to be. */
+/* The program makes the window as high as the open page would like to be, and shows it when it hears this for the first time. Until
+   then nothing in the page runs that belongs to drawing, such as the observer below, so whoever changes a page also calls this. */
 function fit() {
   const scroll = $(".view:not([hidden]) .scroll");
   const wanted = Math.ceil(document.documentElement.clientHeight - scroll.clientHeight + scroll.firstElementChild.offsetHeight);
@@ -307,6 +308,7 @@ function go(name) {
   for (const page of $$(".view")) page.hidden = page.id !== name;
   put(errorLine(), "");
   if (name === "plan") plan.show(true);
+  fit();
   $(name === "queue" ? `footer [data-page=${before}]` : `#${name} header fluent-button`)?.focus();
 }
 
@@ -340,6 +342,7 @@ const DOES = {
   "more": () => {
     all = !all;
     showQueue();
+    fit();
   },
   "pause": ({ minutes }) => pause(minutes ? now() + Number(minutes) * 60 : null),
   "pause-until": () => pause(Math.round(plan.end())),
@@ -380,6 +383,7 @@ function receive(answer) {
   draw();
   // Something was tried from the icon's menu, or by itself, and failed.
   if (view.trouble && !errorLine().textContent) put(errorLine(), t.failed[view.trouble]);
+  fit();
 }
 
 async function poll() {
