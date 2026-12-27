@@ -1,4 +1,4 @@
-# Security
+# Security of Test Queue
 
 Test Queue is a viewer with one switch. This page says what it may do on your PC, and where the gaps are.
 
@@ -6,7 +6,7 @@ Test Queue is a viewer with one switch. This page says what it may do on your PC
 
 ## Report a hole
 
-[Report it privately](https://github.com/pixelGQ/test-queue/security/advisories/new), or with "Report a vulnerability" on the repository's Security tab. Please do not open a public issue for it.
+[Report it privately](https://github.com/pixelGQ/pc-run/security/advisories/new), or with "Report a vulnerability" on the repository's Security tab. Please do not open a public issue for it.
 
 ## What it does
 

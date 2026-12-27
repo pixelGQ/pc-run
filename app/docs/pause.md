@@ -82,7 +82,7 @@ steps:
 
 ## pc-run
 
-[pc-run](https://github.com/pixelGQ/pc-run) reads the file by itself from version 0.3 on: waiting jobs keep their place, and "Stop them now" works too. Its guide has the settings for both sides.
+[pc-run](../../README.md) reads the file by itself from version 0.3 on: waiting jobs keep their place, and "Stop them now" works too.
 
 ## The file
 

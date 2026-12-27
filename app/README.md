@@ -3,9 +3,8 @@
 <p align="center"><b>See which tests run on your Windows PC, and get the PC back with one button.</b></p>
 
 <p align="center">
-  <a href="https://github.com/pixelGQ/test-queue/actions/workflows/tray.yml"><img alt="build" src="https://github.com/pixelGQ/test-queue/actions/workflows/tray.yml/badge.svg?branch=main"></a>
-  <a href="https://github.com/pixelGQ/test-queue/releases"><img alt="release" src="https://img.shields.io/github/v/release/pixelGQ/test-queue?color=0067C0"></a>
-  <a href="LICENSE"><img alt="licence: MIT" src="https://img.shields.io/badge/licence-MIT-0067C0"></a>
+  <a href="https://github.com/pixelGQ/pc-run/actions/workflows/app.yml"><img alt="build" src="https://github.com/pixelGQ/pc-run/actions/workflows/app.yml/badge.svg?branch=main"></a>
+  <a href="../LICENSE"><img alt="licence: MIT" src="https://img.shields.io/badge/licence-MIT-0067C0"></a>
 </p>
 
 <p align="center">English | <a href="README.ru.md">Русский</a></p>
@@ -39,11 +38,11 @@ Scripts, a CI runner or coding agents run tests on your PC. You want to know wha
 
 ## What it does not do
 
-It starts no tests. It shows the jobs that others tell it about, and its pause is a small file. Whoever starts tests has to look at that file first. For your own scripts that is [one line](docs/pause.md). [pc-run](https://github.com/pixelGQ/pc-run), our tool that runs tests from a Linux machine on a Windows PC, does both from version 0.3 on.
+It starts no tests. It shows the jobs that others tell it about, and its pause is a small file. Whoever starts tests has to look at that file first. For your own scripts that is [one line](docs/pause.md). [pc-run](../README.md), the tool in this repository that runs tests from a Linux machine on a Windows PC, does both from version 0.3 on.
 
 ## Start
 
-1. **Install.** Download `test-queue-…-setup.exe` from the [latest release](https://github.com/pixelGQ/test-queue/releases/latest) and run it. It is not signed, so Windows asks once: *More info*, then *Run anyway*. You need Windows 11 on x64.
+1. **Install.** Download `test-queue-…-setup.exe` from the [latest release](https://github.com/pixelGQ/pc-run/releases/latest) and run it. It is not signed, so Windows asks once: *More info*, then *Run anyway*. You need Windows 11 on x64.
 2. **Let it make a folder.** On the first start it offers to make a folder and a settings file. The settings page shows where they are.
 3. **Show your tests.** Put [a small script](docs/status-files.md) in front of your command, and it appears in the window:
 
@@ -70,6 +69,6 @@ Only want to look? `"%LOCALAPPDATA%\Test Queue\test-queue.exe" --demo` shows mad
 
 ## State: early
 
-It has run every day since the end of December 2026, on one PC with Windows 11. Nobody else has tried it yet, and only AI agents have reviewed its code. Not tried: a second PC, Windows 10, Windows on ARM, a screen reader. If something is wrong, [tell us](https://github.com/pixelGQ/test-queue/issues/new/choose).
+It has run every day since the end of December 2026, on one PC with Windows 11. Nobody else has tried it yet, and only AI agents have reviewed its code. Not tried: a second PC, Windows 10, Windows on ARM, a screen reader. If something is wrong, [tell us](https://github.com/pixelGQ/pc-run/issues/new/choose).
 
-[MIT licence](LICENSE). Buttons, switches and menus are Microsoft's [Fluent web components](https://github.com/microsoft/fluentui), also under the MIT licence. This is no product of Microsoft or Valve.
+[MIT licence](../LICENSE). Buttons, switches and menus are Microsoft's [Fluent web components](https://github.com/microsoft/fluentui), also under the MIT licence. This is no product of Microsoft or Valve.

@@ -3,9 +3,8 @@
 <p align="center"><b>Видно, какие тесты идут на вашем ПК с Windows. Одна кнопка, и ПК снова ваш.</b></p>
 
 <p align="center">
-  <a href="https://github.com/pixelGQ/test-queue/actions/workflows/tray.yml"><img alt="сборка" src="https://github.com/pixelGQ/test-queue/actions/workflows/tray.yml/badge.svg?branch=main"></a>
-  <a href="https://github.com/pixelGQ/test-queue/releases"><img alt="релиз" src="https://img.shields.io/github/v/release/pixelGQ/test-queue?color=0067C0"></a>
-  <a href="LICENSE"><img alt="лицензия MIT" src="https://img.shields.io/badge/licence-MIT-0067C0"></a>
+  <a href="https://github.com/pixelGQ/pc-run/actions/workflows/app.yml"><img alt="сборка" src="https://github.com/pixelGQ/pc-run/actions/workflows/app.yml/badge.svg?branch=main"></a>
+  <a href="../LICENSE"><img alt="лицензия MIT" src="https://img.shields.io/badge/licence-MIT-0067C0"></a>
 </p>
 
 <p align="center"><a href="README.md">English</a> | Русский</p>
@@ -39,11 +38,11 @@
 
 ## Чего она не делает
 
-Сама она тесты не запускает. Она показывает задания, о которых ей сообщают, а пауза для неё это маленький файл. Тот, кто запускает тесты, должен сначала в него заглянуть. Для ваших скриптов это [одна строка](docs/ru/pause.md). [pc-run](https://github.com/pixelGQ/pc-run/blob/main/README.ru.md), наша программа, которая запускает тесты с Linux на ПК с Windows, умеет и то и другое начиная с версии 0.3.
+Сама она тесты не запускает. Она показывает задания, о которых ей сообщают, а пауза для неё это маленький файл. Тот, кто запускает тесты, должен сначала в него заглянуть. Для ваших скриптов это [одна строка](docs/ru/pause.md). [pc-run](../README.ru.md) из этого же репозитория запускает тесты с Linux на ПК с Windows и умеет и то и другое начиная с версии 0.3.
 
 ## Как начать
 
-1. **Установите.** Скачайте `test-queue-…-setup.exe` из [последнего релиза](https://github.com/pixelGQ/test-queue/releases/latest) и запустите. Файл не подписан, поэтому Windows один раз переспросит: *Подробнее*, затем *Выполнить в любом случае*. Нужна Windows 11 на x64.
+1. **Установите.** Скачайте `test-queue-…-setup.exe` из [последнего релиза](https://github.com/pixelGQ/pc-run/releases/latest) и запустите. Файл не подписан, поэтому Windows один раз переспросит: *Подробнее*, затем *Выполнить в любом случае*. Нужна Windows 11 на x64.
 2. **Дайте завести папку.** При первом запуске программа предложит создать папку и файл настроек. Где они лежат, видно на странице настроек.
 3. **Покажите свои тесты.** Поставьте перед командой [маленький скрипт](docs/ru/status-files.md), и она появится в окне:
 
@@ -70,6 +69,6 @@
 
 ## Состояние: раннее
 
-Программа работает каждый день с конца декабря 2026 года, на одном ПК с Windows 11. Больше её никто не пробовал, а код проверяли только ИИ-агенты. Не проверено: другой ПК, Windows 10, Windows на ARM, программы чтения с экрана. Если что-то не так, [напишите нам](https://github.com/pixelGQ/test-queue/issues/new/choose), можно по-русски.
+Программа работает каждый день с конца декабря 2026 года, на одном ПК с Windows 11. Больше её никто не пробовал, а код проверяли только ИИ-агенты. Не проверено: другой ПК, Windows 10, Windows на ARM, программы чтения с экрана. Если что-то не так, [напишите нам](https://github.com/pixelGQ/pc-run/issues/new/choose), можно по-русски.
 
-[Лицензия MIT](LICENSE). Кнопки, переключатели и меню взяты из [Fluent web components](https://github.com/microsoft/fluentui) компании Microsoft, у них тоже лицензия MIT. К Microsoft и Valve программа отношения не имеет.
+[Лицензия MIT](../LICENSE). Кнопки, переключатели и меню взяты из [Fluent web components](https://github.com/microsoft/fluentui) компании Microsoft, у них тоже лицензия MIT. К Microsoft и Valve программа отношения не имеет.

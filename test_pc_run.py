@@ -4761,9 +4761,9 @@ class TreeTest(unittest.TestCase):
     KNOWN = {
         r"/home/([A-Za-z0-9_.-]+)": {"runner", "tester", "x", "a", "..", "me", "project"},
         r"/srv/([A-Za-z0-9_.-]+)": {"pc-run", "x"},
-        r"\b[A-Z]:(?:\\\\|[\\/])([A-Za-z0-9_.-]+)": {"PC-Run", "a", "b", "x", "pc", "PC", "pc-images", "i", "Big", "..", "x.vhd", ".vhdx", "a.", "pc-run-image", "ProgramData", "Windows"},
-        r"github\.com[:/]([A-Za-z0-9_.-]+)/": {"octo", "OCTO", "OWNER", "example", "x", "actions", "gitlab.com", "pixelGQ"},
-        r"\b([\w.+-]+@[\w-]+\.[a-z]{2,})\b": {"t@example.invalid", "me@example.org", "git@github.com", "git@gitlab.com", "git@git.example"},
+        r"\b[A-Z]:(?:\\\\|[\\/])([A-Za-z0-9_.-]+)": {"PC-Run", "a", "b", "x", "pc", "PC", "pc-images", "i", "Big", "..", "x.vhd", ".vhdx", "a.", "pc-run-image", "ProgramData", "Windows", "Tests", "Users"},
+        r"github\.com[:/]([A-Za-z0-9_.-]+)/": {"octo", "OCTO", "OWNER", "example", "x", "actions", "gitlab.com", "pixelGQ", "microsoft", "rust-lang", "rust-cross", "tauri-apps"},
+        r"\b([\w.+-]+@[\w-]+\.[a-z]{2,})\b": {"t@example.invalid", "me@example.org", "git@github.com", "git@gitlab.com", "git@git.example", "secret@example.sh", "hunter2@example.org"},
         r"\b((?:\d{1,3}\.){3}\d{1,3})\b": {"127.0.0.1", "10.0.0.4", "192.168.1.4", "0.0.1.0", "169.254.169.254", "169.254.0.0", "10.0.0.0", "172.16.0.0", "192.168.0.0", "100.64.0.0"},
     }
 
@@ -4772,7 +4772,10 @@ class TreeTest(unittest.TestCase):
         names = listed.stdout.decode().split("\0")[:-1] if not listed.returncode else [path.name for path in HERE.iterdir() if path.is_file()]
         self.assertIn("pc-run", names)
         for name in names:
-            text = (HERE / name).read_text(encoding="utf8")
+            if name.endswith((".png", ".ico")) or name == "app/ui/fluent/web-components.min.js":  # Microsoft's own file, unchanged
+                continue
+            # The numbers of a drawing look like addresses, and so does the version of a compiler.
+            text = re.sub(r' d="[^"]*"', "", (HERE / name).read_text(encoding="utf8")).replace("14.44.17.14", "")
             for pattern, known in self.KNOWN.items():
                 found = set(re.findall(pattern, text))
                 self.assertLessEqual(found, known, "%s: %s" % (name, sorted(found - known)))

@@ -1,9 +1,11 @@
-# Builds the installer on GitHub's Windows machine, tests it, and installs and removes the program there.
-name: build
+# Test Queue, the program in the tray: builds the installer on GitHub's Windows machine, tests it, installs and removes it there.
+name: app
 on:
   push:
     branches: [main]
+    paths: [app/**, .github/workflows/app.yml]
   pull_request:
+    paths: [app/**, .github/workflows/app.yml]
 permissions:
   contents: read
 concurrency:
@@ -16,6 +18,7 @@ env:
 defaults:
   run:
     shell: bash
+    working-directory: app
 jobs:
   installer:
     runs-on: windows-2025
@@ -40,7 +43,7 @@ jobs:
       - name: Tests
         run: cargo test --locked --no-fail-fast -p queue-engine -p queue-core
       - name: Installer
-        working-directory: src-tauri
+        working-directory: app/src-tauri
         run: cargo tauri build --ci --bundles nsis -- --locked
       - name: Install, start, remove
         shell: pwsh
@@ -48,10 +51,10 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installer
-          path: target/release/bundle/nsis/*-setup.exe
+          path: app/target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
   examples:
-    name: the scripts of the guides
+    name: the scripts of the guides, ${{ matrix.shell }} on ${{ matrix.on }}
     strategy:
       fail-fast: false
       matrix:

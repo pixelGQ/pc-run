@@ -1,6 +1,6 @@
 # Security
 
-`pc-run` sends your worktree to another computer and runs commands there that an agent or a package may have written. This page says what could go wrong, what stops it, and where the gaps are. "The guest" is the virtual machine on the PC.
+`pc-run` sends your worktree to another computer and runs commands there that an agent or a package may have written. This page says what could go wrong, what stops it, and where the gaps are. "The guest" is the virtual machine on the PC. Test Queue, the program in the tray, has [its own page](app/SECURITY.md).
 
 - [Report a hole](#report-a-hole)
 - [Threats and defences](#threats-and-defences)

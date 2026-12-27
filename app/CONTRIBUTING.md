@@ -1,6 +1,6 @@
-# Contributing
+# Contributing to Test Queue
 
-Reports from other PCs help most now: what worked, what did not, on which Windows. [Open an issue](https://github.com/pixelGQ/test-queue/issues/new/choose), in English or Russian. A security problem goes [the private way](https://github.com/pixelGQ/test-queue/security/advisories/new).
+What holds for the whole repository stands in [its own page](../CONTRIBUTING.md). Here is what belongs to the program in the tray. All commands run in this folder, `app/`.
 
 ## How it is made
 
@@ -17,9 +17,9 @@ Texts from outside are data: cut, freed of control characters and only ever set 
 
 **On Linux, with docker only:** `build/build.sh`. It tests the core and puts the installer into `dist/`. The versions are pinned in `build/Dockerfile`, `build/tools.sh`, `rust-toolchain.toml` and `Cargo.lock`. `CACHE`, `MEMORY` and `JOBS` say where the 3 GB of downloads go and how much of the computer it may take. The build fetches Microsoft's C runtime and Windows SDK with [cargo-xwin](https://github.com/rust-cross/cargo-xwin); by building you accept [their licence](https://go.microsoft.com/fwlink/?LinkId=2086102).
 
-**On Windows:** `cargo tauri build` in `src-tauri`. `.github/workflows/tray.yml` does the same on GitHub's runner for every pull request.
+**On Windows:** `cargo tauri build` in `src-tauri`. `.github/workflows/app.yml` does the same on GitHub's runner for every pull request that changes something here.
 
-**Without a network:** `build/offline/` is a recipe and an environment for [pc-run](https://github.com/pixelGQ/pc-run) that puts all tools and crates into one read-only layer. `build/offline/tray-fetch.sh Cargo.lock <folder>` downloads them, each pinned by its SHA-256; the jobs are `build/steps.sh checks` and `build/steps.sh installer "$PC_RUN_RESULTS"`.
+**Without a network:** `build/offline/` is a recipe and an environment for [pc-run](../README.md) that puts all tools and crates into one read-only layer. `build/offline/tray-fetch.sh Cargo.lock <folder>` downloads them, each pinned by its SHA-256; the jobs are `build/steps.sh checks` and `build/steps.sh installer "$PC_RUN_RESULTS"`.
 
 ## Tests
 
@@ -34,8 +34,5 @@ build/check-examples.sh                    # the scripts of docs/status-files.md
 
 ## A change
 
-- One thing in one pull request, with a test that fails without it.
-- When behaviour changes, the guides change with it, in English and in Russian (`docs/ru`). If you do not write one of the two, say so and we do it.
 - New words of the window go into `ui/texts.js`, in both languages.
 - Whatever makes the program write, start or reach something new needs a word on why it is safe, and a line in [SECURITY.md](SECURITY.md).
-- A line in [CHANGELOG.md](CHANGELOG.md).

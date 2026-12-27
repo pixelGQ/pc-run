@@ -1,6 +1,6 @@
-name: Something does not work
-description: Что-то не работает. English or Russian, as you like.
-labels: [bug]
+name: Something in Test Queue does not work
+description: Программа в трее Windows. English or Russian, as you like.
+labels: [bug, test queue]
 body:
   - type: markdown
     attributes:
