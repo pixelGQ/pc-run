@@ -4665,6 +4665,9 @@ class JobTest(Case):
         parsed = agent.parse_job(json.dumps(self.GOOD), {"web": {}})
         self.assertEqual((parsed["folder"], parsed["minutes"], parsed["get"], parsed["urgent"]), (".", 15, [], ""))
         self.assertEqual(agent.parse_job(json.dumps({**self.GOOD, "urgent": "a\x1b\u202eb\u0436"}), {"web": {}})["urgent"], "a  b\u0436")
+        # Every client sees the reason, and with tray_port every program on the PC. Words after "password" stay: it is a sentence.
+        for way in ("urgent", "first"):
+            self.assertEqual(agent.parse_job(json.dumps({**self.GOOD, way: "the password reset, key %s" % ("a1B2" * 9)}), {"web": {}})[way], "the password reset, key ...")
         for change in ({"environment": "other"}, {"tree": "HEAD"}, {"project": "../base"}, {"folder": "../x"}, {"folder": "/etc"}, {"get": ["/etc"]},
                        {"get": ["a/../../b"]}, {"minutes": 0}, {"minutes": True}, {"minutes": 61}, {"waited": -1}, {"waited": "9"}, {"env": {"A=B": "x"}},
                        {"command": ""}, {"command": "a\0b"}, {"urgent": "x" * 81}, {"urgent": 1}):
