@@ -7,6 +7,7 @@
   ],
   "pause_file": "C:\\Tests\\pause.json",
   "pause_readers_installed": false,
+  "pause_while_playing": true,
   "projects": [
     {
       "key": "shop",

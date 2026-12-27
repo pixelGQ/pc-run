@@ -47,4 +47,4 @@ two times and the memory.
 ## The pause
 
 Whoever gives out turns reads the [pause file](../README.md#the-pause-file) before each one. While it is valid nobody gets a turn,
-jobs that wait keep their place, and those that run end normally.
+jobs that wait keep their place, and those that run end normally or, with `stop` as `true`, at once.

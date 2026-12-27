@@ -8,15 +8,16 @@ part=${1:-all} result=$(realpath -m "${2:-dist}") target=x86_64-pc-windows-msvc
 case $part in checks | installer | all) ;; *) echo "steps.sh [checks | installer | all] [folder]" >&2; exit 2 ;; esac
 step() { echo "== $* ($SECONDS s)"; "$@"; }
 
+# The crate "windows" takes 1.9 GB to compile. Alone it needs half a minute; beside others in 2.3 GB everything crawls or ends.
 if [ "$part" != installer ]; then
   step cargo fmt --all --check
   step cargo clippy --locked --all-targets -p queue-engine -p queue-core -- -D warnings
   step cargo test --locked --no-fail-fast -p queue-engine -p queue-core
   step cargo run --locked -q -p queue-core --example recorded -- core/examples/recorded.json >/dev/null
+  step cargo xwin check --locked --target $target -p windows@0.62.2 -j 2
   step cargo xwin clippy --locked --workspace --target $target -- -D warnings
 fi
 if [ "$part" != checks ]; then
-  # The crate "windows" takes 1.9 GB to compile. Alone it needs half a minute; beside others in 2.3 GB everything crawls.
   step cargo xwin build --release --locked --target $target -p windows@0.62.2 -j 2
   export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-3}
   # On Linux the Tauri CLI asks for the folder of a Linux tray library whatever it packs, and stops without an answer. The

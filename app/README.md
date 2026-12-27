@@ -1,7 +1,8 @@
 # Test Queue
 
-A small program in the Windows 11 tray. It shows which tests run and wait on this PC, whose they are and how they share
-the memory, and it has one button that frees the PC for a while. It says of each waiting job what it waits for, sums up the day, and keeps a
+A small program in the Windows 11 tray. It shows which tests run and wait on this PC, whose they are and how much of the PC they
+take, and it frees the PC for a while: with a button, on a timetable whose edge can be pulled, from the menu of its icon, and by itself
+while a game from Steam runs. It says of each waiting job what it waits for, sums up the day, and keeps a
 [history](docs/history.md) of who waited how long and why. It is only a viewer and a switch: tests run the same
 without it. It needs no administrator rights and sends nothing anywhere.
 
@@ -19,7 +20,8 @@ every look; [settings.example.json](settings.example.json) shows all of it.
 | `sources` | where the jobs come from, up to 12: `kind`, `name` and what the kind needs |
 | `projects` | `key` as in the jobs, `name`, `color` (`#rrggbb` or `ink`) and a `mark` made of shapes |
 | `pause_file` | the file that the button writes; its folder must be there |
-| `pause_readers_installed` | `true` once those who start tests read that file; without it there is no button |
+| `pause_readers_installed` | `true` once those who start tests read that file; without it the program offers no pause at all |
+| `pause_while_playing` | `true` unless set: a pause while a game from Steam runs; the settings view has a switch for it |
 
 | Kind of source | Needs | What it is |
 | --- | --- | --- |
@@ -33,7 +35,7 @@ Two more keys of a `greeting`: `memory_mb`, what the machine takes while it is o
 
 A wrong value is left out and named in the settings view; the rest stays in use. While the file is missing or no
 JSON, a language chosen in the settings view stands in `language.json` beside it; as soon as the settings file is right, it counts. A settings
-file that is read-only or held by another program is left alone, and the view says that the language stays as it was.
+file that is read-only or held by another program is left alone, and the view says that everything stays as it was.
 
 ## The pause file
 
@@ -41,15 +43,23 @@ file that is read-only or held by another program is left alone, and the view sa
 {"protocol":1,"since":"2026-01-31T10:00:00Z","until":"2026-01-31T11:00:00Z","stop":false}
 ```
 
-While it is valid, start no test; running ones end normally. A time that has passed or a file that cannot be read is no
-pause. This program always writes an end, at most 12 hours away, and `stop` as `false`; a reader should also let a file
-with `until` as `null` or a later end count for no more than 12 hours after `since`.
+While it is valid, start no test. Running ones end normally with `stop` as `false`; with `true` they are stopped at once. That is
+what "Stop them now" writes, a button that is there while the last ones end, so look at the file again as long as tests run. A time that has
+passed or a file that cannot be read is no pause. This program always writes an end, 1 minute to 12 hours away; a reader should also let a
+file with `until` as `null` or a later end count for no more than 12 hours after `since`.
 The program writes the file whole and moves it into place, and removes it when the PC is given back.
+
+"Until I go on" and a game are written as 12 hours. That something else ends them stands only in the program's own `pause-ends.json`
+beside the settings.
+
+A game is what Steam says it runs: the program reads two numbers of Steam in the registry every few seconds and changes nothing there. That
+includes tools started from Steam. The pause ends with the game or with this program. One that you set yourself stays as you set it, and
+when you let the tests go on during a game, they do until the next one.
 
 ## Install and remove
 
 Run the installer; it is for the current user only and not signed, so SmartScreen asks once (More info, Run anyway).
-Silently: `"Test Queue_0.4.1_x64-setup.exe" /S`. To remove everything, the settings included:
+Silently: `"Test Queue_0.5.0_x64-setup.exe" /S`. To remove everything, the settings included:
 
 ```bat
 "%LOCALAPPDATA%\Test Queue\uninstall.exe" /S /DELETEAPPDATA
@@ -77,8 +87,9 @@ the jobs are `build/steps.sh checks` and `build/steps.sh installer "$PC_RUN_RESU
 
 On Windows: `cargo tauri build` in `src-tauri`; `.github/workflows/tray.yml` does it on GitHub's runner.
 
-`build/pictures.sh <folder>` renders the page in all states, or with `SCENES` from recorded answers of real sources
-(`cargo run -p queue-core --example recorded -- core/examples/recorded.json`); `build/check-examples.sh` runs the scripts of the page about
+`electron build/pictures.cjs <scenes> <folder>` takes a picture of every state of the page in both languages and themes, under the program's
+own content policy, and fails when something runs out of the window. The scenes come from `cargo run -p queue-core --example scenes`, or from
+recorded answers of real sources (`--example recorded -- core/examples/recorded.json`). `build/check-examples.sh` runs the scripts of the page about
 status files, `build/check-installer.ps1` installs and removes the program on a throwaway Windows.
 
 ## How it is made
@@ -86,8 +97,10 @@ status files, `build/check-installer.ps1` installs and removes the program on a 
 - `engine/`: who is next and why, as pure functions with a [table of cases](engine/cases/queue-cases.json), and the history.
   No window, no system and no network; so far its answers are only noted beside what really happens.
 - `core/`: sources, the watcher that asks the engine, the merged picture, pause file, settings. No window; its tests run on any system.
-- `src-tauri/`: icon, flyout, autostart, installer. The page may call eight commands and nothing of Tauri.
-- `ui/`: one page, one stylesheet, one file with all words, no framework. The web view exists only while the flyout is open.
+- `src-tauri/`: icon, flyout, autostart, installer. The page may call ten commands and nothing of Tauri.
+- `ui/`: one page without a framework or a build step, all words in one file. Buttons, switches and menus are Microsoft's
+  [Fluent web components](https://www.npmjs.com/package/@fluentui/web-components) 3.3.0, one unchanged file with its licence in `ui/fluent/`;
+  `ui/theme.css` gives them the colours of Windows 11. The web view exists only while the flyout is open.
 
 Texts from outside are data: cut, freed of control characters and only ever set as text. The program starts no other
 program and no shell.
