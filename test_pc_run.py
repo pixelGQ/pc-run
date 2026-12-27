@@ -142,7 +142,7 @@ class TrayTest(Case):
             with unittest.mock.patch.object(client, "shared_connection", return_value=["-o", "ControlPath=/test"]), \
                     unittest.mock.patch.object(client.subprocess, "run") as scp:
                 for code, error, expected in ((1, b"scp: %s: No such file or directory\n", b""), (1, b"scp: %s: Permission denied", None),
-                                              (255, b"ssh: connection lost, not %s", None), (1, b"ssh: socket, not %s: No such file or directory", None)):
+                                              (255, b"ssh: connection lost, not %s", None), (1, b"ssh: socket: No such file or directory, not %s", None)):
                     scp.return_value = types.SimpleNamespace(returncode=code, stderr=error % place.encode())
                     self.assertEqual(client.read_tray(), expected)
                     self.assertIn("ControlPath=/test", scp.call_args.args[0])
@@ -1600,7 +1600,7 @@ class QueueTest(Case):
                     (13, uses(1.5, 1.5, 1.5, 1.5, 1.5, 1.5), light, True), (13, uses(1.5, 1.5, 1.5, 1.5, 1.5, 1.5), heavy, True),
                     (13, uses(4, 4, 1.5), heavy, False), (13, uses(4, 4, 1), heavy, True), (13, uses(*[0.5] * 7), light, False), (13, uses(*[0.5] * 7), quick, True),
                     (1.5, uses(0.5, 0.5), light, True), (1.5, uses(0.5, 0.5, 0.5), light, False), (1.5, uses(1.5), light, False),
-                    (1.5, uses(0.5), urgent, True), (1.5, uses(1.5), urgent, False), (1.5, uses(4), quick, True)):
+                    (1.5, uses(0.5), urgent, True), (1.5, uses(1.5), urgent, True), (1.5, [{**job, "urgent": "why"} for job in uses(1.5)], urgent, False), (1.5, uses(4), quick, True)):
                 with self.subTest(processors=processors, running=len(running), job=job["number"]):
                     self.assertIs(may_start(processors, running, job), starts)
 
@@ -1821,7 +1821,9 @@ class QueueTest(Case):
         long, urgent, quick = ({**self.job(number, "w%d" % number), "processors": 1.75, **more} for number, more in ((2, {}), (3, {"urgent": "why"}), (4, {"quick": True})))
         self.assertEqual([queue.fits(job) for job in (long, urgent, quick)], [True] * 3)
         queue.running *= 3
-        self.assertEqual([queue.fits(job) for job in (long, urgent, quick)], [False, False, True])
+        self.assertEqual([queue.fits(job) for job in (long, urgent, quick)], [False, True, True])
+        queue.running[0] = {**queue.running[0], "urgent": "why"}
+        self.assertFalse(queue.fits(urgent))  # only the first of them goes above what the PC has
         queue.running = [{**job, "uses": 0.1} for job in queue.running]
         self.assertTrue(queue.fits(long))
 
@@ -4813,7 +4815,7 @@ class JobTest(Case):
         # It hears what a program without the key may show, and only when it asks for that.
         self.assertIsNone(self.agent_and(self.by_hand("relay", (b"B", b"\0\5\0\0")))[0][1])
         kind, told = self.agent_and(self.by_hand("relay", (b"B", b"\0\5\0\1")))[0][1]
-        self.assertEqual((kind, set(json.loads(told))), (b"L", {"boot", "slots", "processors", "memory_for_jobs_mb", "memory_mb", "jobs", "ended"}))
+        self.assertEqual((kind, set(json.loads(told))), (b"L", {"boot", "slots", "processors", "for_new", "why", "memory_for_jobs_mb", "memory_mb", "jobs", "ended"}))
 
     def test_a_connection_without_the_key_ends_soon_and_there_are_few(self):
         with unittest.mock.patch.object(agent, "UNPROVEN_SECONDS", 0.2):
@@ -5692,7 +5694,7 @@ class ConfigurationTest(Case):
             "vm": "PC-Run", "folder": "C:\\PC-Run\\run", "image": "C:\\PC-Run\\Ubuntu.vhdx", "account": "runner", "home": "/home/runner",
             "instance_id": "pc-run", "processors": 4, "memory_gb": 5, "memory_most_gb": 8, "memory_free_gb": 4, "commit_free_gb": 4, "disk_free_gb": 80, "processors_alone": [4, 2],
             "processors_beside": [3, 1], "relay_port": 47501, "guest_port": 5001, "pause_file": "pc-run-pause.json", "tray_port": 0, "layer_folder": "~/.cache/pc-run/layers", "here": [],
-            "heavy": [], "neighbours": []})
+            "build_local": [], "build_proxy": "", "heavy": [], "neighbours": []})
         for key, (default, check, _) in client.CONFIG_KEYS.items():
             self.assertTrue(default is None or check(default) or key == "memory_most_gb", key)
         for least, most in ((8, 8), (12, 12), (4, 8)):
@@ -6275,7 +6277,7 @@ class TreeTest(unittest.TestCase):
     """Nothing of one installation in the repository: every path, address and account in it is one of the general ones."""
 
     KNOWN = {
-        r"/home/([A-Za-z0-9_.-]+)": {"runner", "tester", "x", "a", "..", "me", "project"},
+        r"/home/([A-Za-z0-9_.-]+)": {"runner", "tester", "x", "a", "..", "me", "project", "layer.json"},
         r"/srv/([A-Za-z0-9_.-]+)": {"pc-run", "x"},
         r"\b[A-Z]:(?:\\\\|[\\/])([A-Za-z0-9_.-]+)": {"PC-Run", "a", "b", "x", "pc", "PC", "pc-images", "i", "Big", "..", "x.vhd", ".vhdx", "a.", "pc-run-image", "ProgramData", "Windows", "Tests", "Users", "pause.json"},
         r"github\.com[:/]([A-Za-z0-9_.-]+)/": {"octo", "OCTO", "OWNER", "example", "x", "actions", "gitlab.com", "pixelGQ", "microsoft", "rust-lang", "rust-cross", "tauri-apps", "archive"},
