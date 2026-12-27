@@ -59,7 +59,7 @@ If the file has other `sources` or `projects` already, add only the two inner li
 - **Within about 15 seconds no job starts any more.** Commands say `the owner uses the PC until 20:30. This job waits and keeps its place`, and go on by themselves afterwards. The time is that of the Linux machine.
 - **Running jobs end normally.** When the last one is through, the virtual machine turns itself off, so that you get its memory back.
 - **"Stop them now"** turns the virtual machine off at once. The jobs that ran begin again from their start after the pause.
-- **It ends** when you resume, at its time, or after 12 hours, whatever the file says.
+- **It ends** when you resume, at its time, or 12 hours after the beginning that stands in the file. A program that writes a new beginning makes it longer.
 - **A waiting command waits as long as the pause.** A git hook or an agent does too. Ctrl-C ends one.
 - It holds for everybody who runs jobs on this PC with `pc-run` 0.3 or later. `--pause` on Linux holds only for your account there. `pc-run --status` shows both.
 - `--setup`, `--refresh`, `--layer` and the other commands for whoever looks after it do not wait for it.
@@ -76,7 +76,7 @@ You can write the file without the program too; its [form](../app/docs/pause.md#
 
 Output, files and variables are not in it. Without `tray_port`, only who has the key of the virtual machine sees anything.
 
-**The pause file** can only delay your jobs, stop them, and that for 12 hours at most. In the home folder only that account and the administrators of the PC can write it. If you choose another folder, whoever may write there can pause your tests.
+**The pause file** can only delay your jobs or stop them. One lasts 12 hours at most, but whoever writes the file anew holds them for longer. In the home folder only that account and the administrators of the PC can write it. If you choose another folder, whoever may write there can pause your tests.
 
 ## When it does not work
 

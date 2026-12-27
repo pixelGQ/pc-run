@@ -1,6 +1,7 @@
 """Offline tests of pc-run: the configuration, the snapshot, the queue, the framing and what may come back. No PC, no root."""
 import ast
 import contextlib
+import fcntl
 import hashlib
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
@@ -168,6 +169,20 @@ class TrayTest(Case):
             self.advance(seconds)
             self.assertEqual(bool(self.app.paused()), holds, self.now)
         self.assertEqual(self.app.read_tray.call_count, 3)
+
+    def test_a_command_that_hangs_during_its_look_holds_up_nobody_for_long(self):
+        self.app.read_tray.side_effect = [self.file()]
+        with (self.root / "owner.lock").open("a") as lock, unittest.mock.patch.object(self.app, "OWNER_TRIES", 3):
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            end = threading.Timer(5, fcntl.flock, (lock, fcntl.LOCK_UN))  # only a program that waits for it without a limit gets that far
+            end.start()
+            clock = time.monotonic()
+            self.assertEqual(self.app.owner_pause().until - self.now, 7200)
+            self.assertLess(time.monotonic() - clock, 4)
+            self.assertEqual(self.app.owner_pause().until - self.now, 7200)  # what one found counts for the others too
+            end.cancel()
+            end.join()
+        self.app.read_tray.assert_called_once()
 
     def test_concurrent_commands_share_one_look_and_notice_an_early_end(self):
         self.app.read_tray.side_effect = [self.file(), b""]
@@ -1661,10 +1676,13 @@ class QueueTest(Case):
         for command, title in (("npm test -- menu", "npm test -- menu"), ("API_TOKEN=abc npm test", "API_TOKEN=... npm test"), ("A='x y' make", "A=... make"),
                                ("curl -u me:word https://x.example", "curl -u ... https://x.example"), ("x --password hunter2 y", "x --password ... y"),
                                ("curl -H 'Authorization: Bearer abc' u", "curl -H 'Authorization: ...' u"), ("psql postgres://a:b@h/d", "psql postgres://...@h/d"),
-                               ("run " + "0123456789abcdef" * 2, "run ...")):
+                               ("run " + "0123456789abcdef" * 2, "run ..."),
+                               ("mysql -uroot -phunter2 shop", "mysql -uroot -p... shop"), ("docker exec db mysqldump -p'a b' shop", "docker exec db mysqldump -p... shop"), ("mysql -p shop <a.sql", "mysql -p shop <a.sql"),
+                               ("docker login -u me -p hunter2 x.example", "docker login -u me -p ... x.example"), ("podman login -phunter2", "podman login -p..."), ("mongosh -u me -p hunter2", "mongosh -u me -p ..."),
+                               ("redis-cli -h db -a hunter2 ping", "redis-cli -h db -a ... ping"), ("mkdir -p a && ls -a b", "mkdir -p a && ls -a b"), ("docker run -p 80:80 x", "docker run -p 80:80 x")):
             self.assertEqual(agent.shown(command, 60), title)
         clock = time.monotonic()
-        for evil in ("token " * 20000, "a=" * 50000, "'" * 100000, "-u" * 50000):
+        for evil in ("token " * 20000, "a=" * 50000, "'" * 100000, "-u" * 50000, "mysql -" * 20000, "login " * 20000):
             self.assertLessEqual(len(agent.shown(evil, 60)), 60)
         self.assertLess(time.monotonic() - clock, 2)
 
@@ -1845,10 +1863,21 @@ class QueueTest(Case):
                 queue.waiting, queue.looked = [new], float("-inf")
                 self.assertEqual(queue.next() is new, starts)
 
+    def test_a_full_guest_lets_the_job_start_again_that_took_more_than_was_expected(self):
+        queue, holding = agent.Queue(8, 2), {1: 2300, 2: 650, 3: 1100}
+        queue.running = [{**self.job(number, "w%d" % number), "started": time.time() - 100 + number, "memory_mb": mb} for number, mb in ((1, 700), (2, 700), (3, 1000))]
+        with unittest.mock.patch.multiple(agent, held=lambda unit: holding[int(unit[6:])] * 1024**2, available_mb=lambda: 200, log=lambda *_: None):
+            self.assertEqual(queue.relieve()["number"], 1)
+            queue.running.pop(0)
+            self.assertEqual(queue.relieve()["number"], 3)
+            queue.running = [{**job, "leaves": False} for job in queue.running]
+            holding[3] = 900  # both took less than was expected: the last one to start
+            self.assertEqual(queue.relieve()["number"], 3)
+
     def test_a_full_guest_lets_the_last_large_job_start_again_and_not_all_of_them_stand_still(self):
         queue, free, holding = agent.Queue(8, 2), [200], {1: 1500, 2: 900, 3: 800, 4: 20}
         now = time.time()
-        queue.running = [{**self.job(number, "w%d" % number), "started": now - 100 + number} for number in holding]
+        queue.running = [{**self.job(number, "w%d" % number), "started": now - 100 + number, "memory_mb": 2000} for number in holding]
         with unittest.mock.patch.multiple(agent, held=lambda unit: holding[int(unit[6:])] * 1024**2, available_mb=lambda: free[0], log=lambda *_: None):
             self.assertEqual(queue.relieve()["number"], 3)
             self.assertIsNone(queue.relieve())  # one after the other

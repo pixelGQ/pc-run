@@ -1947,6 +1947,9 @@ def tray_note():
         return float("inf"), None
 
 
+OWNER_TRIES = 100  # a tenth of a second each. A look takes at most 7 seconds
+
+
 def owner_pause(seconds=15):
     """The pause by a look that is not older than that. Only one caller refreshes it, also when the first jobs come together. When the
     PC does not answer, what was known goes on."""
@@ -1956,7 +1959,11 @@ def owner_pause(seconds=15):
     if 0 <= age < seconds:
         return pause
     with (runtime() / "owner.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        for _ in range(OWNER_TRIES):
+            if exclusive(lock):
+                break
+            threading.Event().wait(0.1)
+        # Whoever has it for longer hangs or was stopped with Ctrl-Z. Then each looks for himself, or nobody would see a new pause.
         age, pause = tray_note()
         if 0 <= age < seconds:
             return pause

@@ -355,14 +355,15 @@ class Queue:
 
     def relieve(self):
         """The guest is nearly out of memory, as jobs took more than was expected of them: the job that has to start again, or
-        None. Of those whose memory helps it is the last one to start, an urgent or first one only when there is no other."""
+        None. Of those whose memory helps it is the one furthest above what was expected of it, then the last one to start; an urgent or
+        first one only when there is no other."""
         with self.changed:
             if available_mb() >= LOW_MB or len(self.running) < 2 or any(job.get("leaves") for job in self.running):
                 return None
             self.looked = float("-inf")
             self.look()
             large = [job for job in self.running if (job["held_mb"] or 0) >= LOW_MB]
-            job = max(large, key=lambda job: (not (job["urgent"] or job["first"]), job["started"]), default=None)
+            job = max(large, key=lambda job: (not (job["urgent"] or job["first"]), max(0, job["held_mb"] - job["memory_mb"]), job["started"]), default=None)
             if job:
                 job["leaves"] = True
                 log("only %d MB are free, this one starts again: %s, %d MB" % (available_mb(), named(job), job["held_mb"]))
@@ -708,6 +709,8 @@ HIDDEN_IN_TEXT = (
     (re.compile(r"([A-Za-z_][\w-]*\+?=)" + WORD), r"\1..."),  # assignments, --name=value, and the parts of an address
     (re.compile(r"(\s(?:-[A-Za-z]*u|--user|--proxy-user)\s*)(?=[\"']?[^\s:\"']*:)" + WORD), r"\1..."),  # name:password
     (re.compile(r"(\bsshpass\s+-p\s*|\s--pass\s+)" + WORD), r"\1..."),
+    # Programs with a short option for it. mysql takes it without a space; behind one stands the name of a database.
+    (re.compile(r"(\b(?:mysql|mariadb)[\w-]*\s(?:[^\n;|&]*?\s)?-p(?=\S)|\b(?:login|mongo[a-z]*)\s(?:[^\n;|&]*?\s)?-p\s*|\b(?:redis|valkey)-cli\s(?:[^\n;|&]*?\s)?-a\s*)" + WORD), r"\1..."),
     (re.compile(r"\b(?=[\w+=-]*\d)(?=[\w+=-]*[A-Z])(?=[\w+=-]*[a-z])[\w+=-]{20,}|\b[0-9a-f]{32,}\b"), "..."),  # looks like a key or packed data
 )
 HIDDEN = (  # in a command. A reason is a sentence, in which these would hide "reset" after "password"

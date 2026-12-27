@@ -88,7 +88,7 @@ It holds 40 jobs at most. Who is next:
 The next job starts when there is enough for it beside those that run:
 
 - **Processors:** a command that took under a minute last time counts as one, a longer one as what it used last time, a new one as one. A running job counts as what it uses, never more than was expected. One short command may always run beside the long ones.
-- **Memory:** what the command needed last time, 700 MB for a new one. If running jobs take so much more that the guest is nearly out of memory, the one that started last begins again and gets the room it needed; after three such cuts it ends with 75.
+- **Memory:** what the command needed last time, 700 MB for a new one. If running jobs take so much more that the guest is nearly out of memory, the one that is furthest above what was expected of it begins again and gets the room it needed (an urgent or `--first` one only when there is no other); after three such cuts it ends with 75.
 - **Disk:** at least 4 GB and 50,000 files free on the work disk.
 
 When there is not enough for the next job, a smaller one that fits goes before it, but not for ever: a job that has waited over 10 minutes keeps its room after two more minutes.
