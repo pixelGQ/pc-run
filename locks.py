@@ -101,12 +101,32 @@ def is_repository(address):
     return bool(form) and bool(odd or not re.fullmatch(form, parts.path))
 
 
-def bundled(path, rows):
-    """Whether a package around this one says that it brings others along. Without that npm would fetch this one, and nothing says what it has to be."""
-    if rows.get(path, {}).get("inBundle") is not True:
-        return False
-    around = path.rpartition("/node_modules/")[0]
-    return "node_modules" in around.split("/") and (bool(rows.get(around, {}).get("bundleDependencies")) or bundled(around, rows))
+def bundled(rows):
+    """The packages that lie inside the archive of another one: those that it names, and what these need there. Any other one npm would
+    fetch, and nothing would say what it has to be."""
+    inside = set()
+    for root, around in rows.items():
+        named = around.get("bundleDependencies") if "node_modules" in root.split("/") else None
+        left = [(root, name) for name in (needs(around) if named is True else named if isinstance(named, list) else [])]
+        while left:
+            path = nearest(*left.pop(), root, rows)
+            if path and path not in inside and rows[path].get("inBundle") is True:
+                inside.add(path)
+                left += [(path, name) for name in needs(rows[path])]
+    return inside
+
+
+def needs(item):
+    return [name for key in ("dependencies", "optionalDependencies", "peerDependencies") for name in item.get(key, {})]
+
+
+def nearest(folder, name, root, rows):
+    """Where the package in that folder finds another one, as Node looks for it, or nothing when that is outside of root."""
+    while "%s/node_modules/%s" % (folder, name) not in rows:
+        if folder == root:
+            return None
+        folder = folder.rpartition("/node_modules/")[0]
+    return "%s/node_modules/%s" % (folder, name)
 
 
 def by_npm(data):
@@ -115,9 +135,10 @@ def by_npm(data):
     if lock.get("lockfileVersion") not in (2, 3) or not isinstance(lock.get("packages"), dict):
         raise Bad("it is of an old form; npm 7 or later writes a new one: npm install --package-lock-only")
     names, places, faults, rows = set(), set(), [], lock["packages"]
+    inside = bundled(rows)
     for path, item in rows.items():
         # The project's own folders and links to them, and what lies inside the archive of a package.
-        if "node_modules" not in path.split("/") or item.get("link") is True or "resolved" not in item and bundled(path, rows):
+        if "node_modules" not in path.split("/") or item.get("link") is True or "resolved" not in item and path in inside:
             continue
         name = path.rpartition("node_modules/")[2]
         names.add(item.get("name") or name)
@@ -274,9 +295,13 @@ def installs(recipe, name, data):
 
 def of_entry(recipe, inputs, files):
     """{lock file: (names, places)} of what a build gets, by the entry's own words. files: {path: content}, all that the recipe will see."""
-    found = [path for path in inputs if path in files and (path.endswith(".txt") if recipe == "pip" else LOCKS.get(split(path)[1]) == recipe)]
-    if not found:
+    found = [path for path in files if (path.endswith(".txt") if recipe == "pip" else LOCKS.get(split(path)[1]) == recipe)]
+    if not set(found) & set(inputs):
         raise Bad("no lock file for %s is among the \"inputs\" of the entry" % recipe)
+    if beside := [path for path in found if path not in inputs]:  # the recipe would install it, and nobody would notice when it changes
+        raise Bad("%s is a lock file too, and only in \"reads\" of the entry. Name it in \"inputs\"" % plain(beside[0]))
+    if odd := [path for path in files if recipe == "npm" and split(path)[1] == "npm-shrinkwrap.json"]:  # npm takes it instead of the lock file
+        raise Bad("%s would count instead of the package-lock.json beside it" % plain(odd[0]))
     for path, data in files.items():
         if split(path)[1] in ("pnpm-workspace.yaml", "package.json") and recipe == "pnpm":
             settings_of_pnpm(path, data)

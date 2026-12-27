@@ -10,6 +10,7 @@ Update: `git pull`, `./install.sh`, then `pc-run --setup` and `pc-run --refresh`
 
 - **Your next `pc-run --layer NAME` asks once**, at a terminal, as there is no yes for your packages yet. A script that runs it without a terminal gets 78 until then.
 - A project whose lock file has packages without a checksum, from git or without https keeps the packages it has, but gets no new ones from our recipes: [a recipe of your own](docs/connect-a-project.md#a-recipe-of-your-own) still can.
+- An entry that names a lock file only in `"reads"` has to name it in `"inputs"`.
 - A registry in your local network, or a company's proxy, now needs [a setting](docs/connect-a-project.md#the-network-while-packages-are-built).
 - For pnpm the Linux machine needs `python3-yaml`, for uv Python 3.11 or `python3-tomli`. `pc-run --check` says so.
 
@@ -21,7 +22,7 @@ Update: `git pull`, `./install.sh`, then `pc-run --setup` and `pc-run --refresh`
 
 **Packages**
 
-- **A build has no network any more, only a way out to agreed hosts:** those of your lock file and of the recipe, over http and https. Before, it reached your local network and the machine itself. The rules for a firewall are gone from the guide.
+- **A build has no network any more, only a way out to agreed hosts:** those of your lock file and of the recipe, over http and https. Before, it reached your local network and the machine itself. [What it does not recognise](SECURITY.md). The rules for a firewall are gone from the guide.
 - **`--connect` shows the packages before the yes:** how many, by which program, from which hosts. One yes then writes the entry, builds the packages and sends them.
 - **A lock file needs a checksum for each package.** One without, or a package from git or without https, is refused with its name.
 - **`pc-run --renew`** builds packages anew when a lock file changed on main. A timer for it comes along, off until you turn it on.

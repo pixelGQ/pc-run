@@ -22,7 +22,7 @@ loader = SourceFileLoader("door", str(Path(__file__).resolve().parent / "door.py
 door = module_from_spec(spec_from_loader("door", loader))
 loader.exec_module(door)
 
-OWN = {ipaddress.ip_address(address) for address in ("8.8.4.4", "2a01:4f8:1::7", "127.0.0.1")}
+OWN = {ipaddress.ip_network(network) for network in ("8.8.4.4/32", "8.8.4.0/26", "2a01:4f8:1::7/128", "2a01:4f8:1::/64", "127.0.0.1/32")}
 
 
 class Site(http.server.BaseHTTPRequestHandler):
@@ -68,7 +68,7 @@ class DoorTest(unittest.TestCase):
             return [found.pop(0)] if isinstance(found, list) else [found]
         with socket.create_server(("127.0.0.1", 0)) as free:
             port = free.getsockname()[1]
-        with unittest.mock.patch.multiple(door, **{"resolve": resolve, "own_addresses": lambda: OWN, "PORTS": (80, 443, self.port), **changed}), \
+        with unittest.mock.patch.multiple(door, **{"resolve": resolve, "own_networks": lambda: OWN, "PORTS": (80, 443, self.port), **changed}), \
                 door.opened(self.folder, hosts, local, proxy) as way:
             started = subprocess.run([sys.executable, "-I", str(self.folder / "door.py"), str(self.folder / "socket"), str(port)],
                                      stdout=subprocess.PIPE, timeout=20)  # ends at once, and nothing holds its output open
@@ -88,18 +88,20 @@ class DoorTest(unittest.TestCase):
         return answer.status, len(answer.read())
 
     def test_only_public_addresses_of_others_are_open(self):
-        for address in ("1.1.1.1", "104.16.1.34", "2606:4700::6810:122", "2a01:4f8:1::8"):
+        for address in ("1.1.1.1", "104.16.1.34", "2606:4700::6810:122", "2a01:4f8:1:1::8", "8.8.4.64"):
             self.assertTrue(door.is_open(address, OWN), address)
         for address in ("127.0.0.1", "127.8.8.8", "0.0.0.0", "10.1.2.3", "172.17.0.1", "192.168.1.4", "169.254.169.254", "100.64.0.0",
-                        "224.0.0.1", "239.1.1.1", "255.255.255.255", "240.0.0.1", "192.0.2.1", "198.18.0.1", "8.8.4.4",
+                        "224.0.0.1", "239.1.1.1", "255.255.255.255", "240.0.0.1", "192.0.2.1", "198.18.0.1", "8.8.4.4", "8.8.4.5", "168.63.129.16", "2a01:4f8:1::8",
                         "::", "::1", "fe80::1", "fe80::1%eth0", "fc00::1", "fd7a:115c:a1e0::1", "ff02::1", "::ffff:127.0.0.1", "::ffff:1.1.1.1", "::1.1.1.1",
                         "64:ff9b::7f00:1", "64:ff9b:1::1", "2002:7f00:1::1", "2001:0:1::1", "2001:db8::1", "fec0::1", "2a01:4f8:1::7", "2a01:4f8:1::7%eth0"):
             self.assertFalse(door.is_open(address, OWN), address)
 
     def test_the_addresses_of_this_machine_are_known(self):
-        text = '[{"addr_info": [{"local": "5.6.7.8"}, {"local": "2a01::9"}]}, {"ifname": "x"}, {"addr_info": [{}]}]'
+        text = """[{"addr_info": [{"local": "5.6.7.8", "prefixlen": 26}, {"local": "2a01::9", "prefixlen": 64}, {"local": "5.6.7.9"}]}, {"ifname": "x"}, {"addr_info": [{}]},
+                   {"addr_info": [{"local": "8.8.8.8", "prefixlen": 0}, {"local": "2a02::1", "prefixlen": 128}, {"local": "8.8.4.4", "address": "9.9.9.1", "prefixlen": 30}]}]"""
         with unittest.mock.patch.object(door.subprocess, "run", lambda *_, **__: unittest.mock.Mock(stdout=text)):
-            self.assertEqual({str(address) for address in door.own_addresses()}, {"5.6.7.8", "2a01::9"})
+            self.assertEqual(set(map(str, door.own_networks())), {
+                "5.6.7.8/32", "5.6.7.0/26", "2a01::9/128", "2a01::/64", "5.6.7.9/32", "8.8.8.8/32", "2a02::1/128", "8.8.4.4/32", "9.9.9.0/30"})
 
     def test_a_download_goes_through_with_and_without_a_tunnel(self):
         self.names["site.example"] = "127.0.0.1"

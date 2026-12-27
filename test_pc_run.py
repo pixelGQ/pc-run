@@ -2868,7 +2868,7 @@ class StrictTest(RepositoryCase):
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-qm", "a copy on main")
         git(self.repo, "remote", "add", "origin", "https://github.com/octo/web.git")
-        project = {"environment": "app", "send": (), "keep": ["NOTES.md"], "layer": {"recipe": "", "inputs": ["package.json"], "reads": ["docs"], "mounts": [], "hosts": []}}
+        project = {"environment": "app", "send": (), "keep": ["NOTES.md"], "layer": {"recipe": "app", "inputs": ["package.json"], "reads": ["docs"], "mounts": [], "hosts": []}}
         builder = types.SimpleNamespace(build=unittest.mock.Mock(return_value=(None, {"name": "x", "size": 0})), Failed=ValueError)
         with unittest.mock.patch.object(client, "configuration", lambda _: project), unittest.mock.patch.object(client, "say"), \
                 unittest.mock.patch.dict(sys.modules, layer=builder), unittest.mock.patch.object(sys, "path", list(sys.path)), \
@@ -3940,7 +3940,8 @@ class LocksTest(Case):
         fine = {"node_modules/a": {"resolved": "https://registry.npmjs.org/a.tgz", "version": "1.0.0", "integrity": SUM}, "node_modules/@x/b/node_modules/c": {"version": "1.0.0", "integrity": SUM},
                 "packages/own": {"version": "1.0.0"}, "node_modules/own": {"link": True, "resolved": "packages/own"},
                 "node_modules/npm": {"resolved": "https://npm.example/n.tgz", "version": "1.0.0", "integrity": SUM, "bundleDependencies": ["d"]},
-                "node_modules/npm/node_modules/d": {"inBundle": True}, "node_modules/npm/node_modules/d/node_modules/e": {"inBundle": True}}
+                "node_modules/npm/node_modules/d": {"inBundle": True, "dependencies": {"e": "1", "f": "1"}}, "node_modules/npm/node_modules/d/node_modules/e": {"inBundle": True, "peerDependencies": {"@x/g": "1"}},
+                "node_modules/npm/node_modules/f": {"inBundle": True}, "node_modules/npm/node_modules/@x/g": {"inBundle": True}}
         self.assertEqual(locks.installs("npm", "x", self.npm(fine)), ({"a", "c", "npm"}, {"registry.npmjs.org", "npm.example"}))
         for item, words in (({"resolved": "https://registry.npmjs.org/a.tgz"}, "a has no sum"), ({}, "a has no sum"), ({"inBundle": True}, "a has no sum"),
                             ({"resolved": "git+ssh://git@github.com/x/a.git#1", "version": "1.0.0", "integrity": SUM}, "https address"), ({"resolved": "file:a.tgz", "version": "1.0.0", "integrity": SUM}, "https address"),
@@ -3954,6 +3955,12 @@ class LocksTest(Case):
         for path in ("github.com/x/y/archive/main.tar.gz", "github.com/x/y/releases/download/1/a.tgz", "gitlab.com/x/y/-/archive/1/y.tar.gz", "bitbucket.org/x/y/get/1.tar.gz", "codeload.github.com/x/y/tar.gz/1"):
             self.assertEqual(locks.installs("npm", "x", self.npm({"node_modules/a": {"resolved": "https://" + path, "version": "1.0.0", "integrity": SUM}}))[1], {path.split("/")[0]})
         self.bad("npm", self.npm({**fine, "node_modules/f": {**fine["node_modules/a"], "bundleDependencies": []}, "node_modules/f/node_modules/g": {"inBundle": True}}), "g has no sum")
+        # What only looks as if it lay in an archive: nobody there names or needs it, or only somebody outside does.
+        self.bad("npm", self.npm({**fine, "node_modules/npm/node_modules/g": {"inBundle": True}}), "g has no sum")
+        self.bad("npm", self.npm({**fine, "node_modules/a": {**fine["node_modules/a"], "dependencies": {"h": "1"}}, "node_modules/h": {"inBundle": True}}), "h has no sum")
+        self.bad("npm", self.npm({**fine, "node_modules/npm": {**fine["node_modules/npm"], "dependencies": {"g": "1"}}, "node_modules/npm/node_modules/g": {"inBundle": True}}), "g has no sum")
+        all_of_them = {**fine["node_modules/npm"], "bundleDependencies": True, "dependencies": {"d": "1", "outside": "1"}}
+        self.assertEqual(locks.installs("npm", "x", self.npm({**fine, "node_modules/npm": all_of_them}))[0], {"a", "c", "npm"})
         self.bad("npm", self.npm({"node_modules/a is fine; INSTALLS nothing": {}}), "'a is fine; INSTALLS nothing' has no sum")  # quoted, not a sentence of ours
         for data in (b"{", b"[]", b"[" * 100000, b"\xff"):
             self.bad("npm", data, "cannot be read")
@@ -4128,6 +4135,39 @@ class PackagesTest(ProjectCase):
     def test_a_lock_file_without_sums_is_refused_with_the_way_out(self):
         self.lock(integrity="")
         self.assertRegex(self.built(answer="yes"), "package-lock.json: a has no sum. When it has to be so, a recipe of your own")
+
+    def test_a_lock_file_that_would_be_installed_unseen_is_refused(self):
+        (self.repo / "docs").mkdir()
+        self.write("docs/package-lock.json", npm_lock(integrity=""))
+        self.lock(version="1.0.1")
+        self.entry(reads=["package.json", "docs/package-lock.json"])
+        self.assertIn('docs/package-lock.json is a lock file too, and only in "reads"', self.built(answer="yes"))
+        self.entry(inputs=["package-lock.json", "docs/package-lock.json"])
+        self.assertIn("docs/package-lock.json: a has no sum", self.built(answer="yes"))
+        self.write("npm-shrinkwrap.json", npm_lock(integrity=""))
+        self.lock(version="1.0.2")
+        self.entry(reads=["package.json", "npm-shrinkwrap.json"])
+        self.assertIn("npm-shrinkwrap.json would count instead of", self.built(answer="yes"))
+
+    def test_an_entry_with_the_name_of_a_recipe_uses_that_recipe_with_all_its_rules(self):
+        self.configure({"npm": {"repositories": ["octo/web"], "layer": {"inputs": ["package-lock.json"], "reads": ["package.json"]}}})
+        self.assertEqual(client.environments()["npm"]["layer"]["recipe"], "npm")
+        with working_in(self.repo), unittest.mock.patch.object(layer, "build", side_effect=AssertionError("built")), unittest.mock.patch.multiple(client, say=lambda *_: None, at_a_terminal=lambda: False):
+            self.assertRaisesRegex(client.Refused, "need a yes", client.build_layer, "npm", None)
+        with self.assertRaisesRegex(client.Refused, 'needs "mounts"'):
+            client.environments({"pnpm": {"layer": {"inputs": ["pnpm-lock.yaml"]}}})
+
+    def test_a_yes_holds_for_the_recipe_that_it_was_given_for(self):
+        (self.config / "layers").mkdir()
+        (self.config / "layers/mine.sh").write_text("#")
+        self.built(answer="yes")
+        self.lock(version="2.0.0")
+        self.entry(recipe="mine")
+        self.assertEqual(self.round(), [])  # nobody looks at what a recipe of one's own fetches, so it is never built unasked
+        self.assertIsNone(self.built())
+        self.assertIsNone(client.noted_yes("web"))
+        self.entry()
+        self.assertIn("there is no yes for them yet", self.built())
 
     def test_a_recipe_of_ones_own_reaches_what_its_entry_names(self):
         (self.config / "layers").mkdir()
@@ -6282,7 +6322,7 @@ class TreeTest(unittest.TestCase):
         r"\b[A-Z]:(?:\\\\|[\\/])([A-Za-z0-9_.-]+)": {"PC-Run", "a", "b", "x", "pc", "PC", "pc-images", "i", "Big", "..", "x.vhd", ".vhdx", "a.", "pc-run-image", "ProgramData", "Windows", "Tests", "Users", "pause.json"},
         r"github\.com[:/]([A-Za-z0-9_.-]+)/": {"octo", "OCTO", "OWNER", "example", "x", "actions", "gitlab.com", "pixelGQ", "microsoft", "rust-lang", "rust-cross", "tauri-apps", "archive"},
         r"\b([\w.+-]+@[\w-]+\.[a-z]{2,})\b": {"t@example.invalid", "me@example.org", "git@github.com", "git@gitlab.com", "git@git.example", "secret@example.sh", "hunter2@example.org", "pw@a.example"},
-        r"\b((?:\d{1,3}\.){3}\d{1,3})\b": {"127.0.0.1", "10.0.0.4", "192.168.1.4", "0.0.1.0", "169.254.169.254", "169.254.0.0", "10.0.0.0", "172.16.0.0", "192.168.0.0", "100.64.0.0"},
+        r"\b((?:\d{1,3}\.){3}\d{1,3})\b": {"127.0.0.1", "10.0.0.4", "192.168.1.4", "0.0.1.0", "169.254.169.254", "168.63.129.16", "169.254.0.0", "10.0.0.0", "172.16.0.0", "192.168.0.0", "100.64.0.0"},
     }
 
     def test_every_name_in_the_tree_is_a_general_one(self):

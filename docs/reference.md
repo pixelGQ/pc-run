@@ -145,7 +145,7 @@ The variable `PC_RUN_LAYER_MEMORY` (default `700m`) limits the memory of a layer
 | `start` | `""` | command that starts what a job needs beside it, such as a database |
 | `layer.recipe` | the environment's name | how the packages are put together: `npm`, `pnpm`, `pip` and `uv` come with `pc-run`; any other name is a file of yours, `~/.config/pc-run/layers/<name>.sh` |
 | `layer.inputs` | required in `layer` | files a layer is made from |
-| `layer.reads` | `[]` | more files the recipe reads; a change does not outdate the layer. Of a folder, here and in `inputs`, `npm`, `pnpm`, `pip` and `uv` get only the `.patch` and `.diff` files; a recipe of your own gets all |
+| `layer.reads` | `[]` | more files the recipe reads; a change does not outdate the layer. A lock file belongs into `inputs`; here it is refused with those four recipes. Of a folder, here and in `inputs`, `npm`, `pnpm`, `pip` and `uv` get only the `.patch` and `.diff` files; a recipe of your own gets all |
 | `layer.mounts` | `[]` | folders below `/opt` or `/usr` that the layer provides |
 | `layer.hosts` | `[]` (all public addresses) | only for a recipe of your own: the hosts from which it may download |
 | `base` | `false` | the one environment with a prepared checkout; not together with `layer` |

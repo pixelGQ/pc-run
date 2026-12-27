@@ -453,6 +453,7 @@ def environments(data=None):
             raise Refused("environments.json, %s: either a base or a layer" % name)
         if "layer" in item:
             layer = item["layer"] = checked(item["layer"], LAYER_KEYS, "environments.json, %s, layer" % name)
+            layer["recipe"] = layer["recipe"] or name  # here, so that no other place can take it for another recipe
             if away := set(RECIPES.get(layer["recipe"], [])) - set(layer["mounts"]):
                 raise Refused('environments.json, %s, layer: the recipe %s needs "mounts": ["%s"]' % (name, layer["recipe"], '", "'.join(away)))
             if layer["hosts"] and layer["recipe"] in RECIPES:
@@ -2912,7 +2913,7 @@ def build_layer(name, revision):
                                               if not revision and all(snapshot.item(path, snapshot.commit("HEAD")) for path in absent) else
                                               ". Commit it, or correct \"inputs\" of %s in %s" % (name, CONFIG / "environments.json")))
         read = [*inputs, *project["layer"]["reads"]]  # what the recipe also reads, without making the packages old
-        files = given_files(snapshot, tree, read, patches=(project["layer"]["recipe"] or name) in RECIPES, left=(left := []))
+        files = given_files(snapshot, tree, read, patches=project["layer"]["recipe"] in RECIPES, left=(left := []))
         if left:
             say("of a folder that the entry names this recipe gets only the .patch and .diff files. %d more do not go into the build, and packages that need them will be missing. "
                 "Name each one that is needed in \"reads\" of %s in %s: %s" % (len(left), name, CONFIG / "environments.json", ", ".join(map(name_of, sorted(left)[:8])) + (" and more" if len(left) > 8 else "")))
@@ -2920,7 +2921,7 @@ def build_layer(name, revision):
             len(files_of(snapshot, tree)), commit[:9] if revision == commit else "%s %s" % (revision or "main", commit[:9])))
         hosts = way_out_of_a_build(top, name, project, snapshot, commit, inputs, files)
         try:
-            image, known = layer.build(name, project["layer"]["recipe"] or name, Path(config()["layer_folder"]).expanduser() / name, tree, commit, snapshot.pack([]), inputs, files,
+            image, known = layer.build(name, project["layer"]["recipe"], Path(config()["layer_folder"]).expanduser() / name, tree, commit, snapshot.pack([]), inputs, files,
                                        config()["home"], [path for path, _, _ in files if path in read], project["layer"]["mounts"], hosts, config()["build_local"], config()["build_proxy"])
         except layer.Failed as error:
             raise NotUsed("the layer was not built: %s" % error) from error
@@ -3058,6 +3059,8 @@ def way_out_of_a_build(top, name, project, snapshot, commit, inputs, files):
     lock files and asks when no yes covers them."""
     layer = project["layer"]
     if layer["recipe"] not in RECIPES:  # a person wrote that recipe
+        if noted_yes(name):  # it was given for another recipe, and shall not count again when that one comes back
+            note_yes(name, None)
         if config()["build_proxy"] and not layer["hosts"]:
             raise Refused('behind "build_proxy" the layer of %s needs "hosts", the list of those that its recipe fetches from' % name)
         return layer["hosts"] or None
@@ -3232,7 +3235,7 @@ def miss_layers():
     layer = layer_tools()
     for name in wanted:
         try:
-            layer.recipe_files(environments()[name]["layer"]["recipe"] or name)
+            layer.recipe_files(environments()[name]["layer"]["recipe"])
         except layer.Failed as error:
             return str(error), "write it: %s has examples" % GUIDE
         if lacking := reader_of_locks().lacks(environments()[name]["layer"]["recipe"]):
@@ -3935,7 +3938,7 @@ def renew():
     if base_environment(known):
         raise Refused("--renew cannot work beside an entry with a base, because its --refresh needs a clone of that repository")
     notes = renewals()
-    for name in [name for name, item in known.items() if item.get("layer") and built_layer(name) and (noted_yes(name) or {}).get("clone")]:
+    for name in [name for name, item in known.items() if item.get("layer") and item["layer"]["recipe"] in RECIPES and built_layer(name) and (noted_yes(name) or {}).get("clone")]:
         try:
             renew_one(name, Path(noted_yes(name)["clone"]), notes)
         except (NotUsed, Refused, OSError, subprocess.SubprocessError) as reason:

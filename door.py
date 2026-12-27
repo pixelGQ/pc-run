@@ -2,7 +2,7 @@
 
 The container has no network at all. This file runs twice: beside docker, where opened() answers on a socket in a folder that the
 container sees read-only, and in the container, where the tools find a proxy on 127.0.0.1 that hands everything to that socket.
-So what runs in a build reaches the internet, but not this machine, its other containers, the local network or a VPN. A name is
+So what runs in a build reaches the internet, but not this machine, its other containers or the networks that its cards are in. A name is
 resolved here, once, and the connection goes to the address that was looked at. A build may also have a list of the only hosts
 that are open to it: then no fault in reading a lock file lets it fetch from elsewhere.
 
@@ -35,21 +35,30 @@ VARIABLES = {  # All of them, or Docker would put in those of ~/.docker/config.j
              "NODE_USE_ENV_PROXY": "1", "ELECTRON_GET_USE_PROXY": "1"}
 
 
+CLOUD = ipaddress.ip_address("168.63.129.16")  # Azure's own service for the machines in it, at an address that looks public
+
+
 class Closed(Exception):
     """An address that a build may not reach."""
 
 
-def own_addresses():
-    """All addresses of this machine, the public ones too. Without the list nothing is open."""
+def own_networks():
+    """Each address of this machine, and the networks that its cards are in: with IPv6, and on a rented server, the neighbours there have
+    public addresses. Without the list nothing is open. A network that only a route leads to is not in it."""
     listed = json.loads(subprocess.run(["ip", "-j", "addr"], check=True, stdout=subprocess.PIPE, timeout=10).stdout)
-    return {ipaddress.ip_address(item["local"]) for card in listed for item in card.get("addr_info", []) if "local" in item}
+    own = set()
+    for item in (item for card in listed for item in card.get("addr_info", []) if "local" in item):
+        own.add(ipaddress.ip_network(item["local"]))
+        if item.get("prefixlen"):  # 0 would be everybody. "address" is the other end of a tunnel, and then the length is of its network
+            own.add(ipaddress.ip_network("%s/%d" % (item.get("address", item["local"]), item["prefixlen"]), strict=False))
+    return own
 
 
 def is_open(address, own):
-    """Whether it is a public address of somebody else. IPv6 only from the range given out to networks, and without the forms that
+    """Whether it is a public address of somebody else, outside of our own networks. IPv6 only from the range given out to networks, and without the forms that
     carry an IPv4 address in them, which another machine would unpack (is_global knows those in it); none that names a card of this machine."""
     address = ipaddress.ip_address(address)
-    if address in own or not address.is_global or address.is_multicast or address.is_reserved:
+    if any(address in network for network in own) or address == CLOUD or not address.is_global or address.is_multicast or address.is_reserved:
         return False
     if address.version == 4:
         return True
@@ -75,7 +84,7 @@ async def connect(host, port, rules):
         raise Closed("not among the agreed places")
     if rules.proxy and not local:
         return await through(rules.proxy, name, port)
-    own = await asyncio.to_thread(own_addresses)
+    own = await asyncio.to_thread(own_networks)
     addresses = [address for address in await resolve(host, port) if local or is_open(address, own)]
     if not addresses:
         raise Closed("no public address")

@@ -304,7 +304,7 @@ After a stricter `keep`, a layer that is on the PC still has the files from befo
 
 ## The network while packages are built
 
-The container that puts packages together on Linux has no network, only a way out through `pc-run` (`door.py`). It lets through http and https to the public addresses of these hosts, and refuses all else by name: your local network, a VPN, the Linux machine itself, and in a cloud the address 169.254.169.254 with that machine's keys.
+The container that puts packages together on Linux has no network, only a way out through `pc-run` (`door.py`). It lets through http and https to the public addresses of these hosts, and refuses all else by name: private addresses, every network that a card of the Linux machine is in, that machine itself, and in a cloud the addresses 169.254.169.254 and 168.63.129.16, which serve the machine's own keys and settings. Two things it does not recognise: public addresses that you reach through a VPN, and the outside address of your own router. With a recipe of your own, `"hosts"` closes these too.
 
 - **For npm, pnpm, pip and uv** these are the hosts of your lock file and those that the recipe needs, such as nodejs.org. `--connect` and `--layer` show them before the yes.
 - **For a recipe of your own** these are `"hosts"` in `layer`, or all public addresses without it.
