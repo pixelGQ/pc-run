@@ -15,9 +15,11 @@ while read -r name size type; do
     disk=/dev/$name
 done < <(lsblk --bytes --nodeps --noheadings --raw --output NAME,SIZE,TYPE)
 [[ -n $disk ]] || exit 1
-mkfs.ext4 -q -E lazy_itable_init=1,lazy_journal_init=1,nodiscard -O ^has_journal "$disk" || exit 1
+# With a journal, though nothing here outlives a start: without one ext4 looks at every file deleted in the last minutes, one by one,
+# whenever it creates a file. A cut of the power may take it all, so nothing waits for the PC's disk: no barriers.
+mkfs.ext4 -q -E lazy_itable_init=1,lazy_journal_init=1,nodiscard "$disk" || exit 1
 mkdir -p /srv/pc-run /results
-mount -o noatime,nodev,nosuid,discard "$disk" /srv/pc-run || exit 1
+mount -o noatime,nodev,nosuid,discard,barrier=0,data=writeback "$disk" /srv/pc-run || exit 1
 install -d -o nobody -g nogroup /srv/pc-run/stores
 
 # No swap to the PC's disk and no autogroup, so the jobs' limits and nice levels hold.

@@ -31,6 +31,7 @@ Update: `git pull`, `./install.sh`, then `pc-run --setup` and `pc-run --refresh`
 **The queue**
 
 - **The queue is fair:** projects take turns, and the one that used least of the PC in the last hour goes next. A job that has waited 10 minutes gets every second start.
+- **Jobs with many files use far less of the processor.** Creating a file cost more the more files had just been deleted, on a busy PC 2 to 3 milliseconds each. Now it is always the same small amount.
 - **More jobs side by side.** What runs counts as what it really uses, not as two processors each, and a short pause of the PC's own programs no longer changes the number of jobs.
 - **`--first WHY`** for the check that a merge or a release waits for. `--urgent` no longer waits for a free processor.
 - `--status` says what the next job waits for, and why the virtual machine did not start. The last line of a job says how long it stood still for want of a processor, and `PC_RUN_CPU_PRESSURE` tells the job itself.

@@ -1380,6 +1380,8 @@ class DiskTest(Case):
         self.assertEqual([argv[0] for argv in calls], ["mkfs.ext4", "mount", "mount", "umount", "umount", "rm"])
         self.assertEqual(calls[1][-2:], [str(self.root / "7/layer.disk"), str(self.root / "7/layer")])
         self.assertIn("nodev,nosuid", calls[1][2])
+        # Without a journal each new file costs more the more were deleted before it.
+        self.assertNotIn("has_journal", " ".join(calls[0]) + (HERE / "launch.sh").read_text())
         self.assertEqual(list((self.root / "7").iterdir()), [])
         # A layer that could not be made goes away too.
         layer, calls = self.layer(10 * 1024**2, "overlay")

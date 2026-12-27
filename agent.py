@@ -887,9 +887,10 @@ class Layer:
         self.folder.mkdir(parents=True)
         with open(self.disk, "wb") as out:
             out.truncate(limit)
+        # With a journal and without barriers, as in launch.sh.
         subprocess.run(["mkfs.ext4", "-q", "-m", "0", "-i", "4096", "-E", "lazy_itable_init=1,lazy_journal_init=1,nodiscard",
-                        "-O", "^has_journal", str(self.disk)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        mount("-o", "loop,noatime,nodev,nosuid,noinit_itable", str(self.disk), str(self.folder))
+                        str(self.disk)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        mount("-o", "loop,noatime,nodev,nosuid,noinit_itable,barrier=0,data=writeback", str(self.disk), str(self.folder))
 
     def build(self, folder, lower):
         for name in ("upper", "overlay", "home", "tmp", "results"):
