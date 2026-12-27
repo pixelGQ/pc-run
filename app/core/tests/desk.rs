@@ -425,19 +425,16 @@ fn a_read_only_settings_file_is_not_replaced() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_settings_file_that_is_no_file_is_left_alone() {
     let folder = Folder::new("desk-language-link");
     let (file, real) = (folder.0.join("settings.json"), folder.0.join("real.json"));
     fs::write(&real, r#"{"language":"ru"}"#).unwrap();
-    #[cfg(unix)]
     std::os::unix::fs::symlink(&real, &file).unwrap();
-    #[cfg(unix)]
-    {
-        let mut desk = Desk::new(&file);
-        assert!(desk.set_language(Language::English).is_err());
-        assert_eq!(desk.settings.language, Language::Russian);
-        assert!(fs::symlink_metadata(&file).unwrap().is_symlink());
-    }
+    let mut desk = Desk::new(&file);
+    assert!(desk.set_language(Language::English).is_err());
+    assert_eq!(desk.settings.language, Language::Russian);
+    assert!(fs::symlink_metadata(&file).unwrap().is_symlink());
     assert_eq!(fs::read_to_string(&real).unwrap(), r#"{"language":"ru"}"#);
 }
 
