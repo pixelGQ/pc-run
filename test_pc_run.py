@@ -623,7 +623,7 @@ class SnapshotTest(RepositoryCase):
         for number in range(9):
             self.write("words%d.txt" % number, "x")
         said = []
-        options = client.argparse.Namespace(env=[], pictures=None, get=[], minutes=1, old_deps=False, wait=None, verbose=False, urgent="")
+        options = client.argparse.Namespace(env=[], pictures=None, get=[], minutes=1, old_deps=False, wait=None, verbose=False, urgent="", first="")
         with working_in(self.repo), unittest.mock.patch.multiple(client, say=said.append, quiet_warm=lambda: None, paused=lambda: None,
                                                                        planned_pause=lambda: None, remembered=lambda job: None, run_job=lambda *_: said.append("ran") or 0):
             self.assertEqual(client.run(options, "true"), 0)
@@ -645,7 +645,7 @@ class SnapshotTest(RepositoryCase):
                 end = {"code": 0, "times": {}, "memory_mb": 1}
                 return client.finish(end, OutputTest.archive(self, *((name, tarfile.REGTYPE) for name in entries)), options, top, job, 0, {"started": 1})
             said = []
-            options = client.argparse.Namespace(env=[], pictures=None, get=get, minutes=1, old_deps=False, wait=None, verbose=False, urgent="", started=0)
+            options = client.argparse.Namespace(env=[], pictures=None, get=get, minutes=1, old_deps=False, wait=None, verbose=False, urgent="", first="", started=0)
             with working_in(self.repo), unittest.mock.patch.multiple(client, say=said.append, quiet_warm=lambda: None, paused=lambda: None, planned_pause=lambda: None,
                                                                            remembered=lambda *_: None, run_job=run_job, configuration=lambda top: approved):
                 return client.run(options, "true"), "\n".join(said)
@@ -981,7 +981,7 @@ class OutputTest(Case):
         guest = unittest.mock.Mock(**{"hello.return_value": "v", "receive.return_value": (b"L", json.dumps(
             {"running": [evil], "queued": [evil], "waiting": 1, "slots": 1, "processors": evil}).encode())})
         with unittest.mock.patch.multiple(client, shared_connection=lambda: [], read_tray=lambda: b"", Guest=lambda _: guest, planned_pause=lambda: (0, 1, evil),
-                                          host=lambda *_: {"state": "Running", "free": evil, "disk": 1, "others": [evil]}), \
+                                          host=lambda *_: {"status": "ok", "state": "Running", "free": evil, "disk": 1, "others": [evil]}), \
                 unittest.mock.patch.object(sys, "stdout", out):
             client.status()
         for text in (error.getvalue(), out.getvalue()):
@@ -1053,7 +1053,7 @@ class OutputTest(Case):
             os.chdir(repo)
             try:
                 with unittest.mock.patch.object(client, "snapshot_of", side_effect=ZeroDivisionError), unittest.mock.patch.object(client, "quiet_warm"):
-                    client.run(types.SimpleNamespace(pictures=str(shots), env=[], get=[], minutes=1, old_deps=False, verbose=False, urgent=""), "true")
+                    client.run(types.SimpleNamespace(pictures=str(shots), env=[], get=[], minutes=1, old_deps=False, verbose=False, urgent="", first=""), "true")
             finally:
                 os.chdir(before)
 
@@ -5222,8 +5222,8 @@ else echo 'PC-RUN {"status": "hold"}'; fi
         for more, words in (({}, "12.1 GB memory free, 90 GB"), ({"commit": 6.0}, "12.1 GB memory free (but only 6.0 GB of"),
                             ({"size": 7.0}, "PC-Run guest: Off, 7.0 GB of memory\n"), ({}, "PC-Run guest: Off\n")):
             printed = io.StringIO()
-            with unittest.mock.patch.multiple(client, host=lambda *_: {"state": "Off", "free": 12.1, "disk": 90, "others": [], **more},
-                                              shared_connection=lambda: [], PAUSE=self.root / "none"), \
+            with unittest.mock.patch.multiple(client, host=lambda *_: {"status": "ok", "state": "Off", "free": 12.1, "disk": 90, "others": [], **more},
+                                              read_tray=lambda: b"", shared_connection=lambda: [], PAUSE=self.root / "none"), \
                     unittest.mock.patch("sys.stdout", printed):
                 client.status()
             self.assertIn(words, printed.getvalue())
