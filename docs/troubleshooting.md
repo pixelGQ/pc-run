@@ -36,7 +36,11 @@
 | `another command has been starting or changing the virtual machine on the PC for over 40 s` | Wait: the command itself tries again for 10 minutes. A step that hangs on the PC is ended by the next command once it is 15 minutes old |
 | `the work disk that all jobs share was full while this command ran` | Run it again. If it comes again: `pc-run --off` when nobody needs the running jobs, the disk is new after that |
 | `the PC is full: … GB of memory free, the guest needs 9` | Close something on the PC, or wait: `pc-run --wait 30 -- …` |
-| `no free slot, place 3 of 5` | Others are first; it goes on by itself. `pc-run --status` shows who |
+| `no free slot, place 3 of 5` | Others are first; it goes on by itself. `pc-run --status` shows who, and what the next one waits for |
+| `the guest had no memory left for all its jobs, so this one starts again` | Nothing: it gets the room that it needed. If it ends with `three times`, run it when fewer jobs are there, or give the virtual machine more: [`memory_most_gb`](reference.md#configjson) |
+| `another command is starting the guest, this one waits for the PC's answer` | Nothing. One command asks the PC, the others take its answer |
+| `the PC could not say what it is doing, twice` | Windows is busy with its virtual machines. Try again in a minute; if it stays, restart the PC |
+| `the owner uses the PC until 20:30` | Somebody paused the jobs [on the PC](tray.md). The command goes on by itself; whoever sits there can end the pause earlier |
 | `the guest is not set up on the PC (pc-run --setup)` | `pc-run --setup` |
 | `the base image … is not on the PC` | [Step 5](install.md#5-build-its-system-image) of the installation |
 | `the guest did not get ready in 3 minutes` | `pc-run --off`, then again. After a new installation the image may be the reason: [step 5](install.md#5-build-its-system-image) |
@@ -66,6 +70,11 @@
 | `main has no package-lock.json. …` | `--from HEAD` when your last commit has it, else commit it. If it stays because it holds a token, take the token out |
 | `this clone has no origin/main, origin/master or origin/HEAD` | `git fetch`, or `--from HEAD` with `--layer` |
 | `Docker is not here …`, `mksquashfs 4.5 or later is not here` | Only projects with packages need them; the message has the command |
+| `the packages of shop need a yes: …` | Something is new in them; the message says what. Run the command that it prints, at a terminal, read the list and type `yes` |
+| `nothing can be installed from the lock files as they are. … has no sum` | The lock file has no checksum for that package. Make it anew with a current npm, pnpm or uv. A package from git or from an address without https never has one: [a recipe of your own](connect-a-project.md#a-recipe-of-your-own) |
+| `the lock file of shop cannot be read here` | `sudo apt-get install python3-yaml` for pnpm; for uv with a Python before 3.11 `sudo apt-get install python3-tomli` |
+| `closed for builds: registry.example.com (…)` at the end of a failed build | The build wanted to reach a place that is not open to it. In your local network: [`build_local`](connect-a-project.md#the-network-while-packages-are-built). A host that a recipe of your own needs: `"hosts"`. Any other that you do not know: do not open it, look which package wants it |
+| `the container could not use the socket in …` | The only way out of a build is a socket that the container has to open. SELinux (Fedora, RHEL) or a Docker that runs on another machine or in another file system forbids it, or your own `Dockerfile` has no python3. We have tried it with Docker Engine on Ubuntu only |
 
 ## The tests fail only on the PC
 
@@ -77,7 +86,7 @@
 | `… (holds …)` or `… (the same as …)` for a harmless committed file | The same with its exact path. Nobody then searches that file for keys |
 | `command not found` | The virtual machine has little installed: bash, git, Python 3.12, Node 24. Is the folder of the program in `PATH` of the entry, and did you `--refresh`? Else [a recipe of your own](connect-a-project.md#a-recipe-of-your-own) |
 | a commit id or an old commit is not there | The job sees one commit on top of main, not your whole history |
-| slower than expected | `--verbose` prints the time of each step, `--status` who else runs. More processors: [Reference](reference.md#configjson) |
+| slower than expected | `--verbose` prints the time of each step, `--status` who else runs. `processors short for 12 s` in the last line: other jobs or programs of the PC had them. More processors: [Reference](reference.md#configjson) |
 
 ## Still stuck
 

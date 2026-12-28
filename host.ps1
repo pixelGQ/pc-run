@@ -11,6 +11,7 @@ $root = '@FOLDER@'
 $drive = $root.Substring(0, 1)
 $relayPort = '@RELAY@'
 $guestPort = '@PORT@'
+$listPort = if ('@LIST@' -cmatch '\A\d+\z') { '@LIST@' } else { '0' }  # a pc-run from before an update fills nothing in
 $processors = [int]'@PROCESSORS@'
 # The guest's size is chosen at each start, between these two: what is free, less what has to stay free. The relay counts
 # in the same way.
@@ -183,7 +184,7 @@ function Get-Relay { Get-Process | Where-Object { $_.Name -eq 'pc-run-relay' -an
 function Start-Relay {
     if (@(Get-Relay).Count -ne 0) { return }
     $command = '"' + $relay + '" ' + $relayPort + ' ' + $guestPort +
-        ' @MEMORY@ @MEMORY_MOST@ @MEMORY_FREE@ @COMMIT_FREE@ "' + $neighbourList + '"'
+        ' @MEMORY@ @MEMORY_MOST@ @MEMORY_FREE@ @COMMIT_FREE@ "' + $neighbourList + '" ' + $listPort
     $null = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $command }
 }
 

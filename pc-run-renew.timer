@@ -1,0 +1,10 @@
+# Off until you turn it on: docs/connect-a-project.md, "Renewal by itself"
+[Unit]
+Description=pc-run: looks every half an hour whether packages have to be renewed
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=30min
+
+[Install]
+WantedBy=timers.target

@@ -4,11 +4,13 @@
 //   that the jobs take only what is left; and whether the guest could have another size now;
 // - a neighbour is about to start and only our guest's memory is missing: it turns our guest off;
 // - our guest has not answered for four minutes: it turns it off.
+// With a second port, for a program in the tray, it also hands on the agent's list of jobs: whoever connects there gets the last one and is
+// closed. Nothing is read from that port, so nobody without the key gives an order.
 // pc-run reaches it through ssh -W; ssh commands cannot carry it, because PowerShell, the PC's login shell,
 // reads their input itself. It listens on the loopback address only and ends ten minutes after the last connection,
 // but never before the guest.
 //   pc-run-relay.exe <loopback port> <guest port> <GB of our guest, least> <most> <GB of memory that stay free>
-//     <GB of the commit limit that stay free> <neighbours: name|folder|files|GB;...>
+//     <GB of the commit limit that stay free> <neighbours: name|folder|files|GB;...> <port for the list, or 0>
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -49,6 +51,11 @@ class Relay {
     // limit commitLess may be used that has to stay free of the memory.
     static long smallest, largest, stays, commitLess, forNeighbour;
     enum Answer { Off, Silent, Heard }
+    // The list as a frame for the second port, and its age. One that is older than some of the relay's rounds is none.
+    static int listPort;
+    static byte[] list;
+    static Stopwatch listAge = new Stopwatch();
+    const int LargestList = 256 * 1024;
 
     [StructLayout(LayoutKind.Sequential)]
     struct Memory { public uint Size, Load; public ulong Total, Free, CommitLimit, FreeCommit, F5, F6, F7; }
@@ -266,6 +273,47 @@ class Relay {
         return data;
     }
 
+    static void Keep(byte[] frame) {
+        lock (listAge) { list = frame; listAge.Restart(); }
+    }
+
+    static byte[] FreshList() {
+        lock (listAge) return listAge.Elapsed.TotalSeconds < 15 ? list : null;
+    }
+
+    // The agent's answer to a word that asked for the list. An agent from before closes instead.
+    static void TakeList(Socket guest) {
+        byte[] head = Exactly(guest, 5);
+        if (head == null || head[0] != 'L' || head[1] != 0) return;
+        int length = head[2] * 65536 + head[3] * 256 + head[4];
+        byte[] body = length > LargestList ? null : Exactly(guest, length);
+        if (body == null) return;
+        byte[] frame = new byte[5 + length];
+        head[0] = (byte)'H';
+        head.CopyTo(frame, 0);
+        body.CopyTo(frame, 5);
+        Keep(frame);
+    }
+
+    // One after the other: the list fits into the buffer of the connection, so nobody holds up the next one by reading slowly.
+    static void HandOutList() {
+        TcpListener listener = new TcpListener(IPAddress.Loopback, listPort);
+        listener.ExclusiveAddressUse = true;
+        try { listener.Start(16); } catch (SocketException) { return; }  // somebody else has the port: the jobs matter more
+        while (true) {
+            try {
+                using (Socket caller = listener.AcceptSocket()) {
+                    byte[] frame = FreshList();
+                    if (frame == null) continue;
+                    caller.SendBufferSize = LargestList + 5;
+                    caller.SendTimeout = 2000;
+                    for (int sent = 0; sent < frame.Length; ) sent += caller.Send(frame, sent, frame.Length - sent, SocketFlags.None);
+                    caller.Shutdown(SocketShutdown.Send);
+                }
+            } catch (SocketException) { Thread.Sleep(100); }
+        }
+    }
+
     static string Hex(byte[] data) { return BitConverter.ToString(data).Replace("-", "").ToLowerInvariant(); }
 
     // What agent.py calls proof(): the agent takes the relay's word only from who has the key. host.ps1 puts the key
@@ -306,7 +354,8 @@ class Relay {
                     string version = Regex.Match(greeting, "\"version\": \"([0-9a-f]{16})\"").Groups[1].Value;
                     string key = File.ReadAllText(Path.Combine(folder, "key")).Trim();
                     Send(guest, 'A', Encoding.ASCII.GetBytes(Proof(key, ours, theirs, version)));
-                    Send(guest, 'B', new byte[] { word, InUse(), (byte)(AnotherSize() ? 1 : 0) });
+                    Send(guest, 'B', new byte[] { word, InUse(), (byte)(AnotherSize() ? 1 : 0), (byte)(listPort > 0 ? 1 : 0) });
+                    if (listPort > 0) TakeList(guest);
                     guest.Receive(random);  // the agent reads the word and closes
                 } catch (Exception) { }
                 return Answer.Heard;
@@ -332,6 +381,7 @@ class Relay {
                 Answer answer = Tell((byte)(leave ? 2 : BesideNeighbour() ? 1 : 0));
                 told.Restart();
                 running = answer != Answer.Off;
+                if (!running) Keep(null);
                 // The mark a neighbour may also leave itself: pc-run waits before it starts the guest again.
                 if (leave && running) File.WriteAllText(Path.Combine(folder, "hold"), "");
                 if (answer == Answer.Silent) silent.Start(); else silent.Reset();
@@ -352,6 +402,7 @@ class Relay {
         stays = long.Parse(args[4]) * GB;
         commitLess = stays - long.Parse(args[5]) * GB;
         neighbours = ReadNeighbours(args[6]);
+        listPort = args.Length > 7 ? int.Parse(args[7]) : 0;  // a command from before an update names none
         foreach (Neighbour one in neighbours) forNeighbour = Math.Max(forNeighbour, one.Memory);
         service = new Guid(uint.Parse(args[1]).ToString("x8") + "-facb-11e6-bd58-64006a7986d3");
         TcpListener listener = new TcpListener(IPAddress.Loopback, int.Parse(args[0]));
@@ -360,6 +411,11 @@ class Relay {
         Thread watch = new Thread(Watch);
         watch.IsBackground = true;
         watch.Start();
+        if (listPort > 0) {
+            Thread lists = new Thread(HandOutList);
+            lists.IsBackground = true;
+            lists.Start();
+        }
         Stopwatch idle = Stopwatch.StartNew();
         while (open > 0 || running || idle.Elapsed.TotalMinutes < 10) {
             if (!listener.Server.Poll(1000000, SelectMode.SelectRead)) {

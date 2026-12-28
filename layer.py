@@ -1,7 +1,8 @@
 """Builds the read-only layer of one project: its packages and its main, as one squashfs inside a fixed VHD.
 
 pc-run --layer calls it from a clone of the project. The packages come from a throwaway container that sees the
-project's lock files and the recipe: no folder of this machine, no secret, no Docker socket, an account of its own.
+project's lock files and the recipe: no folder of this machine, no secret, no Docker socket, an account of its own, and of the
+network only what door.py lets through.
 Nothing it wrote is unpacked or run here; its files go as one stream into the image."""
 import hashlib
 import io
@@ -11,6 +12,7 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import tarfile
 import threading
 import time
@@ -32,6 +34,13 @@ COUNT_SECONDS = 2  # until Docker is asked again how much a build wrote
 
 class Failed(Exception):
     pass
+
+
+def door():
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import door
+    return door
 
 
 # What git may start and take for a repository, as in pc-run.
@@ -63,6 +72,26 @@ def build_image(recipe, home):
     if subprocess.run(["docker", "image", "inspect", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
         docker("build", "-q", "-t", name, "--build-arg", "GUEST_HOME=" + home, "-", input=text)
     return name
+
+
+def alive(process):
+    try:
+        os.kill(process, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass  # another account's
+    return True
+
+
+def clear_up(environment):
+    """A build that was killed leaves its container and network behind; their name ends with the build's process id."""
+    prefix = "pc-run-layer-%s-" % environment
+    there = docker("ps", "-a", "--filter", "name=" + prefix, "--format", "{{.Names}}"), docker("network", "ls", "--filter", "name=" + prefix, "--format", "{{.Name}}")
+    for name in sorted({name for names in there for name in names.splitlines()}):
+        process = name.removeprefix(prefix)
+        if name.startswith(prefix) and process.isdecimal() and not alive(int(process)):
+            drop(name)
 
 
 def keep_log(source, path):
@@ -120,15 +149,30 @@ def watched(container, log):
         keeper.join(LOOK_SECONDS)
 
 
-def packages(environment, recipe, inputs, log, home):
-    """Runs the recipe and returns the stopped container; its /out holds the result. inputs is a tar of /in. The
-    container is alone in a network of its own: it reaches the internet, but no other container here."""
+def packages(environment, recipe, inputs, log, home, hosts=None, local=(), proxy=""):
+    """Runs the recipe and returns the stopped container; its /out holds the result. inputs is a tar of /in. The container has no
+    network, only what door.py lets through: these hosts, or with None all public addresses."""
+    clear_up(environment)
+    folder = Path(inputs).parent / "door"
+    try:
+        with door().opened(folder, hosts, local, proxy) as way:
+            try:
+                return run_recipe(environment, recipe, inputs, log, home, way)
+            except Failed as error:
+                raise Failed("%s%s" % (error, "\nclosed for builds: " + ", ".join(way.refused) if way.refused else "")) from error
+    except OSError as error:
+        raise Failed("the way out for the build could not be opened in %s: %s. The path of \"layer_folder\" may be too long, or its disk full" % (folder, error)) from error
+
+
+def run_recipe(environment, recipe, inputs, log, home, way):
     container = "pc-run-layer-%s-%d" % (environment, os.getpid())
     image = build_image(recipe, home)
-    docker("network", "create", container)
     try:
-        create(container, image, recipe, inputs)
+        create(container, image, recipe, inputs, way)
         code = watched(container, log)
+        if code == door().UNREACHED:
+            raise Failed("the container could not use the socket in %s, its only way out. Its image needs python3, and SELinux or Docker without root may forbid the socket: %s" % (
+                way.folder, HERE / "docs/troubleshooting.md"))
         if code:
             killed = docker("inspect", "-f", "{{.State.OOMKilled}}", container) == "true"
             raise Failed("the recipe failed (exit %d%s):\n%s" % (code, ", out of memory" if killed else "", end_of(log)))
@@ -138,17 +182,17 @@ def packages(environment, recipe, inputs, log, home):
     return container
 
 
-def create(container, image, recipe, inputs):
+def create(container, image, recipe, inputs, way):
     # No log of Docker's own: it would keep the output a second time, with no limit.
-    docker("create", "--name", container, "--network", container, "--log-driver", "none", "--user", "61000:61000", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+    docker("create", "--name", container, *way.flags(), "--log-driver", "none", "--user", "61000:61000", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
            "--memory", MEMORY, "--memory-swap", MEMORY, "--pids-limit", "600", "--cpus", "2", "--env", "RECIPE_JOBS=1",
-           image, "timeout", "-k", "10", str(BUILD_SECONDS), "bash", "/in/recipe/%s.sh" % recipe)
+           image, *way.command("timeout", "-k", "10", str(BUILD_SECONDS), "bash", "/in/recipe/%s.sh" % recipe))
     with open(inputs, "rb") as source:
         docker("cp", "-", container + ":/in", stdin=source)
 
 
 def drop(container):
-    for command in (["rm", "-f"], ["network", "rm"]):
+    for command in (["rm", "-f"], ["network", "rm"]):  # the network of a build before 0.3
         subprocess.run(["docker", *command, container], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -200,6 +244,20 @@ def squash_steps(container, own, target):
                     "-force-uid", "1000", "-force-gid", "1000", "-no-xattrs"], check=True, stdout=subprocess.DEVNULL, timeout=PACK_SECONDS)
 
 
+def check_image(image, mounts):
+    """Packages can leave anything in /out, and the guest's root mounts what lies there. So beside our own two entries
+    the image holds the recipe's two folders and nothing else, and no way to a mount leads over a link."""
+    listing = subprocess.run(["unsquashfs", "-lln", str(image)], check=True, stdout=subprocess.PIPE, timeout=PACK_SECONDS).stdout.decode("utf8", "surrogateescape")
+    entries = [(line[0], line.split(" squashfs-root/", 1)[1].split(" -> ")[0]) for line in listing.split("\n") if " squashfs-root/" in line]
+    top = sorted((name, kind) for kind, name in entries if "/" not in name)
+    if top != [("base.git", "d"), ("home", "d"), ("layer.json", "-"), ("root", "d")]:
+        raise Failed("/out may hold the folders home and root and nothing else; the image has " + ", ".join(repr(name) for name, kind in top[:8]))
+    ways = {str(way) for path in mounts for way in (Path("root" + path), *Path("root" + path).parents)}
+    links = [name for kind, name in entries if kind == "l" and name in ways]
+    if links:
+        raise Failed("a link stands on the way to a mount: " + ", ".join(links[:4]))
+
+
 def add_footer(path):
     """Makes the file a fixed VHD: whole megabytes, then the 512 bytes that Hyper-V reads."""
     size = -(-path.stat().st_size // 1024**2) * 1024**2
@@ -238,14 +296,14 @@ def fingerprint(recipe, inputs):
     return digest.hexdigest()[:16]
 
 
-def build(environment, recipe, work, tree, commit, pack, inputs, files, home, named=()):
+def build(environment, recipe, work, tree, commit, pack, inputs, files, home, named=(), mounts=(), hosts=None, local=(), proxy=""):
     """Returns the finished image and what is known of it. pack: the clean tree of the project's main."""
     work.mkdir(parents=True, exist_ok=True)
     work.chmod(0o700)  # main lies here while it is packed, and the finished image stays
     target = work / (environment + ".vhd")
     target.unlink(missing_ok=True)
     write_inputs(work / "inputs.tar", recipe, files, named)
-    container = packages(environment, recipe, work / "inputs.tar", work / "build.log", home)
+    container = packages(environment, recipe, work / "inputs.tar", work / "build.log", home, hosts, local, proxy)
     own = work / "own"
     try:
         shutil.rmtree(own, ignore_errors=True)
@@ -258,8 +316,10 @@ def build(environment, recipe, work, tree, commit, pack, inputs, files, home, na
                  "commit": commit, "built": int(time.time())}
         (own / "layer.json").write_text(json.dumps(known))
         squash(container, own, target)
+        check_image(target, mounts)
     finally:
         shutil.rmtree(own, ignore_errors=True)  # it holds main, also when the packing failed
+        shutil.rmtree(work / "door", ignore_errors=True)  # after the packing: docker cp of the stopped container still looks for it
         drop(container)
     add_footer(target)
     if target.stat().st_size > LIMIT:

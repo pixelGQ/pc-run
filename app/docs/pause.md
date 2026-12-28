@@ -82,7 +82,7 @@ steps:
 
 ## pc-run
 
-[pc-run](../../README.md) reads the file by itself from version 0.3 on: waiting jobs keep their place, and "Stop them now" works too.
+[pc-run](../../README.md) reads the file by itself from version 0.3 on: waiting jobs keep their place, and "Stop them now" works too. [The settings for both sides](../../docs/tray.md).
 
 ## The file
 

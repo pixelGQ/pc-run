@@ -2,6 +2,45 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a minor version may change settings; it is then said here, with what to do.
 
+## 0.3.0 - 2026-12-28
+
+Update: `git pull`, `./install.sh`, then `pc-run --setup` and `pc-run --refresh`. The system image, your settings and the packages on the PC stay.
+
+**What to do.**
+
+- **Your next `pc-run --layer NAME` asks once**, at a terminal, as there is no yes for your packages yet. A script that runs it without a terminal gets 78 until then.
+- A project whose lock file has packages without a checksum, from git or without https keeps the packages it has, but gets no new ones from our recipes: [a recipe of your own](docs/connect-a-project.md#a-recipe-of-your-own) still can.
+- An entry that names a lock file only in `"reads"` has to name it in `"inputs"`.
+- A registry in your local network, or a company's proxy, now needs [a setting](docs/connect-a-project.md#the-network-while-packages-are-built).
+- For pnpm the Linux machine needs `python3-yaml`, for uv Python 3.11 or `python3-tomli`. `pc-run --check` says so.
+
+**The PC**
+
+- **The owner of the PC can pause the jobs there**, with the button of [Test Queue](app/README.md) or any program that writes its small file. No job starts then, running ones end or are stopped at once and begin again later, and the virtual machine gives its memory back. `pc-run` looks for the file without any setting; `"pause_file"` names another place, or `""` turns it off.
+- **The jobs in the tray:** with `"tray_port"`, off by default, the PC tells there which jobs run and wait. Every program on the PC can read that list. [Settings for both sides, and who sees what](docs/tray.md).
+- Values in a command that look secret are left out where the queue shows it.
+
+**Packages**
+
+- **A build has no network any more, only a way out to agreed hosts:** those of your lock file and of the recipe, over http and https. Before, it reached your local network and the machine itself. [What it does not recognise](SECURITY.md). The rules for a firewall are gone from the guide.
+- **`--connect` shows the packages before the yes:** how many, by which program, from which hosts. One yes then writes the entry, builds the packages and sends them.
+- **A lock file needs a checksum for each package.** One without, or a package from git or without https, is refused with its name.
+- **`pc-run --renew`** builds packages anew when a lock file changed on main. A timer for it comes along, off until you turn it on.
+- New settings: `"build_local"` and `"build_proxy"` in `config.json`, `"hosts"` in the `"layer"` of an entry for a recipe of your own.
+
+**The queue**
+
+- **The queue is fair:** projects take turns, and the one that used least of the PC in the last hour goes next. A job that has waited 10 minutes gets every second start.
+- **Jobs with many files use far less of the processor.** Creating a file cost more the more files had just been deleted, on a busy PC 2 to 3 milliseconds each. Now it is always the same small amount.
+- **More jobs side by side.** What runs counts as what it really uses, not as two processors each, and a short pause of the PC's own programs no longer changes the number of jobs.
+- **`--first WHY`** for the check that a merge or a release waits for. `--urgent` no longer waits for a free processor.
+- `--status` says what the next job waits for, and why the virtual machine did not start. The last line of a job says how long it stood still for want of a processor, and `PC_RUN_CPU_PRESSURE` tells the job itself.
+- **A full virtual machine no longer stands still:** one job begins again with the room that it needed. When a job runs twice, a line in its output separates the runs.
+- One command starts the virtual machine for all that wait for it. Before, each of them asked the PC, and each sent the boot CD.
+- The same test sent with slightly other words, another number of lines or redirection, is recognised, so that its time and memory are known.
+- A `pc-run` that is stopped while it sends its files no longer keeps the virtual machine on for ever; a long packing no longer looks like that.
+- A SIGTERM ends `pc-run` also in the moments when Python would have ignored it.
+
 ## Test Queue 0.5.1 - 2026-12-27
 
 The first public version of [Test Queue](app/README.md), the program for the tray of the PC, in the folder `app/`. `pc-run` itself is the one of 0.2.0.

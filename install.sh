@@ -8,8 +8,9 @@ program=$HOME/.local/libexec/pc-run
 link=$HOME/.local/bin/pc-run
 target=../libexec/pc-run/pc-run
 config=$HOME/.config/pc-run
-files=(agent.py host.ps1 relay.cs launch.sh layer.py seed_iso.py config.example.json environments.example.json LICENSE
-    README.md SECURITY.md docs/{install,connect-a-project,in-your-checks,troubleshooting,reference,state}.md)  # messages of pc-run name a guide, and the guides name each other
+timer=$HOME/.config/systemd/user/pc-run-renew.timer  # a link that systemctl makes, when somebody turns it on
+files=(agent.py host.ps1 relay.cs launch.sh layer.py door.py locks.py seed_iso.py pc-run-renew.service pc-run-renew.timer config.example.json environments.example.json LICENSE
+    README.md SECURITY.md docs/{install,connect-a-project,in-your-checks,troubleshooting,reference,state,tray}.md)  # messages of pc-run name a guide, and the guides name each other
 layers=(Dockerfile common.sh example.sh npm.sh pnpm.sh pip.sh uv.sh)
 
 stop() {
@@ -23,6 +24,7 @@ ours() { [[ -L $link && $(readlink "$link") == "$target" ]]; }
 
 if [[ $# == 1 && $1 == --undo ]]; then
     if ours; then rm "$link"; fi
+    if [[ -L $timer ]]; then systemctl --user disable --now pc-run-renew.timer pc-run-renew.service || rm "$timer"; fi
     if [[ -d $program ]]; then
         # What pc-run made there itself, then the files this script brought.
         rm -rf "${program:?}/seed" "${program:?}/built" "${program:?}/__pycache__"

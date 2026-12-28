@@ -16,8 +16,8 @@ Output streams, the exit code is the command's own; bash runs it with pipefail, 
   --get PATH       bring a file or folder back to the same place (repeat it for more); all of it arrives or nothing
   --env NAME=TEXT, --minutes N   set a variable for the command; stop it after N minutes (15; at most 60)
   --wait N         when the PC is off or full, try again for N minutes (off: 0, full: 10, once in the queue: 20)
-  --urgent WHY     the next to start; only to repair a fault that people have right now, one per clone; all who
-                   wait read WHY (80 characters): pc-run --urgent "nobody can log in" -- <command>
+  --urgent WHY     the next to start; only to repair a fault that people have right now; all who wait read WHY
+  --first WHY      after the urgent ones, before all others: the check that a merge waits for. One of each per clone
   --here           run on this machine: small commands only, no pictures
   --old-deps       run although the worktree changes the files its packages are made from
   --look           what of this repository would go to the PC and what stays (--verbose names every file)
@@ -31,7 +31,9 @@ Exit codes: the command's; 75 no result from the PC (the reason is printed, noth
 passed but not all its files came back; 78 refused; 124 out of time; 137 out of memory.
 """
 import argparse
+import calendar
 import codecs
+import concurrent.futures
 import contextlib
 import ctypes
 import errno
@@ -59,6 +61,7 @@ import tempfile
 import termios
 import threading
 import time
+from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
 CONFIG = Path.home() / ".config/pc-run"  # config.json and environments.json of this installation
@@ -67,10 +70,16 @@ SEED = HERE / "seed"  # made by --refresh: the boot image of the guest and its v
 LAYERS = HERE / "built"  # made by --layer: what is known of each project's packages on the PC
 UNAVAILABLE = 75
 INCOMPLETE = 76
+UNKNOWN_MB = 700  # what the guest counts for a command that never ran, see agent.py
+SHORT = 5  # seconds a job stood still for want of a processor, from which on its last line says so
+PACK_SECONDS = 60  # after so many the guest hears again that the snapshot is still being packed
 # The same for every installation; guest_settings adds what the configuration says.
-SETTINGS = {"slots": 8, "quick_slots": 2, "memory": "2300M", "idle_seconds": 240,
+# cpu_period_ms: the kernel hands the jobs' processors out in such rounds. The longer, the later a job's timers when they get few.
+SETTINGS = {"slots": 8, "quick_slots": 1, "memory": "2300M", "idle_seconds": 240, "cpu_period_ms": 50,
             "max_output": 32 * 1024**2, "max_results": 128 * 1024**2, "max_files": 2000}
+PROGRAM = [sys.executable, "-IB", str(HERE / "pc-run")]
 PAUSE = CONFIG / "pause.json"
+AGREED = "agreed.json"  # beside the entries: what the last yes to the packages of each was about
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 MAINS = ("refs/remotes/origin/main", "refs/remotes/origin/master", "refs/remotes/origin/HEAD")  # the first that is there
 STAGE = ".pc-run-"  # folders with results on their way into place
@@ -191,6 +200,14 @@ class Lost(Exception):
     """The connection to the guest ended."""
 
 
+class Cut(Lost):
+    """The guest ended the job, as it had no memory left for all of them."""
+
+
+class GivenUp(NotUsed):
+    """No result, and trying again for longer would bring none either."""
+
+
 def plain(text):
     """Text from the PC, the guest or a repository, for the terminal: a line is a line, and nothing in it is a command."""
     return "".join(char if char.isprintable() or char == "\n" else "?" for char in str(text)).replace("\n", "\n  ")
@@ -239,6 +256,7 @@ FORBIDDEN = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]")
 ENVIRONMENT = re.compile(r"[a-z][a-z0-9-]{0,30}")  # the same as in host.ps1
 SAFE_ENV = re.compile("[A-Za-z_][A-Za-z0-9_]{0,63}")
 HOST = r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"
+NEAR = r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*"  # in the local network one word can be a name
 REPOSITORY = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|%s(?:/[A-Za-z0-9_.-]+){2,8}" % HOST  # on GitHub without the host
 # What an environment with a base compares when it does not say so: files that decide about its packages.
 DEPENDENCIES = {"paths": [], "folders": ["patches/"], "names": [
@@ -312,7 +330,14 @@ CONFIG_KEYS = {
     "processors_beside": ([3, 1], shares, "[in use by everything, at least for the jobs], the second not above the first"),
     "relay_port": (47501, whole(1024, 65535), "a port from 1024 to 65535"),
     "guest_port": (5001, whole(1024, 65535), "a port from 1024 to 65535"),
+    # Where the PC's owner says that he needs it, see OwnerPause. A name alone lies in the home folder of the account there: only
+    # that account and the administrators write in it, and none of them needs rights for it that he does not have.
+    "pause_file": ("pc-run-pause.json", like(r"|(?:[A-Za-z]:[\\/](?:%s[\\/])*)?%s\.json" % (COMPONENT, COMPONENT), 200), "the name of a .json file, or its full Windows path without spaces, or nothing"),
+    "tray_port": (0, lambda value: value == 0 and type(value) is int or whole(1024, 65535)(value), "a port from 1024 to 65535, or 0 for none"),
     "layer_folder": ("~/.cache/pc-run/layers", like("~?(?:/(?!\\.\\.?(?:/|$))[^/\\x00-\\x1f]+)+", 200), "a full path, or one that starts with ~/"),
+    # What the container that builds a layer reaches beside public addresses, see door.py.
+    "build_local": ([], lambda value: isinstance(value, list) and all(map(like(NEAR + r"(?::[1-9]\d{0,4})?", 200), value)), "a list of HOST or HOST:PORT in your local network"),
+    "build_proxy": ("", like("|http://" + NEAR + r":[1-9]\d{0,4}", 200), "http://HOST:PORT of the proxy of your company, or nothing"),
     "here": ([], lambda value: lines(value) and (not value or value[0].startswith(("/", "~/"))),
              "a list of words, the first one a full path or one that starts with ~/"),
     "heavy": ([], paths, "a list of program names or ends of script paths"),
@@ -326,6 +351,7 @@ LAYER_KEYS = {
     "reads": ([], paths, "a list of files or folders of the repository"),
     "mounts": ([], lambda value: isinstance(value, list) and all(map(like("/(?:opt|usr)(?:/%s)+" % COMPONENT), value)),
                "a list of full paths below /opt or /usr"),
+    "hosts": ([], lambda value: isinstance(value, list) and all(map(like(HOST, 200), value)), "a list of hosts such as crates.io, for a recipe of your own; none means all public addresses"),
 }
 DEPENDENCY_KEYS = {
     "paths": (DEPENDENCIES["paths"], paths, "a list of files or folders of the repository; none means all of it"),
@@ -396,6 +422,11 @@ def config():
         found[key] = found[key].replace("/", "\\")
     if (found["image"].lower() + "\\").startswith(found["folder"].lower() + "\\"):
         raise Refused('config.json: "image" lies in "folder", which pc-run --remove deletes')
+    if (found["pause_file"].replace("/", "\\").lower() + "\\").startswith(found["folder"].lower() + "\\"):
+        raise Refused('config.json: "pause_file" lies in "folder", where no other program may write')
+    found["pause_file"] = found["pause_file"].replace("\\", "/")
+    if found["tray_port"] == found["relay_port"]:
+        raise Refused('config.json: "tray_port" is the "relay_port"; the list of jobs needs a port of its own')
     for key in ("processors_alone", "processors_beside"):
         if found[key][1] > found["processors"]:
             raise Refused('config.json: "%s" promises the jobs more than the "processors" of the guest' % key)
@@ -422,8 +453,11 @@ def environments(data=None):
             raise Refused("environments.json, %s: either a base or a layer" % name)
         if "layer" in item:
             layer = item["layer"] = checked(item["layer"], LAYER_KEYS, "environments.json, %s, layer" % name)
+            layer["recipe"] = layer["recipe"] or name  # here, so that no other place can take it for another recipe
             if away := set(RECIPES.get(layer["recipe"], [])) - set(layer["mounts"]):
                 raise Refused('environments.json, %s, layer: the recipe %s needs "mounts": ["%s"]' % (name, layer["recipe"], '", "'.join(away)))
+            if layer["hosts"] and layer["recipe"] in RECIPES:
+                raise Refused('environments.json, %s, layer: "hosts" is for a recipe of your own; that of %s takes them from the lock file' % (name, layer["recipe"]))
         if full["base"]:
             item["dependencies"] = checked(full["dependencies"], DEPENDENCY_KEYS, "environments.json, %s, dependencies" % name)
         elif "dependencies" in item:
@@ -532,7 +566,7 @@ class Verdicts:
         self.write = write
         patterns = hashlib.sha256(repr([(kind, pattern.pattern, pattern.flags) for kind, pattern in CONTENT]
                                        + [(encoding, run.pattern) for run, encoding in WIDE] + [MAX_FILE, "ids compared", COPIED_ROWS.pattern, INSERTED.pattern, NEXT_ROW.pattern, MANY_ROWS]).encode())
-        self.path = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "pc-run" / ("read-" + patterns.hexdigest()[:16])
+        self.path = cache_folder() / ("read-" + patterns.hexdigest()[:16])
         self.known = {}
         try:
             for line in self.path.read_text().splitlines():
@@ -1087,14 +1121,35 @@ def quiet(argv, timeout):
 offline_since = -60.0
 
 
+def cache_folder():
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "pc-run"
+
+
+def id_of(*parts):
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def runtime():
+    """Where the commands of this account keep the connection and what they know of the owner's pause. A service may be able to
+    write nowhere else."""
+    folder = Path(os.environ.get("XDG_RUNTIME_DIR") or Path.home() / ".cache") / "pc-run"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return folder
+
+
+def write_over(path, content):
+    """The whole file or the one from before, whoever reads it meanwhile."""
+    fresh = path.with_name("%s.new-%d" % (path.name, os.getpid()))
+    fresh.write_bytes(content)
+    os.replace(fresh, path)
+
+
 def shared_connection():
     """One ssh connection for all jobs of this account; it closes itself after ten idle minutes."""
     global offline_since
     if time.monotonic() - offline_since < 5:  # the early try, beside the snapshot, just failed
         raise NotUsed("the PC is off, asleep or not reachable", off=True)
-    folder = Path(os.environ.get("XDG_RUNTIME_DIR") or Path.home() / ".cache")
-    folder = folder / "pc-run"
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder = runtime()
     options = [*SSH, "-o", "ControlPath=%s/%%C" % folder]
     there = lambda: quiet(["ssh", *options, "-O", "check", config()["ssh"]], 5) == 0
     if there():
@@ -1214,7 +1269,8 @@ def host(options, mode, seed="", upload="none", layers=(), digest="", forget="",
     values = {"MODE": mode, "SEED": seed, "UPLOAD": upload, "RELAY": known["relay_port"], "PORT": known["guest_port"], "LAYERS": ",".join(layers),
               "DIGEST": digest, "FORGET": forget, "VM": known["vm"], "FOLDER": known["folder"], "IMAGE": known["image"], "PROCESSORS": known["processors"],
               "MEMORY": known["memory_gb"], "MEMORY_MOST": known["memory_most_gb"], "MEMORY_FREE": known["memory_free_gb"],
-              "COMMIT_FREE": known["commit_free_gb"], "DISK_FREE": known["disk_free_gb"], "NEIGHBOURS": neighbour_list(), "WORK": work}
+              "COMMIT_FREE": known["commit_free_gb"], "DISK_FREE": known["disk_free_gb"], "NEIGHBOURS": neighbour_list(), "WORK": work,
+              "LIST": known["tray_port"]}
     try:
         done = powershell(options, (HERE / "host.ps1").read_text(encoding="ascii"), timeout, values, mode in MAY_END)
     except subprocess.TimeoutExpired:
@@ -1247,7 +1303,123 @@ def copy(options, source, name):
 STARTING = "another command has been starting or changing the virtual machine on the PC for over 40 s"
 
 
-def start_guest(options, version):
+ANSWER_SECONDS = 10  # so long the PC's refusal counts for all commands of this account
+COPY_SECONDS = 900  # so long the boot CD may be on its way
+STARTING_SECONDS = 360  # a try without an upload has its own limits and ends before that, also when it needs both connections
+
+
+def start_once(options, version, since, urgent=False):
+    """Starts the guest, once for all commands of this account that wait for it: each try costs the PC a PowerShell of 100 MB,
+    and an upload when the guest's start image is new. One asks the PC, the others take its answer. since: when this command began to
+    look for a guest and found none. A start before that is no answer, as the guest is gone again; a refusal is one for
+    ANSWER_SECONDS, but not for an urgent command."""
+    place = start_place()
+    answer = place.with_suffix(".json")
+
+    def answered():
+        try:
+            last = json.loads(answer.read_text())
+            age, new, reason = time.time() - last["at"], last["at"] > since, last["reason"]
+            if last["version"] != version or age < 0:
+                return False
+            if reason is None:
+                return new
+            if age >= ANSWER_SECONDS or urgent and not new:
+                return False
+            refusal = NotUsed(reason, last["full"], last["minutes"], last["off"], last["lasting"])
+        except (OSError, ValueError, KeyError, TypeError):  # none yet, or a broken one
+            return False
+        raise refusal
+
+    told, tries = False, start_lock(place)
+    clock = time.monotonic()
+    while not answered():
+        lock = next(tries)
+        if not lock:
+            if not told and time.monotonic() - clock > 5:
+                told = True
+                say("another command is starting the guest, this one waits for the PC's answer")
+            continue
+        with lock:
+            lasts = functools.partial(gives_itself, lock)
+            if answered():
+                return
+            if pause := paused():  # it came between this command's last look and now
+                raise NotUsed(pause_line(pause), full=True)
+            refusal = None
+            try:
+                start_guest(options, version, lasts)
+            except NotUsed as error:
+                refusal = error
+            if os.fstat(lock.fileno()).st_nlink:  # not after another one took over
+                new = place.with_suffix(".%d" % os.getpid())
+                kind = {name: refusal and getattr(refusal, name) for name in ("full", "minutes", "off", "lasting")}
+                new.write_text(json.dumps({"at": time.time(), "version": version, "reason": refusal and str(refusal), **kind}))
+                os.replace(new, answer)
+            lock.truncate(0)
+            if refusal:
+                raise refusal
+            return
+
+
+def start_place():
+    name = "start-%s.lock" % id_of(config()["ssh"], config()["folder"])
+    with contextlib.suppress(OSError):
+        cache_folder().mkdir(mode=0o700, parents=True, exist_ok=True)
+        if os.access(cache_folder(), os.W_OK):
+            return cache_folder() / name
+    return runtime() / name
+
+
+def start_lock(place):
+    """Tries for the lock of whoever changes the guest on the PC: each time the open file, or None after a moment."""
+    hung = 0
+    while True:
+        lock = open(place, "a+")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # ends with the process, however that ends
+        except BlockingIOError:
+            hung = hung + 1 if is_over(lock) else 0
+            if hung > 5 and os.fstat(lock.fileno()).st_nlink:  # it stands still: the next one gets a new lock
+                place.unlink(missing_ok=True)
+            lock.close()
+            time.sleep(0.2)
+            yield None
+            continue
+        if not os.fstat(lock.fileno()).st_nlink:
+            lock.close()
+            continue
+        gives_itself(lock, STARTING_SECONDS)
+        yield lock
+
+
+def gives_itself(lock, seconds):
+    lock.truncate(0)
+    lock.write(str(time.time() + seconds))
+    lock.flush()
+
+
+def last_refusal():
+    """(seconds since then, the reason) when the last try to start the guest was refused in the last two minutes, or None."""
+    try:
+        last = json.loads(start_place().with_suffix(".json").read_text())
+        age = time.time() - last["at"]
+        return (int(age), str(last["reason"])) if last["reason"] and 0 <= age < 120 else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def is_over(lock):
+    """Whether the time is over that the command with this lock gave itself."""
+    lock.seek(0)
+    try:
+        return time.time() > float(lock.read())
+    except ValueError:  # it only just began
+        return time.time() > os.fstat(lock.fileno()).st_mtime + STARTING_SECONDS
+
+
+def start_guest(options, version, lasts=lambda seconds: None):
+    """lasts: is told how long the next step may take."""
     facts = seed_facts()
     layers = [item["name"] for item in facts["layers"].values()]
     work = facts.get("work", 0) if facts.get("version") == version else 0  # a --refresh may have ended since the caller read the version
@@ -1256,8 +1428,10 @@ def start_guest(options, version):
         say("the guest on the PC sleeps, starting it")
     if answer["status"] == "seed":
         upload = "%s-%d" % (version, os.getpid())
+        lasts(COPY_SECONDS + STARTING_SECONDS)
         copy(options, SEED / "key", "upload-%s.key" % upload)  # for the relay; the same one is on the boot CD
         copy(options, SEED / "seed.iso", "upload-%s.iso" % upload)
+        lasts(STARTING_SECONDS)
         answer = host(options, "up", version, upload, layers, work=work, timeout=UP_SECONDS)
     if answer["status"] == "running":
         return
@@ -1273,7 +1447,8 @@ def start_guest(options, version):
         "open": open_to_others(answer),
         "configuration": "the guest on the PC was made with other settings (pc-run --remove, then --setup)",
     }.get(answer["status"], "the PC could not start the guest (%s %s)" % (answer.get("detail"), answer.get("line"))),
-        full=answer["status"] in ("hold", "starting", "memory", "disk"), minutes=0 if answer["status"] == "disk" else 10,  # nothing frees a disk by itself
+        # A fault too: Windows refuses much for a moment, for example while another guest is being removed.
+        full=answer["status"] in ("hold", "starting", "memory", "disk", "error"), minutes=0 if answer["status"] == "disk" else 10,  # nothing frees a disk by itself
         lasting=answer["status"] in ("missing", "image", "open", "configuration"))
 
 
@@ -1486,6 +1661,7 @@ def connect(environment, tries):
     seconds, old, takes = 12, "", False
     deadline = time.monotonic() + 180
     while time.monotonic() < deadline:
+        since = time.time()
         guest = Guest(options)
         try:
             if guest.hello(seconds) == version:
@@ -1511,9 +1687,10 @@ def connect(environment, tries):
             time.sleep(2)
         except Lost:
             guest.close()
-            takes = False
-            start_guest(options, version)
+            takes, begun = False, time.monotonic()
+            start_once(options, version, since, "ahead" in tries)
             options = shared_connection()  # a new one, when the last one was given up
+            deadline += time.monotonic() - begun  # an upload may take minutes
             seconds = 60
         except BaseException:
             guest.close()
@@ -1700,6 +1877,232 @@ def bring(archive, top, pictures, wanted, whole=True, no_way_back=lambda name: "
             shutil.rmtree(stage, ignore_errors=True)
 
 
+# --- the owner's pause: a file on the PC, written there by a program such as Test Queue ------------------
+
+class OwnerPause(NamedTuple):
+    """The PC's owner needs it: no job starts. With stop those that run are cut at once and begin again later. The file can do no
+    more than that, and for 12 hours at most, whoever writes it."""
+    since: float
+    until: float
+    stop: bool
+    noticed: float
+
+
+def tray_time(value):
+    """UTC with up to seven digits after the second, as Windows writes it."""
+    found = re.fullmatch(r"([0-9]{4}(?:-[0-9]{2}){2}T[0-9]{2}(?::[0-9]{2}){2})(\.[0-9]{1,7})?Z", value) if isinstance(value, str) else None
+    if not found:
+        raise ValueError
+    return calendar.timegm(time.strptime(found[1], "%Y-%m-%dT%H:%M:%S")) + float(found[2] or 0)
+
+
+def tray_file(data, now):
+    """The pause in the file, or None. One without an end or with a later one ends 12 hours after its beginning."""
+    if len(data) > 1024:
+        return None
+    try:
+        note = json.loads(data)
+        if not isinstance(note, dict) or type(note.get("protocol")) is not int or note["protocol"] != 1:
+            return None
+        since = tray_time(note["since"])
+        limit = since + 12 * 3600
+        until = limit if note["until"] is None else min(limit, tray_time(note["until"]))
+        if since <= now + 300 and now < until and since < until:
+            return OwnerPause(since, until, note.get("stop") is True, now)
+    except (ValueError, KeyError, OverflowError, RecursionError):
+        pass
+    return None
+
+
+def read_tray():
+    """Bytes, including empty for a missing file. None means that we did not hear from the PC."""
+    remote = config()["pause_file"]
+    try:
+        with tempfile.TemporaryDirectory(prefix="pc-run-") as folder:
+            target = Path(folder) / "pause.json"
+            # Slowly: the file has under a kilobyte, and a huge one shall not fill the disk here before the time is over.
+            done = subprocess.run(["scp", "-l", "8000", *shared_connection(), "%s:%s" % (config()["ssh"], remote), str(target)], stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=7, env={**os.environ, "LC_ALL": "C"})
+            if not done.returncode:
+                with target.open("rb") as source:
+                    return source.read(1025)
+            if done.returncode == 1 and any(line.endswith((remote + ": No such file or directory").encode()) for line in done.stderr.splitlines()):
+                return b""
+    except (NotUsed, OSError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+def tray_note():
+    """(age of the last look in seconds, its pause)"""
+    try:
+        at, saved = json.loads((runtime() / "owner.json").read_text())
+        pause = OwnerPause(*saved) if saved else None
+        now = time.time()
+        if pause and not (type(pause.stop) is bool and now < pause.until <= pause.since + 12 * 3600
+                          and pause.since <= now + 300 and pause.noticed <= now):
+            return float("inf"), None  # it has run out since that look, and the file may hold a longer one by now
+        return now - at, pause
+    except (OSError, ValueError, TypeError, RecursionError):
+        return float("inf"), None
+
+
+OWNER_TRIES = 100  # a tenth of a second each. A look takes at most 7 seconds
+
+
+def owner_pause(seconds=15):
+    """The pause by a look that is not older than that. Only one caller refreshes it, also when the first jobs come together. When the
+    PC does not answer, what was known goes on."""
+    if not config()["pause_file"]:
+        return None
+    age, pause = tray_note()
+    if 0 <= age < seconds:
+        return pause
+    with (runtime() / "owner.lock").open("a") as lock:
+        for _ in range(OWNER_TRIES):
+            if exclusive(lock):
+                break
+            threading.Event().wait(0.1)
+        # Whoever has it for longer hangs or was stopped with Ctrl-Z. Then each looks for himself, or nobody would see a new pause.
+        age, pause = tray_note()
+        if 0 <= age < seconds:
+            return pause
+        at = time.time()
+        data = read_tray()
+        now = time.time()
+        if data is not None:
+            current = tray_file(data, now)
+            if current and pause and pause.until > now and current.since == pause.since:
+                current = current._replace(noticed=pause.noticed)
+            pause = current
+        elif pause and pause.until <= now:
+            pause = None
+        write_over(runtime() / "owner.json", json.dumps([at if now - at < 9 else now, pause]).encode())
+        return pause
+
+
+def exclusive(file):
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+
+
+WATCHER_SECONDS = 10  # so often a command looks whether the watcher still lives
+
+
+def start_watcher():
+    with (runtime() / "watch-pc.lock").open("a+") as lock:
+        if exclusive(lock):
+            subprocess.Popen([*PROGRAM, "--watch-owner"], start_new_session=True,
+                             stdin=lock, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/")
+
+
+@contextlib.contextmanager
+def watching_owner():
+    """While commands run, one process of their own looks at the file for all of them. It has no pipe to a command, so it can finish
+    turning off the guest after the last one has gone. It can also end before that, with the terminal or the service its first command
+    was started in: whoever still runs starts the next one."""
+    if not config()["pause_file"]:
+        yield
+        return
+    over = threading.Event()
+
+    def keep():
+        while not over.wait(WATCHER_SECONDS):
+            with contextlib.suppress(OSError):
+                start_watcher()
+
+    with (runtime() / "using-pc.lock").open("a") as users:
+        fcntl.flock(users, fcntl.LOCK_SH)
+        start_watcher()
+        threading.Thread(target=keep, daemon=True).start()
+        try:
+            yield
+        finally:
+            over.set()
+
+
+def guest_is_empty():
+    """Whether no job runs there, so that its memory can go back to the owner."""
+    guest = Guest(shared_connection())
+    try:
+        guest.hello(12)
+        guest.send(b"L")
+        kind, data = guest.receive()
+        return kind == b"L" and not json.loads(data)["running"]
+    except Lost:  # the relay ends the connection at once when no guest is there; but a connection can also just fail
+        answer = host(shared_connection(), "status")
+        return answer["status"] == "missing" or answer["status"] == "ok" and answer["state"] in ("Off", "Saved", "missing")
+    finally:
+        guest.close()
+
+
+def off_for_owner(pause):
+    """Whether the guest is off now. Not when the pause has just ended or changed."""
+    lock = next(start_lock(start_place()))
+    if not lock:  # a command is starting the guest: its jobs see the pause before they begin
+        return False
+    with lock:
+        if owner_pause(9) != pause:
+            return False
+        # The pause can end before a cut connection tells its job.
+        write_over(runtime() / "owner-cut", str(time.monotonic()).encode())
+        off = host(shared_connection(), "off")["status"] in ("ok", "missing")
+        lock.truncate(0)
+        return off
+
+
+def stop_for_owner(pause, empty_at):
+    """Time of the first empty answer, or None to start over. True once the guest is off."""
+    now = time.monotonic()
+    if not pause.stop:
+        if time.time() - pause.noticed < 25:  # a command that did not know of it may just be starting
+            return None
+        if empty_at is not None and now - empty_at < 5:
+            return empty_at
+        if not guest_is_empty():
+            return None
+        if empty_at is None:
+            return time.monotonic()
+    return True if off_for_owner(pause) else None
+
+
+def watch_owner(lock):
+    """The process of watching_owner. lock: its standard input, which says to the commands that it lives."""
+    last, empty_at = None, None
+    finished = runtime() / "owner-off"
+    with (runtime() / "using-pc.lock").open("a") as users:
+        while True:
+            pause = owner_pause(9)
+            if pause != last:
+                last, empty_at = pause, None
+                if pause and finished.exists() and finished.read_text() == str(pause.noticed):
+                    empty_at = True
+            if pause and empty_at is not True:
+                try:
+                    empty_at = stop_for_owner(pause, empty_at)
+                    if empty_at is True:
+                        finished.write_text(str(pause.noticed))
+                except (NotUsed, OSError, subprocess.TimeoutExpired, ValueError, KeyError):  # the PC does not answer now
+                    empty_at = None
+                    time.sleep(10)
+            if (not pause or empty_at is True) and exclusive(users):
+                # A new command cannot miss us leaving: it takes its shared lock before looking for a watcher.
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                return
+            time.sleep(1)
+
+
+def cut_for_owner(start):
+    """Whether the guest was turned off for the owner since then."""
+    try:
+        return start <= float((runtime() / "owner-cut").read_text()) <= time.monotonic()
+    except (OSError, ValueError):
+        return False
+
+
 # --- one job --------------------------------------------------------------------------------------------
 
 def origin(top):
@@ -1837,12 +2240,20 @@ def planned_pause():
         return None
 
 
-def paused():
+def own_pause():
     pause = planned_pause()
     return pause if pause and pause[0] <= time.time() else None
 
 
+def paused():
+    """The pause that holds jobs back now, of the PC's owner or by --pause here: the one that ends later."""
+    owner, own = owner_pause(), own_pause()
+    return owner if owner and (not own or owner.until >= own[1]) else own
+
+
 def pause_line(pause):
+    if isinstance(pause, OwnerPause):
+        return "the owner uses the PC until " + time.strftime("%H:%M", time.localtime(pause.until))
     return "pause %s to %s: %s" % (*(time.strftime("%H:%M", time.localtime(moment)) for moment in pause[:2]), pause[2])
 
 
@@ -1864,12 +2275,23 @@ def set_pause(minutes, at, reason):
     say(pause_line(planned_pause()))
 
 
-def wait_for_the_end_of(pause, place):
-    say("%s. This job waits and keeps its place" % pause_line(pause))
-    while paused():
+def wait_for_the_end_of(pause, place, urgent=""):
+    """Returns for how many seconds."""
+    told, began, owner = None, time.monotonic(), False
+    while pause:
+        owner |= isinstance(pause, OwnerPause)
+        if pause_line(pause) != told:
+            told = pause_line(pause)
+            say("%s. This job waits and keeps its place" % told)
         time.sleep(2)
+        pause = paused()
+    held = time.monotonic() - began
+    if owner:
+        say("the owner's pause is over")
     # They all come back now: in the order they had, and those that came during the pause after them.
-    time.sleep(0.4 * place if place else 15)
+    if not urgent:
+        time.sleep(0.4 * place if place else 15)
+    return held
 
 
 def leave_queue_at_pause(guest, state):
@@ -1892,9 +2314,15 @@ def run_job(options, top, snapshot, job, tries):
         kind, data = guest.receive()
         if kind == b"X":
             return finish(json.loads(data), None, options, top, job, clock, tries)
-        pack = snapshot.pack(json.loads(data)["have"], job["layer"])
+        with concurrent.futures.ThreadPoolExecutor(1) as worker:
+            building = worker.submit(snapshot.pack, json.loads(data)["have"], job["layer"])
+            while not concurrent.futures.wait([building], timeout=PACK_SECONDS).done:
+                guest.send(b"P")  # the guest gives up after five minutes of silence
+            pack = building.result()
         for start in range(0, len(pack), 256 * 1024):
             guest.send(b"P", pack[start:start + 256 * 1024])
+        if owner_pause():  # the guest may have taken minutes to start or to receive the pack
+            raise Lost
         guest.send(b"G")
         streams = {b"O": Clean(sys.stdout.buffer), b"E": Clean(sys.stderr.buffer)}
         with tempfile.TemporaryFile() as results:
@@ -1914,12 +2342,13 @@ def run_job(options, top, snapshot, job, tries):
                     raise Refused("the guest sends more output than it may", UNAVAILABLE)
                 if kind in streams:
                     streams[kind].write(data)
+                    tries["written"] = tries.get("written") or kind == b"O"
                 elif kind == b"Q":
                     news = json.loads(data)
                     held = renewal_of(news) if news.get("renewal") else ""
                     if news.get("second") and not tries.get("second"):
                         tries["second"] = True
-                        say("this clone has an urgent job already, so this one queues as usual: " + news["second"])
+                        say("this clone has such a job already, so this one queues as usual: " + news["second"])
                     if (news["place"], held) == place:
                         continue
                     if place is None:
@@ -1951,7 +2380,13 @@ def run_job(options, top, snapshot, job, tries):
 
 def finish(end, results, options, top, job, clock, tries):
     if "refused" in end:
-        if end.get("again"):  # an agent from before, soon to be renewed
+        if end.get("crowded"):  # the guest was full
+            say(end["refused"])
+            tries["least_mb"] = max(tries.get("least_mb", 0), end.get("memory_mb", 0))
+            tries["early"] = tries.get("early", 0) + ("before" not in job)  # while it was checked out or prepared
+            tries["cut"] = tries.get("cut", 0) + 1
+            raise Cut
+        if end.get("again"):
             raise Lost
         if end.get("disk"):  # the command did run, and may be one of those that fill it: not again by itself
             say(end["refused"])
@@ -1990,21 +2425,26 @@ def finish(end, results, options, top, job, clock, tries):
         if times["queue"] > 1:
             parts.append("%.0f s in the queue" % times["queue"])
         parts.append("%d MB memory" % end["memory_mb"])
-        # One that failed early says nothing about how long it takes.
+        short = end.get("short_s", 0)
+        if short >= SHORT:
+            parts.append("processors short for %d s" % short)
+        # One that failed early says nothing about how long it takes. Next time it may have all it wants.
         if end["code"] in (0, 137) or times["command"] >= 60:
-            remembered(job, [round(times["command"], 1), end["memory_mb"]])
+            wasted = 0 if end["code"] == 124 else short  # nobody knows how long one takes that its time limit ended
+            ran = max(0.1, times["command"] - wasted)
+            remembered(job, [round(ran, 1), end["memory_mb"], round((end.get("cpu_s") or 0) / max(0.1, times["command"] - short), 2)])
     if asked:
         parts.append("%d files brought back" % count)
     if job["get"] and not whole:
         parts.append("nothing of --get was changed here")
     if job.get("stayed"):  # a suite without some of its files can pass and say nothing about them
         parts.append("%d files of the project stayed here" % job["stayed"])
-    if tries["started"] > 1:
-        parts.append("attempt %d" % tries["started"])
+    if tries["started"] + tries.get("early", 0) > 1:
+        parts.append("attempt %d" % (tries["started"] + tries.get("early", 0)))
     say(" | ".join(parts))
     if options.verbose:
         say(json.dumps({**{key: round(value, 2) for key, value in times.items()}, "before": round(job["before"], 2)
-                        if "before" in job else None, "cpu_s": end.get("cpu_s")}))
+                        if "before" in job else None, "cpu_s": end.get("cpu_s"), "short_s": end.get("short_s")}))
     return code
 
 
@@ -2015,7 +2455,7 @@ def run(options, command):
     if project["ignored"]:
         say("\"send\" in .pc-run.json is ignored: only the installed environments.json frees a file that looks secret")
     env = {**project.get("env", {}), **variables(options)}
-    words = [command, options.urgent, str(project.get("prepare", "")), *env, *env.values(), inside(top, folder), *options.get]
+    words = [command, options.urgent, options.first, str(project.get("prepare", "")), *env, *env.values(), inside(top, folder), *options.get]
     if any(secret_in(word.encode("utf8", "surrogateescape")) for word in words):
         raise Refused("the command, the preparation, a variable, a path or the reason holds a key or token; none may travel to the PC")
     if options.pictures:
@@ -2035,7 +2475,7 @@ def run(options, command):
            "old_dependencies": options.old_deps, "clock": time.monotonic(), "layer": None}
     job["last"] = remembered(job)
     options.before = marks(top, job["get"])
-    with tempfile.TemporaryDirectory(prefix="pc-run-") as temp:
+    with tempfile.TemporaryDirectory(prefix="pc-run-") as temp, watching_owner():
         # The ssh connection takes its second while git reads the worktree.
         warm = threading.Thread(target=lambda: quiet_warm(), daemon=True)
         warm.start()
@@ -2068,25 +2508,47 @@ def run(options, command):
         while True:
             before, placed = tries["started"], tries.get("placed", 0)
             if pause := paused():
-                wait_for_the_end_of(pause, tries.get("place"))
+                held = wait_for_the_end_of(pause, tries.get("place"), options.urgent)
+                tries["held"] = tries.get("held", 0) + held
+                # A pause takes nothing of the time that a command waits for a PC that is off or full, or for a newer guest.
+                waiting = waiting and waiting + held
+                if "too_old" in tries:
+                    tries["too_old"] += held
+                continue
             try:
-                for attempt in range(3):
+                lost = 0
+                while lost < 3:
+                    tries["written"] = False
+                    starts, clock = tries["started"], time.monotonic()
                     try:
                         # Its age goes along: a command that has to start again does not stand behind all others.
                         # One that came second stays so in the next guest, or it could take the first one's place there.
-                        code = run_job(options, top, snapshot, {**job, "waited": min(int(time.monotonic() - began), 86400),
-                                                                "urgent": "" if tries.get("second") else options.urgent}, tries)
+                        code = run_job(options, top, snapshot, {**job, "waited": min(int(time.monotonic() - began), 86400), "held": min(int(tries.get("held", 0)), 86400),
+                                                                "least_mb": tries.get("least_mb", 0),
+                                                                "urgent": "" if tries.get("second") else options.urgent,
+                                                                "first": "" if tries.get("second") else options.first}, tries)
                         say_unknown(snapshot.unknown, options.verbose)  # again: who reads the end only must see what a test may have missed
                         return code
-                    except Lost:
+                    except Lost as reason:
                         # Safe to repeat: the job lived only in the guest, and results come at its end.
-                        if paused():
+                        if tries["written"]:  # for whoever reads the output only, and not what is said beside it
+                            print("\npc-run: the output above does not count, its run was cut off", flush=True)
+                        if paused() or cut_for_owner(clock):
+                            tries["started"] = starts
                             break
-                        if attempt < 2:
+                        if tries.get("cut", 0) >= 3:
+                            raise GivenUp("the guest had no memory left for this command, three times. It may need a time with fewer jobs, or "
+                                          "fewer things at once", lasting=True) from None
+                        lost += not isinstance(reason, Cut)
+                        if lost < 3:
                             say("starting again")
                 else:
                     raise NotUsed("the guest left three times")
+            except GivenUp:
+                raise
             except NotUsed as reason:
+                if owner_pause():
+                    continue
                 # The time counts from the first refusal, and anew when the command had a place in the queue since then, or had
                 # started and was cut: that five times at most.
                 if waiting is None or (tries["started"] <= 5 if tries["started"] > before else tries.get("placed", 0) > placed):
@@ -2103,22 +2565,32 @@ def run(options, command):
 
 
 def remembered(job, new=None):
-    """[seconds, MB] of the last run of a command in its folder: short ones pass long ones, large ones get room. Only hashes are kept. A lost or broken file costs nothing but this knowledge."""
-    file = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "pc-run/last.json"
-    key = hashlib.sha256("\0".join((job["project"], job["folder"], job["command"])).encode("utf8", "surrogateescape")).hexdigest()[:16]
+    """[seconds, MB, processors in use on average] of the last run of a command in its folder: short ones pass long ones, large
+    ones get room. Only hashes are kept. A lost or broken file costs nothing but this knowledge. For a new command it is
+    what the last one of the same shape took, but no less memory than for an unknown one: the wrong guess would cost others."""
+    file = cache_folder() / "last.json"
+    name_of = lambda *said: hashlib.sha256("\0".join((job["project"], job["folder"], *said)).encode("utf8", "surrogateescape")).hexdigest()[:16]
+    key, alike = name_of(job["command"]), shape(job["command"])
+    like = name_of("", alike) if alike else key
     try:
         known = json.loads(file.read_text())
         known.get(key)
     except (OSError, ValueError, AttributeError):
         known = {}
     if new is None:
-        return known.get(key)
-    known.pop(key, None)
-    known[key] = new  # the newest last, the oldest go
+        if key in known or like not in known:
+            return known.get(key)
+        with contextlib.suppress(TypeError, ValueError):  # a broken file
+            seconds, memory, *processors = known[like]
+            return [seconds, max(memory, UNKNOWN_MB), *processors]
+        return None
+    for name in (like, key):
+        known.pop(name, None)
+        known[name] = new  # the newest last, the oldest go
     try:
         file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile("w", dir=file.parent, delete=False) as out:
-            json.dump(dict(list(known.items())[-2000:]), out)
+            json.dump(dict(list(known.items())[-4000:]), out)
         os.replace(out.name, file)
     except OSError:
         pass
@@ -2237,14 +2709,29 @@ def show(line):
 
 
 def status():
+    if owner := owner_pause(9):
+        show(pause_line(owner) + "; no job starts until it ends")
     options = shared_connection()
+    if config()["pause_file"] and read_tray() is None:
+        show("the file %s on the PC cannot be read, so no pause of the PC's owner counts" % config()["pause_file"])
     answer = host(options, "status")
+    if answer["status"] not in ("ok", "missing"):  # Windows cannot list its guests while one of them is being removed
+        time.sleep(3)
+        answer = host(options, "status")
+    if answer["status"] == "missing":
+        raise NotUsed("the guest is not set up on the PC (pc-run --setup)", lasting=True)
+    if answer["status"] != "ok":
+        raise NotUsed("the PC could not say what it is doing, twice: %s in line %s of host.ps1" % (answer.get("detail"), answer.get("line")))
     reserved = " (but only %s GB of memory and page file not reserved)" % answer["commit"] if "commit" in answer else ""
     show("PC: %s GB memory free%s, %s GB disk free; other guests running: %s" % (
         answer.get("free"), reserved, answer.get("disk"), ", ".join(answer.get("others") or []) or "none"))
     show("%s guest: %s%s" % (config()["vm"], answer.get("state"), ", %s GB of memory" % answer["size"] if "size" in answer else ""))
     if pause := planned_pause():
         show(pause_line(pause))
+    for name, note in renewals().items():
+        show("the packages of %s could not be renewed: %s" % (name, note.get("why")))
+    if answer.get("state") != "Running" and (refusal := last_refusal()):
+        show("a command that wanted the guest was told %d s ago: %s" % refusal)
     if answer.get("state") == "Running":
         guest = Guest(options)
         try:
@@ -2253,12 +2740,15 @@ def status():
             hello = json.loads(guest.receive()[1])
             if "refused" in hello:
                 raise NotUsed(hello["refused"])
-            show("jobs: %d running (at most %d, %s processors for them now), %d waiting" % (
-                len(hello["running"]), hello["slots"], hello.get("processors", "?"), hello["waiting"]))
+            share, for_new = hello.get("processors", "?"), hello.get("for_new")
+            show("jobs: %d running (at most %d, %s processors for them now%s), %d waiting" % (
+                len(hello["running"]), hello["slots"], share, ", %s for new ones" % for_new if for_new not in (None, share) else "", hello["waiting"]))
             if hello.get("renewal"):
                 show(renewal_of(hello))
             elif hello.get("wish"):
                 show("the guest wants to restart for a newer version: when all running jobs end within 2 minutes")
+            if hello.get("why"):
+                show("the next one waits: " + str(hello["why"]))
             for line in hello["running"]:
                 show("  running  " + line)
             for place, line in enumerate(hello.get("queued", []), 1):
@@ -2343,6 +2833,11 @@ def settings_digest(settings):
 
 def refresh():
     """Build the guest's boot image. When an environment has a base, this runs in a clone of its repository."""
+    with only_one():
+        make_seed()
+
+
+def make_seed():
     sys.path.insert(0, str(HERE))
     import seed_iso
     known, commit, image = environments(), None, None
@@ -2368,8 +2863,8 @@ def refresh():
         seed_iso.create_image(seed, Path(temp) / "seed.iso", tuple(sorted(path.name for path in seed.iterdir())))
         shutil.copyfile(Path(temp) / "seed.iso", SEED / "seed.iso.new")
         os.replace(SEED / "seed.iso.new", SEED / "seed.iso")
-        (SEED / "seed.json").write_text(json.dumps({"version": version, "commit": commit, "image": image, "layers": layers, "ids": ids, "settings": content,
-                                                    "work": WORK_DISK}) + "\n")
+        write_over(SEED / "seed.json", (json.dumps({"version": version, "commit": commit, "image": image, "layers": layers, "ids": ids, "settings": content,
+                                                    "work": WORK_DISK}) + "\n").encode())
     say("seed %s%s, %d MB" % (version, " from main " + commit[:9] if commit else "", (SEED / "seed.iso").stat().st_size // 1024**2))
 
 
@@ -2425,15 +2920,16 @@ def build_layer(name, revision):
                                               if not revision and all(snapshot.item(path, snapshot.commit("HEAD")) for path in absent) else
                                               ". Commit it, or correct \"inputs\" of %s in %s" % (name, CONFIG / "environments.json")))
         read = [*inputs, *project["layer"]["reads"]]  # what the recipe also reads, without making the packages old
-        files = given_files(snapshot, tree, read, patches=(project["layer"]["recipe"] or name) in RECIPES, left=(left := []))
+        files = given_files(snapshot, tree, read, patches=project["layer"]["recipe"] in RECIPES, left=(left := []))
         if left:
             say("of a folder that the entry names this recipe gets only the .patch and .diff files. %d more do not go into the build, and packages that need them will be missing. "
                 "Name each one that is needed in \"reads\" of %s in %s: %s" % (len(left), name, CONFIG / "environments.json", ", ".join(map(name_of, sorted(left)[:8])) + (" and more" if len(left) > 8 else "")))
         say("beside the packages the layer holds all %d files of %s, and they go to the PC with it" % (
             len(files_of(snapshot, tree)), commit[:9] if revision == commit else "%s %s" % (revision or "main", commit[:9])))
+        hosts = way_out_of_a_build(top, name, project, snapshot, commit, inputs, files)
         try:
-            image, known = layer.build(name, project["layer"]["recipe"] or name, Path(config()["layer_folder"]).expanduser() / name, tree, commit, snapshot.pack([]), inputs, files,
-                                       config()["home"], [path for path, _, _ in files if path in read])
+            image, known = layer.build(name, project["layer"]["recipe"], Path(config()["layer_folder"]).expanduser() / name, tree, commit, snapshot.pack([]), inputs, files,
+                                       config()["home"], [path for path, _, _ in files if path in read], project["layer"]["mounts"], hosts, config()["build_local"], config()["build_proxy"])
         except layer.Failed as error:
             raise NotUsed("the layer was not built: %s" % error) from error
     known.update(rules=layer_rules(project), repository=repository(top))
@@ -2445,7 +2941,11 @@ def make_layer(name, revision):
     """Build a project's layer and put it on the PC. The guest learns of it with the next --refresh."""
     if problem := miss_builder():
         raise NotUsed("%s: %s" % problem, lasting=True)
-    image, known = build_layer(name, revision)
+    with only_one():
+        put_layer(name, *build_layer(name, revision))
+
+
+def put_layer(name, image, known):
     options = shared_connection()
     upload = "%s-%d" % (name, os.getpid())
     try:
@@ -2457,10 +2957,139 @@ def make_layer(name, revision):
     answer = host(options, "layer", upload=upload, layers=[known["name"]], digest=known["sha256"], timeout=300)
     if answer["status"] != "ok":
         raise NotUsed("the PC did not take the layer: %s" % (open_to_others(answer) if answer["status"] == "open" else answer))
-    LAYERS.mkdir(exist_ok=True)
     (LAYERS / (name + ".json.new")).write_text(json.dumps(known) + "\n")
     os.replace(LAYERS / (name + ".json.new"), LAYERS / (name + ".json"))
     say("the packages of %s are on the PC; pc-run --refresh makes the guest use them" % name)
+
+
+@contextlib.contextmanager
+def only_one():
+    """The commands that write layers and the boot CD one after the other: a person's and those of --renew."""
+    LAYERS.mkdir(exist_ok=True)
+    with open(LAYERS / "lock", "w") as lock:
+        for attempt in itertools.count():
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if not attempt:
+                    say("another command makes packages or the boot CD now, this one waits for it")
+                time.sleep(1)
+        yield
+
+
+# --- packages: what a lock file installs, and the yes to it ---------------------------------------------
+
+def reader_of_locks():
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import locks
+    return locks
+
+
+def look_at_packages(layer, commit, inputs, files):
+    """What the lock files of that commit install, by the entry's layer: (for a comparison with the yes, to show). Refuses what has no sum."""
+    locks = reader_of_locks()
+    try:
+        return locks.agreement(layer, commit, inputs, {path: data for path, _, data in files})
+    except locks.Bad as reason:
+        raise Refused("nothing can be installed from the lock files as they are. %s" % one_line(str(reason)) + (
+            "" if isinstance(reason, locks.Unread) else ". When it has to be so, a recipe of your own is the way: %s" % GUIDE)) from None
+
+
+def noted_yes(name):
+    try:
+        return json.loads((CONFIG / AGREED).read_text()).get(name)
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return None
+
+
+def note_yes(name, about):
+    """about: what the yes was about, or nothing to take it away."""
+    CONFIG.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder = os.open(CONFIG, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX)
+        try:
+            known = dict(json.loads((CONFIG / AGREED).read_text()))
+        except (OSError, ValueError, TypeError, RecursionError):
+            known = {}
+        known.pop(name, None)
+        write_over(CONFIG / AGREED, (json.dumps({**known, **({name: about} if about else {})}, indent=2) + "\n").encode())
+    finally:
+        os.close(folder)
+
+
+def on_main(snapshot, commit):
+    try:
+        return snapshot.git("merge-base", commit, snapshot.main(), check=False).decode().strip() == commit
+    except Refused:  # there is no main
+        return False
+
+
+def is_older(snapshot, commit, name):
+    """Whether that commit lies before the one that the packages of a project were built from last, or the clone does not know that one."""
+    built = built_layer(name)
+    if not built or commit == built["commit"]:
+        return False
+    if not snapshot.git("rev-parse", "--verify", "-q", built["commit"] + "^{commit}", check=False).strip():
+        return True
+    return snapshot.git("merge-base", commit, built["commit"], check=False).decode().strip() == commit
+
+
+def why_ask(snapshot, name, now):
+    """Why a person has to say yes before these packages are built, or nothing."""
+    return reader_of_locks().asks_again(noted_yes(name), now, first=not built_layer(name), main=on_main(snapshot, now["commit"]), older=is_older(snapshot, now["commit"], name))
+
+
+def tell_packages(name, layer, now, packages):
+    """What would be installed, from where, and what a yes covers later on."""
+    locks = reader_of_locks()
+    tell("INSTALLS now, and again when these files change:")
+    for path, (names, places) in packages.items():
+        tell("  %d packages by %s from %s, out of %s" % (len(names), layer["recipe"], name_of(path), ", ".join(sorted(places)) or "nowhere"))
+    for place in sorted(locks.FOR_EVERYBODY & set(now["hosts"])):
+        tell("  %s: everybody can publish there, the yes covers all of it." % place)
+    tell("Each has its sum in that file, or is listed there as part of another one's archive, and one with another content is refused. They are put together here in a container that gets only the files named in the entry, by the recipe %s. It reaches nothing of "
+         "this machine or your network, and of the internet only %s. Install scripts are turned off." % (
+             recipe_file(layer["recipe"]), ", ".join(sorted(locks.way_out(layer["recipe"], now["hosts"])))))
+    tell("Later builds take whatever the lock files then name from these places, also packages that are not there today, without asking. Another place or kind of file asks again, and so does "
+         "a commit that is not on main or an older one.")
+
+
+def is_ours(recipe):
+    """Whether it comes with pc-run, and no file of the user stands in for a part of it."""
+    return recipe in RECIPES and all(path.parent == HERE / "layers" for path in layer_tools().recipe_files(recipe))
+
+
+def recipe_file(recipe):
+    return next(path for path in layer_tools().recipe_files(recipe) if path.name == recipe + ".sh")
+
+
+def way_out_of_a_build(top, name, project, snapshot, commit, inputs, files):
+    """The hosts that the build of this layer may reach, or None for all public ones. For a recipe that comes with pc-run it reads the
+    lock files and asks when no yes covers them."""
+    layer = project["layer"]
+    if layer["recipe"] not in RECIPES:  # a person wrote that recipe
+        if noted_yes(name):  # it was given for another recipe, and shall not count again when that one comes back
+            note_yes(name, None)
+        if config()["build_proxy"] and not layer["hosts"]:
+            raise Refused('behind "build_proxy" the layer of %s needs "hosts", the list of those that its recipe fetches from' % name)
+        return layer["hosts"] or None
+    now, packages = look_at_packages(layer, commit, inputs, files)
+    if reasons := why_ask(snapshot, name, now):
+        if not at_a_terminal():
+            raise Refused("the packages of %s need a yes: %s. Nothing was built. At a terminal: cd %s && pc-run --layer %s --from %s" % (
+                name, "; ".join(reasons), shlex.quote(str(top)), name, commit))
+        tell()
+        tell("The packages of %s need a yes: %s." % (name, "; ".join(reasons)))
+        tell_packages(name, layer, now, packages)
+        if ask("Type yes to build them here and to send them, with all files of commit %s, to the PC:" % commit[:9]) != "yes":
+            raise Refused("without a yes nothing was built")
+        note_yes(name, {**now, "clone": str(top)})
+    elif at_a_terminal() and noted_yes(name).get("clone") != str(top):  # --renew works in the clone of the last person
+        note_yes(name, {**noted_yes(name), "clone": str(top)})
+    return sorted(reader_of_locks().way_out(layer["recipe"], now["hosts"]))
 
 
 def setup():
@@ -2599,6 +3228,8 @@ def miss_builder():
     version = re.search(r"version (\d+)\.(\d+)", text + errors)
     if code == 127 or not shutil.which("unsquashfs") or version and (int(version[1]), int(version[2])) < (4, 5):
         return "mksquashfs 4.5 or later is not here", "sudo apt-get install squashfs-tools"
+    if not shutil.which("ip"):
+        return "ip is not here, and without it a build cannot be kept away from this machine", "sudo apt-get install iproute2"
 
 
 def layer_tools():
@@ -2616,9 +3247,11 @@ def miss_layers():
     layer = layer_tools()
     for name in wanted:
         try:
-            layer.recipe_files(environments()[name]["layer"]["recipe"] or name)
+            layer.recipe_files(environments()[name]["layer"]["recipe"])
         except layer.Failed as error:
             return str(error), "write it: %s has examples" % GUIDE
+        if lacking := reader_of_locks().lacks(environments()[name]["layer"]["recipe"]):
+            return "the lock file of %s cannot be read here" % name, lacking
         if not built_layer(name):
             return "the packages of %s are not on the PC yet" % name, "pc-run --layer %s   in that project" % name
 
@@ -2965,6 +3598,15 @@ def package_choices(snapshot):
         if not all(map(re.compile(r"[A-Za-z0-9_.@+/ -]+").fullmatch, inputs + reads)) or not paths(inputs + reads):
             remarks.append("%s: a file that its recipe needs has a name with unusual signs, so the entry has to be written by hand" % name_of(inputs[0]))
             continue
+        try:
+            wanted = [name for name in [*inputs, *reads] if name in files]
+            reader_of_locks().of_entry(recipe, inputs, {name: snapshot.git("cat-file", "blob", snapshot.tree + ":" + name) for name in wanted})
+        except reader_of_locks().Unread as reason:
+            remarks.append("%s cannot be read here. %s" % (name_of(inputs[0]), reason))
+            continue
+        except reader_of_locks().Bad as reason:
+            remarks.append("nothing can be installed from it as it is, %s. A recipe of your own can: %s" % (reason, GUIDE))
+            continue
         choices.append(("packages by %s from %s" % (recipe, " and ".join(map(name_of, inputs))),
                         {"recipe": recipe, "inputs": inputs, **({"reads": reads} if reads else {}), **({"mounts": RECIPES[recipe]} if RECIPES[recipe] else {})}, folder))
     return choices, remarks
@@ -3030,13 +3672,41 @@ def tell_entry(name, entry):
         tell("  " + line)
 
 
-def tell_recipe(recipe):
-    path = next(path for path in layer_tools().recipe_files(recipe) if path.name == recipe + ".sh")
-    tell("Its recipe is %s. It runs here in a container that gets only the files named in the entry:" % path)
-    for line in path.read_text(errors="replace").splitlines():
-        tell("  | " + line)
-    tell("That container reaches the internet, your local network, and what this machine itself offers on the network. Install scripts are turned off, but code of the packages "
-         "may still run in it. Rules for the firewall: %s" % GUIDE)
+def commit_for_packages(snapshot, layer, wanted):
+    """(commit, what it goes by): the one whose files go with the packages. Main when it has their lock files, else the last commit of
+    this branch, and no commit when that has none either."""
+    has = lambda revision: all(snapshot.item(path, snapshot.commit(revision)) for path in layer["inputs"])
+    try:
+        main = snapshot.main()
+    except Refused:
+        main = ""
+    revision = wanted or ("" if main and has(main) else "HEAD")
+    if not has(revision or main):
+        return "", revision
+    # Its id from here on: while the question stands, a git fetch or a commit can move the name to other files.
+    return snapshot.git("rev-parse", "--verify", (revision or main) + "^{commit}").decode().strip(), revision
+
+
+def later_layer(name, revision):
+    return "pc-run --layer %s%s, then pc-run --refresh" % (name, " --from " + revision if revision else "")
+
+
+def packages_to_come(top, folders, snapshot, project, going, options):
+    """Shows what the build of a new entry would install. Returns the commit for it and what a yes is about, or nothing when it comes later."""
+    name, layer = project["environment"], project["layer"]
+    commit, revision = commit_for_packages(snapshot, layer, options.revision)
+    if commit and revision:  # main was shown already
+        tell_layer(top, next(folders), {**project, "environment": "", "layer": None}, snapshot.verdicts, going, argparse.Namespace(revision=commit, verbose=options.verbose), revision)
+    tell()
+    if commit:
+        clean, _ = layer_snapshot(top, next(folders), project, commit, snapshot.verdicts)
+        inputs = {path: clean.input_id(path) for path in layer["inputs"]}
+        if all(inputs.values()):
+            now, packages = look_at_packages(layer, commit, inputs, given_files(clean, clean.tree, [*inputs, *layer["reads"]], patches=True, left=[]))
+            tell_packages(name, layer, now, packages)
+            return commit, now
+    tell("Its packages come later: %s is not in a commit yet. After that: %s" % (", ".join(layer["inputs"]), later_layer(name, revision)))
+    return "", None
 
 
 def connect_project(options):
@@ -3113,11 +3783,14 @@ def connect_project(options):
             entry = choices[int(answer) - 1][1]
             tell("This would be new in %s:" % (CONFIG / "environments.json"))
         tell_entry(name, entry)
+        commit = about = None
         if entry.get("layer"):
-            tell_recipe(entry["layer"]["recipe"] or name)
+            layer = checked(entry["layer"], LAYER_KEYS, "the layer")
+            commit, about = packages_to_come(top, folders, snapshot, plain_project(environment=name, layer=layer), going, options)
     tell_own_file(top, name)
     tell("A yes holds for every branch, worktree and clone of %s on this account, for files that come later, and for every program here that can start pc-run." % mine)
-    if ask("Type yes to write it; anything else leaves all as it is:") != "yes":
+    more = ", to build these packages here and to send them, with all files of commit %s, to the PC" % commit[:9] if about else ""
+    if ask("Type yes to write it%s; anything else leaves all as it is:" % more) != "yes":
         tell("Nothing was written.")
         return 0
     if name in known:
@@ -3125,38 +3798,40 @@ def connect_project(options):
     else:
         backup = change_environments(lambda data: data.update({name: entry}), seen)
     tell("Written.%s" % (" The file from before: %s" % backup if backup else ""))
+    if about:
+        note_yes(name, {**about, "clone": str(top)})
+        options.revision = commit
     return offer_layer(top, configuration(top), options)
 
 
 def offer_layer(top, project, options):
-    """The second question: to build the packages and send them. Then the guest learns of the entry."""
+    """What follows on the yes: the packages, and the guest learns of the entry. Where one of these steps failed, the next --connect goes on
+    from there, and asks only for what no yes covers."""
     name, layer = project["environment"], project["layer"]
     if layer and not built_layer(name):
         with tempfile.TemporaryDirectory(prefix="pc-run-") as temp:
             snapshot = Snapshot(top, temp, project["send"], strict=True, keep=project["keep"], notes=False)
-            has = lambda revision: all(snapshot.item(path, snapshot.commit(revision)) for path in layer["inputs"])
-            try:
-                main = snapshot.main()
-            except Refused:
-                main = ""
-            revision = options.revision or ("" if main and has(main) else "HEAD")
-            later = "pc-run --layer %s%s, then pc-run --refresh" % (name, " --from " + revision if revision else "")
-            if not has(revision or main):
+            commit, revision = commit_for_packages(snapshot, layer, options.revision)
+            later = later_layer(name, revision)
+            if not commit:
                 tell("Its packages come later: %s is not in a commit yet. After that: %s" % (", ".join(layer["inputs"]), later))
                 return 0
-            folder = Path(temp) / "layer"
-            folder.mkdir()
-            # Its id from here on: while the question stands, a git fetch or a commit can move the name to other files.
-            options.revision = main if not revision else snapshot.git("rev-parse", "--verify", revision + "^{commit}").decode().strip()
-            tell_layer(top, folder, project, None, None, options, revision or "main")
+            covered = layer["recipe"] in RECIPES and (noted_yes(name) or {}).get("commit") == commit
+            if not covered:
+                folder = Path(temp) / "layer"
+                folder.mkdir()
+                options.revision = commit
+                tell_layer(top, folder, project, None, None, options, revision or "main")
         if problem := miss_builder():
             tell("Its packages cannot be put together yet. %s: %s" % problem)
             tell("After that: " + later)
             return 0
-        if not at_a_terminal() or ask("Type yes to build the packages here now and to send them, with these files, to the PC:") != "yes":
+        # With a recipe that comes with pc-run the build itself asks, and shows what it installs.
+        if not covered and (not at_a_terminal() or layer["recipe"] not in RECIPES and ask(
+                "Type yes to build the packages here now and to send them, with these files, to the PC:") != "yes"):
             tell("Not now. Later: " + later)
             return 0
-        make_layer(name, options.revision)
+        make_layer(name, commit)
     if not at_a_terminal() and (problem := miss_refresh()):
         tell("%s: %s" % problem)
         return 0
@@ -3216,6 +3891,8 @@ def forget(name):
         return 0
     if name in known:
         tell("The entry is gone. The file from before: %s" % change_environments(lambda data: data.pop(name), seen))
+    if noted_yes(name):
+        note_yes(name, None)
     left = host(options, "forget", forget=name).get("left", ["unknown"]) if there else []
     for path in here:
         if path == broken:
@@ -3257,6 +3934,82 @@ def forget_repository(name, known, seen):
     return 0
 
 
+# --- renewal: a timer calls --renew -----------------------------------------------------------------------
+
+RENEW_AGAIN = 30 * 60, 6 * 3600  # seconds after the first failure of a commit, and after every later one
+RENEW_SECONDS = 3 * 3600  # of one build with its way to the PC
+
+
+def renew():
+    """One round, which asks nobody: makes the packages of each project anew whose lock files on main are others than the ones they were
+    made from. Whatever goes wrong, the PC keeps the packages it has, and --status says why."""
+    if pause := paused():
+        say(pause_line(pause) + ". The packages are looked at afterwards")
+        return
+    known = environments()
+    if base_environment(known):
+        raise Refused("--renew cannot work beside an entry with a base, because its --refresh needs a clone of that repository")
+    notes = renewals()
+    for name in [name for name, item in known.items() if item.get("layer") and is_ours(item["layer"]["recipe"]) and built_layer(name) and (noted_yes(name) or {}).get("clone")]:
+        try:
+            renew_one(name, Path(noted_yes(name)["clone"]), notes)
+        except (NotUsed, Refused, OSError, subprocess.SubprocessError) as reason:
+            notes[name] = {**notes.get(name, {}), "why": one_line(str(reason))[:400]}
+        say("%s: %s" % (name, notes.get(name, {}).get("why") or "its packages are those of main"))
+        write_over(LAYERS / "renewal", json.dumps({name: note for name, note in notes.items() if name in known and note}).encode())
+    if any(item["name"] != (built_layer(name) or item)["name"] for name, item in seed_facts()["layers"].items()):
+        refresh()
+
+
+def renewals():
+    """{name: what went wrong in the last try to renew its packages}"""
+    try:
+        return dict(json.loads((LAYERS / "renewal").read_text()))
+    except (OSError, ValueError, TypeError, RecursionError):
+        return {}
+
+
+def renew_one(name, top, notes):
+    if not top.is_dir():
+        raise NotUsed("its clone %s is gone. pc-run --layer %s in another one names that" % (top, name))
+    fetch_main(top)
+    project = configuration(top)
+    with tempfile.TemporaryDirectory(prefix="pc-run-") as temp:
+        snapshot = Snapshot(top, temp, project["send"], strict=True, keep=project["keep"], notes=False)
+        commit = snapshot.main()
+        snapshot.tree = snapshot.commit(commit)
+        same = all(snapshot.input_id(path) == item for path, item in built_layer(name)["inputs"].items())
+    if same:
+        notes.pop(name, None)
+        return
+    before = notes.get(name, {})
+    count = before.get("count", 0) if before.get("commit") == commit else 0
+    if count and time.time() < before["next"]:
+        return
+    host(shared_connection(), "status")  # a PC that is off ends this before the work
+    done = subprocess.run([*PROGRAM, "--layer", name, "--from", commit], cwd=top, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=RENEW_SECONDS)
+    if done.returncode == 0:
+        notes.pop(name, None)
+        return
+    said = [line for line in done.stdout.decode("utf8", "replace").splitlines() if line.startswith("pc-run: ")] or ["pc-run: no word"]
+    notes[name] = {"commit": commit, "count": count + 1, "next": time.time() + RENEW_AGAIN[min(count, 1)], "why": one_line(said[-1][8:])[:400]}
+
+
+def fetch_main(top):
+    """Brings the main branch of a connected clone, and no other. Nothing can ask for a password."""
+    git = lambda *words, **options: subprocess.run([*GIT, "-C", str(top), *words], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+                                                   env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true", "SSH_ASKPASS_REQUIRE": "never"}, **options)
+    there = next((name for name in MAINS if git("rev-parse", "-q", "--verify", name + "^{commit}", timeout=60).returncode == 0), "")
+    if there.endswith("/HEAD"):
+        there = git("symbolic-ref", there, timeout=60).stdout.decode().strip()
+    if not there.startswith("refs/remotes/origin/"):
+        raise NotUsed("the clone %s has no main of its origin" % top)
+    branch = there[len("refs/remotes/origin/"):]
+    done = git("fetch", "-q", "--no-tags", "--no-recurse-submodules", "origin", "+refs/heads/%s:%s" % (branch, there), timeout=600)
+    if done.returncode:
+        raise NotUsed("git cannot fetch %s: %s" % (branch, one_line(done.stderr.decode("utf8", "replace").strip()[-300:])))
+
+
 def renew_guest():
     """--refresh, when something changed for the guest. Returns whether it knows all now."""
     if not miss_refresh():
@@ -3293,6 +4046,34 @@ def simple_commands(words, folder):
                     part = []
             return
     yield words, folder
+
+
+# They bring something along or trim the output, and say nothing about how long the rest takes.
+BESIDES = {":", "base64", "cat", "cd", "cut", "echo", "export", "grep", "head", "ls", "mkdir", "printf", "rm", "sed", "set", "sort", "tail", "tar",
+           "tee", "true", "wc"}
+
+
+# Only a part of the tests or packages, or all of them: another command, with another time.
+NARROWS = {"-t", "-k", "-g", "-F", "--filter", "--only", "--grep", "--project", "--shard", "--testNamePattern", "--test-name-pattern",
+           "--changed", "--all"}
+
+
+def shape(command):
+    """The programs, files and names in a command, their folder and what narrows them, without its other options, numbers and
+    redirections: agents seldom send the same test twice with the same text. A quoted command after "--"
+    counts whole. Nothing when they say too little, as for a script on the command line."""
+    said, enough = [], False
+    try:
+        for words, folder in simple_commands(["bash", "-c", command], ""):
+            kept = [word for before, word in zip(["", *words], words) if not re.search("[<>]", before) and (
+                before in NARROWS or word.split("=", 1)[0] in NARROWS or before == "--" and " " in word
+                or re.fullmatch(r"[A-Za-z@./:][\w@./:+-]{0,99}", word))]
+            if kept and kept[0] not in BESIDES:
+                said.append("\2".join([os.path.normpath(folder) if folder else "", *kept]))
+                enough = enough or len(kept) > 1
+    except ValueError:  # an open quote, or a script that is no shell's
+        return None
+    return "\1".join(said) if enough else None
 
 
 def is_heavy(words):
@@ -3333,10 +4114,26 @@ class Arguments(argparse.ArgumentParser):
         raise Refused("%s (pc-run --help)" % message)
 
 
+def end_at_sigterm():
+    """With the exit code of the signal, and after the folder with the project's files is gone."""
+    def once_more(fault):  # Python throws an exit away that comes while it runs a finalizer, and pc-run would go on
+        if fault.exc_type is SystemExit:
+            signal.setitimer(signal.ITIMER_REAL, 0.05)
+        else:
+            sys.__unraisablehook__(fault)
+
+    for number in (signal.SIGTERM, signal.SIGALRM):
+        signal.signal(number, lambda *_: sys.exit(143))
+    sys.unraisablehook = once_more
+
+
 def main(argv):
     # A hook's GIT_DIR would name one repository while the files of another one travel.
     for name in [name for name in os.environ if name.startswith("GIT_")]:
         del os.environ[name]
+    if argv == ["--watch-owner"]:  # started by watching_owner, with the lock as its input
+        watch_owner(sys.stdin)
+        return 0
     if argv in (["-h"], ["--help"], []):
         print(__doc__.strip())
         return 0 if argv else 2
@@ -3349,7 +4146,8 @@ def main(argv):
     parser.add_argument("--pause", type=int)
     parser.add_argument("--at")
     parser.add_argument("--urgent")
-    for name in ("--here", "--old-deps", "--resume", "--status", "--look", "--check", "--verbose", "--setup", "--refresh", "--off", "--remove", "--belongs"):
+    parser.add_argument("--first")
+    for name in ("--here", "--old-deps", "--resume", "--status", "--look", "--check", "--verbose", "--setup", "--refresh", "--renew", "--off", "--remove", "--belongs"):
         parser.add_argument(name, action="store_true")
     parser.add_argument("--connect", nargs="?", const="")
     parser.add_argument("--forget")
@@ -3358,7 +4156,7 @@ def main(argv):
     parser.add_argument("command", nargs=argparse.REMAINDER)
     options = parser.parse_args(argv)
     options.started = time.monotonic()
-    for name, action in (("status", status), ("check", check), ("setup", setup), ("refresh", refresh)):
+    for name, action in (("status", status), ("check", check), ("setup", setup), ("refresh", refresh), ("renew", renew)):
         if getattr(options, name):
             return action() or 0
     if options.look:
@@ -3377,6 +4175,8 @@ def main(argv):
         return 0
     if options.resume:
         PAUSE.unlink(missing_ok=True)
+        if owner := owner_pause():
+            say(pause_line(owner) + ". That pause ends on the PC, in the program that made it")
         return 0
     if not words:
         parser.error("no command")
@@ -3384,9 +4184,13 @@ def main(argv):
         return 0 if belongs_on_pc(words, os.getcwd()) else 1
     command = words[0] if len(words) == 1 else shlex.join(words)
     # Without the "--" a forgotten reason would take the first word of the command for it.
-    if options.urgent is not None and (options.command[:1] != ["--"] or not 0 < len(options.urgent.strip()) <= 80):
-        parser.error('it is: pc-run --urgent "<the fault, at most 80 characters>" -- <command>')
-    options.urgent = (options.urgent or "").strip()
+    for way, what in (("urgent", "the fault"), ("first", "what waits for it")):
+        said = getattr(options, way)
+        if said is not None and (options.command[:1] != ["--"] or not 0 < len(said.strip()) <= 80):
+            parser.error('it is: pc-run --%s "<%s, at most 80 characters>" -- <command>' % (way, what))
+        setattr(options, way, (said or "").strip())
+    if options.urgent and options.first:
+        parser.error("--urgent or --first, not both")
     if not 1 <= options.minutes <= 60:
         parser.error("--minutes takes 1 to 60")
     if options.here:
@@ -3401,7 +4205,7 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    end_at_sigterm()
     try:
         sys.exit(main(sys.argv[1:]))
     except NotUsed as reason:
