@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a minor version may change settings; it is then said here, with what to do.
 
+## 0.3.1 - 2026-12-28
+
+Update: `git pull`, `./install.sh`, then `pc-run --refresh`. Your settings and the packages on the PC stay.
+
+- **Running jobs share the processors equally**, however many threads each has, and stay on as many processors as they may use together. Beside a job with eight busy threads a job with one took 2.7 times as long as alone, when the PC left them 3 of 12 processors. Now it takes 1.25 times as long, and the busy one gets no less done.
+
 ## 0.3.0 - 2026-12-28
 
 Update: `git pull`, `./install.sh`, then `pc-run --setup` and `pc-run --refresh`. The system image, your settings and the packages on the PC stay.

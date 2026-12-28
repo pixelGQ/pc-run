@@ -1777,6 +1777,14 @@ class QueueTest(Case):
             guest.doubt()  # no word for 16 seconds
         self.assertEqual(said, ["CPUQuota=1200%", "CPUQuota=500%", "CPUQuota=150%", "CPUQuota=400%", "CPUQuota=150%"])
 
+    def test_the_jobs_stay_on_as_many_processors_as_they_may_use(self):
+        said = []
+        with unittest.mock.patch.object(agent.subprocess, "run", lambda argv, **_: said.append(argv[4:])):
+            for share in (1.5, 3, 11.5, 12):
+                agent.share_of_all(share, 12)
+        self.assertEqual(said, [["AllowedCPUs=0-1", "CPUQuota=150%"], ["AllowedCPUs=0-2", "CPUQuota=300%"],
+                                ["AllowedCPUs=0-11", "CPUQuota=1150%"], ["AllowedCPUs=", "CPUQuota=1200%"]])
+
     def test_the_jobs_never_count_more_processors_than_the_guest_has(self):
         guest = agent.Guest({"slots": 1, "quick_slots": 0, "processors": 12, "cpu_alone": [14, 4], "cpu_beside": [13, 1.5]})
         with unittest.mock.patch.multiple(agent, cpu_seconds=lambda: 0.0, log=lambda *_: None), unittest.mock.patch.object(agent.subprocess, "run"):
@@ -4734,6 +4742,7 @@ class JobTest(Case):
         self.assertEqual(properties["ProtectSystem"], "strict")
         self.assertIn("/srv %s:ro " % agent.SEED, properties["TemporaryFileSystem"])
         self.assertEqual(properties["MemorySwapMax"], "0")
+        self.assertEqual(properties["CPUWeight"], "100")
         # Every other job's command and variables lie there, and a unit without a name of its own has them as its name.
         for path in ("/run/systemd/transient", "/run/snapd.socket", "/run/snapd-snap.socket"):
             self.assertIn("-" + path, properties["InaccessiblePaths"].split())
