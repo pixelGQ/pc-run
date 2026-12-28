@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a minor version may change settings; it is then said here, with what to do.
 
+## Test Queue 0.5.2 - 2026-12-28
+
+- **The seconds go evenly.** Every two seconds the program's answer set the clock of the window back by a part of a second, so a time stood still and then jumped by two. The window now reads the clock of the PC itself.
+- **The digits of a time roll** when they change, and the bars of running tests move without steps. Both stay still when *Animation effects* are off in Windows.
+- The line of a running test is no longer made anew when something else in the window changes.
+
 ## 0.3.0 - 2026-12-28
 
 Update: `git pull`, `./install.sh`, then `pc-run --setup` and `pc-run --refresh`. The system image, your settings and the packages on the PC stay.

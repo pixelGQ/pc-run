@@ -12,7 +12,7 @@ const TOP = path.dirname(__dirname);
 const HISTORY = { folder: "C:\\Users\\me\\AppData\\Local\\local.test-queue.tray\\history", works: true };
 const [WIDTH, HIGHEST] = [368, 640];
 
-/* name: [scene, steps, changes of the view]. Steps: press, pull, release, key, see, wait, say; see `STEPS`. */
+/* name: [scene, steps, changes of the view]. Steps: press, pull, release, key, see, wait, rhythm, say; see `STEPS`. */
 const STATES = {
   "running": ["running"],
   "menu": ["running", ["press fluent-menu-button"]],
@@ -26,6 +26,8 @@ const STATES = {
   "stopping": ["finishing", ["press [data-do=stop]", "say calls.at(-1)"]],
   "plan-stopping": ["finishing", ["press [data-page=plan]", "press #plan [data-do=stop]"]],
   "paused": ["paused"],
+  "seconds": ["paused", ["rhythm #rest"]],
+  "seconds-running": ["running", ["rhythm #running .time > b"]],
   "paused-longer": ["paused", ["press .over [data-do=extend]", "say calls.at(-1)"]],
   "open": ["open"],
   "playing": ["playing"],
@@ -80,6 +82,7 @@ function program(view, fails) {
   addEventListener("securitypolicyviolation", event => console.error(`content policy: ${event.violatedDirective} ${event.blockedURI}`));
   const { picture } = view;
   const [begin, start] = [picture.now, performance.now()];
+  Date.now = () => begin * 1000 + performance.now() - start; // the page's clock is the one of the PC
   const calls = [];
   const does = {
     view() {},
@@ -118,6 +121,25 @@ function leftovers() {
   })].map(element => `${element.tagName.toLowerCase()}${element.id && "#" + element.id} "${element.textContent.trim().slice(0, 40)}"`).join("; ");
 }
 
+/* Runs in the page: the milliseconds between two changes of a time, for eight seconds, in which the program answers four times. And the
+   longest time without a frame: then the computer stood still, not the clock. */
+function rhythm(selector) {
+  const [gaps, until] = [[], performance.now() + 8000];
+  let [shown, changed, frame, still] = [null, 0, performance.now(), 0];
+  return new Promise(done => {
+    (function look() {
+      const [place, at] = [document.querySelector(selector), performance.now()];
+      const { textContent: time } = place.querySelector(".spoken") ?? place;
+      [frame, still] = [at, Math.max(still, at - frame)];
+      if (time !== shown) {
+        if (changed) gaps.push(Math.round(at - changed));
+        [shown, changed] = [time, shown === null ? 0 : at];
+      }
+      if (at < until) requestAnimationFrame(look); else done({ gaps, still: Math.round(still) });
+    })();
+  });
+}
+
 const pause = ms => new Promise(done => setTimeout(done, ms));
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
 const policy = JSON.parse(fs.readFileSync(path.join(TOP, "src-tauri/tauri.conf.json"), "utf8")).app.security.csp;
@@ -154,7 +176,7 @@ async function take(name, scene, steps = [], { fails = false, ...changes } = {},
   await send("Runtime.addBinding", { name: "fitted" });
   await send("Emulation.setTimezoneOverride", { timezoneId: "UTC" });
   await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: theme }] });
-  const view = changed({ picture: scene, language, language_choice: "auto", version: "0.5.1", demo: false, settings_file: "C:\\Users\\me\\AppData\\Roaming\\local.test-queue.tray\\settings.json",
+  const view = changed({ picture: scene, language, language_choice: "auto", version: "0.5.2", demo: false, settings_file: "C:\\Users\\me\\AppData\\Roaming\\local.test-queue.tray\\settings.json",
     settings_exist: true, problems: [], trouble: null, autostart: true, pause_while_playing: true }, changes);
   await send("Page.addScriptToEvaluateOnNewDocument", { source: `(${program})(${JSON.stringify(view)}, ${fails})` });
   await resize(420);
@@ -185,6 +207,12 @@ async function take(name, scene, steps = [], { fails = false, ...changes } = {},
     focus: selector => run(`document.querySelector(${JSON.stringify(selector)}).focus()`),
     see: selector => run(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({ block: "end" })`),
     wait: ms => pause(Number(ms)),
+    async rhythm(selector, again = 3) {
+      const { gaps, still } = await run(`(${rhythm})(${JSON.stringify(selector)})`);
+      console.log(`${label}: milliseconds from one second to the next: ${gaps.join(", ")}; without a frame: ${still}`);
+      if (gaps.length >= 6 && Math.min(...gaps) >= 700 && Math.max(...gaps) <= 1300) return;
+      if (still > 250 && again) await STEPS.rhythm(selector, again - 1); else complain("the seconds stumble");
+    },
     async say(expression) { console.log(`${label}: ${await run(expression)}`); },
   };
   for (const step of steps) {
@@ -193,6 +221,7 @@ async function take(name, scene, steps = [], { fails = false, ...changes } = {},
   }
   await mouse("mouseMoved", -10);
   await pause(350);
+  await run("Promise.all(document.getAnimations().filter(one => ['next', 'gone'].includes(one.animationName)).map(one => one.finished)).then(() => 0)");
   const rest = await run(`(${leftovers})()`);
   if (rest) complain(`runs out of its place: ${rest}`);
   const { data } = await send("Page.captureScreenshot", { format: "png" });

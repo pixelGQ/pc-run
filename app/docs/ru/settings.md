@@ -40,7 +40,7 @@
 ## Установить без вопросов
 
 ```bat
-test-queue-0.5.1-setup.exe /S
+test-queue-0.5.2-setup.exe /S
 ```
 
 ## Удалить

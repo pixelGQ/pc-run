@@ -45,8 +45,7 @@ fn answer(program: &Program) -> Answer {
         return Err(Failed);
     }
     Ok(View {
-        // The page counts on from here, and the look may be some seconds old.
-        picture: Picture { now: now(), ..picture },
+        picture,
         language: words::language(settings.language),
         language_choice: settings.language.word(),
         version: env!("CARGO_PKG_VERSION"),
