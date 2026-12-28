@@ -8,12 +8,10 @@ export const $$ = selector => document.querySelectorAll(selector);
 
 export let view = null; // the last answer of the program
 export let t = null;    // the words in its language
-let received = 0;       // when it came, on the clock of the page
 
 export function keep(answer) {
   view = answer;
   t = TEXTS[view.language];
-  received = performance.now();
 }
 
 /* Elements */
@@ -52,9 +50,8 @@ export function putTime(place, words, time) {
 
 /* Time, in seconds */
 
-export function now() {
-  return view.picture.now + Math.floor((performance.now() - received) / 1000);
-}
+/* The clock of the PC, which is also the one of the program. An answer must not set it, or the seconds would stumble at each one. */
+export const now = () => Math.floor(Date.now() / 1000);
 
 export function clock(seconds) {
   return new Date(seconds * 1000).toLocaleTimeString(view.language, { hour: "numeric", minute: "2-digit" });

@@ -8,6 +8,12 @@ Update: `git pull`, `./install.sh`, then `pc-run --refresh`. Your settings and t
 
 - **Running jobs share the processors equally**, however many threads each has, and stay on as many processors as they may use together. Beside a job with eight busy threads a job with one took 2.7 times as long as alone, when the PC left them 3 of 12 processors. Now it takes 1.25 times as long, and the busy one gets no less done.
 
+## Test Queue 0.5.2 - 2026-12-28
+
+- **The seconds go evenly.** Every two seconds the program's answer set the clock of the window back by a part of a second, so a time stood still and then jumped by two. The window now reads the clock of the PC itself.
+- **The digits of a time roll** when they change, and the bars of running tests move without steps. Both stay still when *Animation effects* are off in Windows.
+- The line of a running test is no longer made anew when something else in the window changes.
+
 ## 0.3.0 - 2026-12-28
 
 Update: `git pull`, `./install.sh`, then `pc-run --setup` and `pc-run --refresh`. The system image, your settings and the packages on the PC stay.

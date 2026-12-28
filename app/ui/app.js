@@ -1,4 +1,5 @@
 /* The pages, and what can be asked of the program; its side is src-tauri/src/commands.rs. */
+import { roll } from "./digits.js";
 import { hint, known, named, sharedStart, tile } from "./jobs.js";
 import { $, $$, about, clock, counted, icon, keep, length, make, now, put, putTime, t, view } from "./page.js";
 import * as plan from "./plan.js";
@@ -11,7 +12,7 @@ const HALF_AN_HOUR = 30 * 60;
 
 let shown = "";       // what the pages were drawn from
 let all = false;      // whether all waiting jobs are shown
-let ticks = [];       // what changes every second in the drawn lists
+let rows = new Map(); // the lines of the running jobs, by all that stands in them; only their times change
 let height = 0;       // what the window was asked to be
 let asked = 0;        // so many requests that change something
 let asking = false;   // whether one of them is on its way
@@ -26,7 +27,7 @@ const jobText = (job, start) => {
   return [first, [first === name ? "" : name, job.reason || second].filter(Boolean).join(", ")];
 };
 
-function runningLine(job, start) {
+function runningRow(job, start) {
   const line = make("li");
   const [text, time] = [make("div", "text"), make("div", "time")];
   const [first, second] = jobText(job, start);
@@ -38,24 +39,38 @@ function runningLine(job, start) {
   const length = job.expected ?? job.limit;
   const bar = job.since !== null && job.expected !== null ? make("fluent-progress-bar") : null;
   if (bar) {
-    bar.max = 100;
+    bar.setAttribute("max", 100);
     bar.setAttribute("shape", "rounded");
     line.append(bar);
   }
   const tick = () => {
     const age = job.since === null ? 0 : now() - job.since;
     const minutes = Math.ceil(length / 60);
-    put(ran, job.since === null ? "" : counted(age));
+    roll(ran, job.since === null ? "" : counted(age));
     if (length !== null) {
       const known = job.since === null ? t.usual(minutes) : t.left(about(length - age));
       const isStopped = view.picture.pause?.stop;
       put(rest, isStopped ? "" : age > length ? t.over(minutes) : job.expected === null ? t.limit(minutes) : known);
     }
-    if (bar) bar.value = Math.min(100, age / length * 100);
+    if (bar) {
+      const share = Math.min(100, age / length * 100);
+      // As an attribute: a property gets there a moment later, and the bar would first be drawn without it.
+      bar.setAttribute("value", share);
+      bar.style.setProperty("--share", share);
+    }
   };
   tick();
-  ticks.push(tick);
-  return line;
+  return { line, tick };
+}
+
+/* A line stays as long as nothing but the time changes in it. Made anew, its digits and its bar would jump. */
+function runningLines(jobs, start) {
+  const before = rows;
+  rows = new Map(jobs.map(job => {
+    const key = JSON.stringify([job, start, known(job.project), view.language]);
+    return [key, before.get(key) ?? runningRow(job, start)];
+  }));
+  return [...rows.values()].map(row => row.line);
 }
 
 function shortLine(job, start, when) {
@@ -97,7 +112,15 @@ function list(selector, heading, count, lines) {
   const section = $(selector);
   section.hidden = !lines.length;
   section.querySelector("h2").replaceChildren(heading, ...(count ? [make("em", "", String(count))] : []));
-  section.querySelector("ul").replaceChildren(...lines);
+  fill(section.querySelector("ul"), lines);
+}
+
+/* Lines that are there already are not touched, or whatever moves in them would begin again. */
+function fill(group, lines) {
+  for (const line of [...group.children]) if (!lines.includes(line)) line.remove();
+  lines.forEach((line, n) => {
+    if (group.children[n] !== line) group.insertBefore(line, group.children[n] ?? null);
+  });
 }
 
 /* The first page: what it is about */
@@ -149,7 +172,7 @@ function showHead() {
   put("#queue-lead", lead);
   $("#queue-lead").title = shares;
   $("#head").classList.toggle("yours", isYours);
-  put("#rest", isYours ? counted(hasEnd ? pause.until - now() : now() - pause.since) : "");
+  roll("#rest", isYours ? counted(hasEnd ? pause.until - now() : now() - pause.since) : "", hasEnd);
   $("#rest").title = isYours && pause_ends === "person" ? t.atMost(clock(pause.until)) : "";
 
   const isQuiet = !count && !waiting.length;
@@ -178,9 +201,8 @@ function showQueue() {
   $("#set-up").hidden = sources.length > 0 || view.settings_exist;
   for (const name of ["plan", "today"]) $(`footer [data-page=${name}]`).hidden = !sources.length || name === "today" && !view.picture.today;
 
-  ticks = [];
   const start = sharedStart([...running, ...waiting]);
-  list("#running", pause ? t.finishing : t.now, 0, running.map(job => runningLine(job, start)));
+  list("#running", pause ? t.finishing : t.now, 0, runningLines(running, start));
   // One more than the first ones is shown rather than named.
   const isLong = waiting.length > FIRST + 1;
   const some = isLong && !all ? waiting.slice(0, FIRST) : waiting;
@@ -207,7 +229,8 @@ function showToday() {
     text.append(make("b", "", known(project).name), make("span", "", [t.ran(runs), waited].filter(Boolean).join(", ")));
     const bar = make("fluent-progress-bar");
     bar.setAttribute("shape", "rounded");
-    [bar.max, bar.value] = [100, percent];
+    bar.setAttribute("max", 100);
+    bar.setAttribute("value", percent);
     const mark = tile(project);
     mark.setAttribute("aria-hidden", "true"); // the name stands beside it
     line.append(mark, text, make("div", "time", t.percent(percent)), bar);
@@ -283,7 +306,7 @@ function draw() {
     showSettings();
   }
   showHead();
-  for (const tick of ticks) tick();
+  for (const { tick } of rows.values()) tick();
   if (!$("#plan").hidden) plan.show();
 }
 
@@ -393,7 +416,15 @@ async function poll() {
   if (answer && before === asked) receive(answer); // else it is older than what came meanwhile
 }
 
+/* As soon as a second has changed. The clock is read before the drawing: when this comes a moment too early, and the second changes
+   meanwhile, the next one must follow at once and not a second later. */
+function everySecond() {
+  const past = Date.now() % 1000;
+  if (view) draw();
+  setTimeout(everySecond, 1000 - past);
+}
+
 poll().then(() => $("#queue-title").focus());
-setInterval(() => view && draw(), 1000);
+everySecond();
 const sizes = new ResizeObserver(fit);
 for (const inner of $$(".inner")) sizes.observe(inner);
