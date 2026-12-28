@@ -52,8 +52,12 @@ function runningRow(job, start) {
       const isStopped = view.picture.pause?.stop;
       put(rest, isStopped ? "" : age > length ? t.over(minutes) : job.expected === null ? t.limit(minutes) : known);
     }
-    // As an attribute: a property gets there a moment later, and the bar would first be drawn without it.
-    if (bar) bar.setAttribute("value", Math.min(100, age / length * 100));
+    if (bar) {
+      const share = Math.min(100, age / length * 100);
+      // As an attribute: a property gets there a moment later, and the bar would first be drawn without it.
+      bar.setAttribute("value", share);
+      bar.style.setProperty("--share", share);
+    }
   };
   tick();
   return { line, tick };

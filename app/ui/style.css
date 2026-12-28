@@ -110,7 +110,8 @@ ul { list-style: none; padding: 0; }
 .gone { animation: gone .4s calc(var(--order) * 40ms) cubic-bezier(.3, 0, .1, 1) both; }
 @keyframes next { 0% { transform: translateY(var(--from)); } 0%, 10% { opacity: 0; } 35% { opacity: 1; } }
 @keyframes gone { 25% { opacity: 1; } 60%, 100% { opacity: 0; } 100% { transform: translateY(calc(-1 * var(--from))); } }
-#running fluent-progress-bar::part(indicator) { transition: width 1s linear; }
+/* The bar of a running test moves all the time. Shifted, that costs next to nothing; a width would be laid out anew for every frame. */
+#running fluent-progress-bar::part(indicator) { width: 100%; transform: translateX(calc(var(--share) * 1% - 100%)); transition: transform 1s linear; }
 @media (prefers-reduced-motion: reduce) {
   .next { animation: none; }
   .gone { display: none; }
