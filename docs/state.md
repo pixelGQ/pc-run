@@ -23,12 +23,20 @@ Every step ended as the guides say.
 - a `.csv` in the project went to the PC with 0.1.1 and stayed here with 0.2.0;
 - a job that filled its own 6 GB was told so.
 
+**With 0.3.0**, on 28 December 2026, on the same PC, twice, 12 minutes each. Each time one step ended otherwise than we expected, and both times the order of our own trial was the reason. The first time the list for the tray was empty: we had set `tray_port` without the `--setup` that [the reference](reference.md) asks for after it. The second time a job that came two seconds after the pause still ran: pc-run learns of a pause [within about 15 seconds](tray.md). In the other run the same step ended as it should.
+
+- installation, `--setup`, the system image, first jobs, `--status`, `--off` and removing everything; nothing of it was found on the PC afterwards;
+- the update from 0.2.0 in the order of the [changelog](../CHANGELOG.md): `--setup` and a job while the virtual machine of 0.2.0 ran, a start before `--refresh`, and one after it;
+- six jobs at once: three ran side by side, three waited, and the one with `--first` went before those that had come earlier. The list for the tray showed the same;
+- a small npm project: `--connect` with its one yes, the packages built with the way out to agreed hosts only, a green job. Then another lock file on main, and `--renew` built the packages for it and asked nobody. A branch with the old lock file was told what to do;
+- the pause from the PC. When jobs may end, the running one ended, the virtual machine went off and gave its memory back, and a job that came meanwhile ran after the pause. When it stops at once, the job ran again from its beginning after the pause.
+
 The system image was also built whole on Windows Server 2025, on a machine of GitHub; [image/README.md](../image/README.md) has the numbers.
 
 ## Not tried yet
 
 - **Not repeated since the run of 24 December, though the client changed:** files brought back, eight jobs side by side, new settings or `--off` while a job runs, and `--urgent`.
-- **New in 0.3.0 and tried by tests only, never on a real PC in this version:** the pause from the PC and the list for the tray, the new order of the queue with `--first`, the end of one job when the guest is nearly out of memory, the door through which packages are built, the one yes of `--connect`, and `--renew`. Our own copy, from which most of this comes, has worked at home for some days; `--renew` is written anew.
+- **New in 0.3.0 and tried by tests only, never on a real PC in this version:** the end of one job when the guest is nearly out of memory, and `--renew` by its timer. Our own copy, from which most of this version comes, has worked at home for some days.
 - **Tried by tests only, never on a real PC.** Of 0.1.0: which `.gitignore` of main decides about new files and about `--get`. Of 0.1.1: how long a command from the queue tries again, the repairs of its security, and which files the recipes take; those of npm and pnpm have built packages with a real Docker. Of 0.2.0: what a command hears when the work disk of 32 GB that all jobs share is full, the smaller one of 12 GB when under 100 GB are free on the PC, and all names that stay except the `.csv` above, with the dumps of SQL, freeing such a file with `"send"`, and capital letters in `"keep"`.
 - The default settings: the run used 8 processors, the default is 4.
 - A second PC, Windows 10, a PC where something of Windows is missing, days of use.
