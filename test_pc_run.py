@@ -1689,11 +1689,11 @@ class QueueTest(Case):
         self.assertLess(time.monotonic() - clock, 2)
 
     def test_the_status_says_why_the_guest_is_off(self):
-        name = "start-%s.json" % client.id_of("nowhere.invalid", "C:\\PC-Run\\run")
+        now, name = time.time(), "start-%s.json" % client.id_of("nowhere.invalid", "C:\\PC-Run\\run")
         for age, reason, words in ((30, "the PC is full", "was told 30 s ago: the PC is full"), (300, "the PC is full", None), (30, None, None)):
-            (self.root / name).write_text(json.dumps({"at": time.time() - age, "version": "v", "reason": reason, "full": True, "minutes": 10, "off": False, "lasting": False}))
+            (self.root / name).write_text(json.dumps({"at": now - age, "version": "v", "reason": reason, "full": True, "minutes": 10, "off": False, "lasting": False}))
             printed = io.StringIO()
-            with self.subTest(age=age, reason=reason), unittest.mock.patch("sys.stdout", printed), \
+            with self.subTest(age=age, reason=reason), unittest.mock.patch("sys.stdout", printed), unittest.mock.patch.object(client.time, "time", lambda: now), \
                     unittest.mock.patch.multiple(client, host=lambda *_: {"status": "ok", "state": "Off", "free": 3, "disk": 90}, shared_connection=lambda: [], read_tray=lambda: b"",
                                                  PAUSE=self.root / "none", cache_folder=lambda: self.root):
                 client.status()
@@ -1776,6 +1776,14 @@ class QueueTest(Case):
             clock[0] += 2
             guest.doubt()  # no word for 16 seconds
         self.assertEqual(said, ["CPUQuota=1200%", "CPUQuota=500%", "CPUQuota=150%", "CPUQuota=400%", "CPUQuota=150%"])
+
+    def test_the_jobs_stay_on_as_many_processors_as_they_may_use(self):
+        said = []
+        with unittest.mock.patch.object(agent.subprocess, "run", lambda argv, **_: said.append(argv[4:])):
+            for share in (1.5, 3, 11.5, 12):
+                agent.share_of_all(share, 12)
+        self.assertEqual(said, [["AllowedCPUs=0-1", "CPUQuota=150%"], ["AllowedCPUs=0-2", "CPUQuota=300%"],
+                                ["AllowedCPUs=0-11", "CPUQuota=1150%"], ["AllowedCPUs=", "CPUQuota=1200%"]])
 
     def test_the_jobs_never_count_more_processors_than_the_guest_has(self):
         guest = agent.Guest({"slots": 1, "quick_slots": 0, "processors": 12, "cpu_alone": [14, 4], "cpu_beside": [13, 1.5]})
@@ -4734,6 +4742,7 @@ class JobTest(Case):
         self.assertEqual(properties["ProtectSystem"], "strict")
         self.assertIn("/srv %s:ro " % agent.SEED, properties["TemporaryFileSystem"])
         self.assertEqual(properties["MemorySwapMax"], "0")
+        self.assertEqual(properties["CPUWeight"], "100")
         # Every other job's command and variables lie there, and a unit without a name of its own has them as its name.
         for path in ("/run/systemd/transient", "/run/snapd.socket", "/run/snapd-snap.socket"):
             self.assertIn("-" + path, properties["InaccessiblePaths"].split())
@@ -5382,6 +5391,7 @@ esac
 how=$(cat $way); echo "$way $how" >>log
 [ "$how" = full ] && exit 255
 echo "$name" >>began; [ "$how" = hang ] && exec sleep 60
+[ "$how" = stuck ] && mkdir -p folder && grep -q "'1' -eq '1'" <<<"$said" && touch "folder/busy-$name"  # a loaded machine takes more than the test's second for what follows
 echo PC-RUN-BEGIN; mkdir -p folder
 hash=$(grep -o "'[0-9a-f]\\{64\\}'" <<<"$said" | tr -d "'")
 for file in "host-$hash.ps1" "upload-$name.ps1"; do
@@ -5528,7 +5538,7 @@ echo "${@: -1}" >target; [ -e lost ] || cp "${@: -2:1}" "folder/$(basename "${@:
         """Between the making of the virtual machine and the note of its id, for example."""
         modes = set(re.findall(r"\$mode -ceq '([a-z]+)'", (HERE / "host.ps1").read_text()))
         self.assertEqual(modes - client.MAY_END, {"folder", "setup", "layer", "forget", "off", "remove"})
-        with self.files_as_pc() as (root, options, lines):
+        with self.files_as_pc(begin=(20, 20)) as (root, options, lines):
             client.host(options, "status", timeout=4)
             (root / "shared").write_text("stuck")
             for mode in sorted(modes):

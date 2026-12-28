@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a minor version may change settings; it is then said here, with what to do.
 
+## 0.3.1 - 2026-12-28
+
+Update: `git pull`, `./install.sh`, then `pc-run --refresh`. Your settings and the packages on the PC stay.
+
+- **Running jobs share the processors equally**, however many threads each has, and stay on as many processors as they may use together. Beside a job with eight busy threads a job with one took 2.7 times as long as alone, when the PC left them 3 of 12 processors. Now it takes 1.25 times as long, and the busy one gets no less done.
+
 ## Test Queue 0.5.2 - 2026-12-28
 
 - **The seconds go evenly.** Every two seconds the program's answer set the clock of the window back by a part of a second, so a time stood still and then jumped by two. The window now reads the clock of the PC itself.

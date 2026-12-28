@@ -6,6 +6,7 @@ from collections import Counter, deque
 import fnmatch
 import hmac
 import json
+import math
 import operator
 import os
 from pathlib import Path
@@ -937,6 +938,7 @@ def sandbox(layer, unit, command, env, folder, minutes, memory, store, work="wor
         "BindPaths": "%s:%s %s:/tmp %s:/var/tmp %s:/results" % (layer.home, HOME, layer.folder / "tmp",
                                                               layer.folder / "tmp", layer.folder / "results"),
         "MemoryMax": memory, "MemorySwapMax": "0", "TasksMax": "3000", "LimitNOFILE": "524288", "LimitCORE": "0",
+        "CPUWeight": "100",  # the same share for each job, however many threads it has
         "RuntimeMaxSec": str(minutes * 60), "OOMPolicy": "continue", "TimeoutStopSec": "2", "KillMode": "control-group",
         "ReadWritePaths": "%s /tmp /var/tmp /results" % HOME, "WorkingDirectory": "/",
         "IgnoreSIGPIPE": "false",  # as in a terminal: a program whose reader left ends with 141, not with an error of its own
@@ -973,9 +975,16 @@ def short_of(room, least=FULL):
     return "%d MB were free" % room[0] if room[0] < least[0] else "it had room for %d more files" % room[1] if room[1] < least[1] else ""
 
 
-def limit(text):
-    """One limit for all jobs together."""
-    subprocess.run(["systemctl", "set-property", "--runtime", SLICE, text], check=False)
+def limit(*texts):
+    """Limits for all jobs together."""
+    subprocess.run(["systemctl", "set-property", "--runtime", SLICE, *texts], check=False)
+
+
+def share_of_all(share, processors):
+    """So much for all jobs together, on as many of the guest's processors. With the quota alone a job with many threads uses it up
+    in the first part of each period, and then all stand still, also a job with one thread."""
+    places = "0-%d" % (math.ceil(share) - 1) if share < processors else ""  # empty: all of them
+    limit("AllowedCPUs=" + places, "CPUQuota=%d%%" % (share * 100))
 
 
 class Meter(threading.Thread):
@@ -1393,7 +1402,7 @@ class Guest:
                 return
             self.share_of = share
         with self.limiting:  # systemctl can hang, and then the newest share must be the last one that is set
-            limit("CPUQuota=%d%%" % (self.share_of * 100))
+            share_of_all(self.share_of, self.settings["processors"])
         log("processors for the jobs: %.1f, for new ones %.1f, others use %.1f, beside a neighbour: %s" % (share, self.queue.processors, others, beside))
 
     def doubt(self):
@@ -1575,7 +1584,7 @@ def main():
     listener.settimeout(2)
 
     # Until the relay's first word nobody knows what is idle.
-    limit("CPUQuota=%d%%" % (settings["cpu_alone"][1] * 100))
+    share_of_all(settings["cpu_alone"][1], settings["processors"])
     # The kernel hands the processors out per period. With its usual 100 ms the jobs burn a small share in the first 12 and
     # all stand still for the other 88, so every timer is late. By itself: the limit above must hold also without it.
     limit("CPUQuotaPeriodSec=%dms" % settings["cpu_period_ms"])
