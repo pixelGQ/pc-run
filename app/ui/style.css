@@ -80,12 +80,12 @@ fluent-menu-item:hover, fluent-option:hover { background: rgba(128, 128, 128, .1
 ul { list-style: none; padding: 0; }
 .text { min-width: 0; }
 .text b, .text span, .lines p { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.text span, .time span, .when, .why { font-size: 12px; line-height: 16px; color: var(--soft); }
+.text span, .time > span, .when, .why { font-size: 12px; line-height: 16px; color: var(--soft); }
 .runs li { display: grid; grid-template-columns: 28px 1fr auto; column-gap: 12px; align-items: center; padding: 6px 0 10px; }
 .runs .tile { width: 28px; height: 28px; }
 .runs fluent-progress-bar { grid-column: 2 / -1; margin-top: 7px; }
 .time { text-align: right; font-variant-numeric: tabular-nums; }
-.time b, .time span { display: block; font-weight: 400; }
+.time > * { display: block; font-weight: 400; }
 .lines li { display: grid; grid-template-columns: 28px 1fr auto; column-gap: 12px; align-items: center; min-height: 32px; }
 .lines li:has(.why) { padding: 6px 0; }
 .lines .tile { width: 20px; height: 20px; margin: 0 4px; }
@@ -98,6 +98,25 @@ ul { list-style: none; padding: 0; }
 .result .good { color: var(--good); }
 .result .bad { color: var(--bad); }
 #more { margin: 4px 0 0 32px; color: var(--soft); }
+
+/* A time whose digits roll, made by digits.js: like wheels behind a window with soft edges, a little higher than the line */
+#rest, .time > b { position: relative; }
+.spoken { position: absolute; clip-path: inset(50%); }
+.digits { --from: 1em; display: inline-flex; margin: -.15em 0; padding: .15em 0; mask-image: linear-gradient(transparent, #000 .22em, #000 calc(100% - .22em), transparent); }
+.digits.down { --from: -1em; }
+.digits > span { display: grid; }
+.digits > span > span { grid-area: 1 / 1; }
+.next { animation: next .4s calc(var(--order) * 40ms) cubic-bezier(.3, 0, .1, 1) backwards; }
+.gone { animation: gone .4s calc(var(--order) * 40ms) cubic-bezier(.3, 0, .1, 1) both; }
+@keyframes next { 0% { transform: translateY(var(--from)); } 0%, 10% { opacity: 0; } 35% { opacity: 1; } }
+@keyframes gone { 25% { opacity: 1; } 60%, 100% { opacity: 0; } 100% { transform: translateY(calc(-1 * var(--from))); } }
+/* The bar of a running test moves all the time. Shifted, that costs next to nothing; a width would be laid out anew for every frame. */
+#running fluent-progress-bar::part(indicator) { width: 100%; transform: translateX(calc(var(--share) * 1% - 100%)); transition: transform 1s linear; }
+@media (prefers-reduced-motion: reduce) {
+  .next { animation: none; }
+  .gone { display: none; }
+  #running fluent-progress-bar::part(indicator) { transition: none; }
+}
 
 /* The timetable, drawn by plan.js */
 #chart { position: relative; margin: 18px 0 16px; forced-color-adjust: none; }

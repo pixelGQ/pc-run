@@ -40,7 +40,7 @@ It starts with Windows; the settings page has a switch for that. It makes no ser
 ## Install without questions
 
 ```bat
-test-queue-0.5.1-setup.exe /S
+test-queue-0.5.2-setup.exe /S
 ```
 
 ## Remove

@@ -23,7 +23,7 @@ body:
     attributes:
       label: Version of Test Queue
       description: At the end of the settings page.
-      placeholder: 0.5.1
+      placeholder: 0.5.2
     validations:
       required: true
   - type: input
