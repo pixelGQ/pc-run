@@ -1689,11 +1689,11 @@ class QueueTest(Case):
         self.assertLess(time.monotonic() - clock, 2)
 
     def test_the_status_says_why_the_guest_is_off(self):
-        name = "start-%s.json" % client.id_of("nowhere.invalid", "C:\\PC-Run\\run")
+        now, name = time.time(), "start-%s.json" % client.id_of("nowhere.invalid", "C:\\PC-Run\\run")
         for age, reason, words in ((30, "the PC is full", "was told 30 s ago: the PC is full"), (300, "the PC is full", None), (30, None, None)):
-            (self.root / name).write_text(json.dumps({"at": time.time() - age, "version": "v", "reason": reason, "full": True, "minutes": 10, "off": False, "lasting": False}))
+            (self.root / name).write_text(json.dumps({"at": now - age, "version": "v", "reason": reason, "full": True, "minutes": 10, "off": False, "lasting": False}))
             printed = io.StringIO()
-            with self.subTest(age=age, reason=reason), unittest.mock.patch("sys.stdout", printed), \
+            with self.subTest(age=age, reason=reason), unittest.mock.patch("sys.stdout", printed), unittest.mock.patch.object(client.time, "time", lambda: now), \
                     unittest.mock.patch.multiple(client, host=lambda *_: {"status": "ok", "state": "Off", "free": 3, "disk": 90}, shared_connection=lambda: [], read_tray=lambda: b"",
                                                  PAUSE=self.root / "none", cache_folder=lambda: self.root):
                 client.status()
@@ -5391,6 +5391,7 @@ esac
 how=$(cat $way); echo "$way $how" >>log
 [ "$how" = full ] && exit 255
 echo "$name" >>began; [ "$how" = hang ] && exec sleep 60
+[ "$how" = stuck ] && mkdir -p folder && grep -q "'1' -eq '1'" <<<"$said" && touch "folder/busy-$name"  # a loaded machine takes more than the test's second for what follows
 echo PC-RUN-BEGIN; mkdir -p folder
 hash=$(grep -o "'[0-9a-f]\\{64\\}'" <<<"$said" | tr -d "'")
 for file in "host-$hash.ps1" "upload-$name.ps1"; do
@@ -5537,7 +5538,7 @@ echo "${@: -1}" >target; [ -e lost ] || cp "${@: -2:1}" "folder/$(basename "${@:
         """Between the making of the virtual machine and the note of its id, for example."""
         modes = set(re.findall(r"\$mode -ceq '([a-z]+)'", (HERE / "host.ps1").read_text()))
         self.assertEqual(modes - client.MAY_END, {"folder", "setup", "layer", "forget", "off", "remove"})
-        with self.files_as_pc() as (root, options, lines):
+        with self.files_as_pc(begin=(20, 20)) as (root, options, lines):
             client.host(options, "status", timeout=4)
             (root / "shared").write_text("stuck")
             for mode in sorted(modes):
