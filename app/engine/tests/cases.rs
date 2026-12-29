@@ -1,7 +1,7 @@
 //! The rule book `cases/queue-cases.json`, asked case by case. Any program with these rules has to give the same answers.
 
 use queue_engine::rules::{Limits, Owes, Pc, State, Used, decide};
-use queue_engine::ticket::{Ticket, Why};
+use queue_engine::ticket::{Ticket, Way, Why};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
@@ -88,4 +88,18 @@ fn the_numbers_of_the_book_are_the_first_values() {
     let book: Value = serde_json::from_str(BOOK).expect("the book");
     assert_eq!(serde_json::from_value::<Limits>(book["limits"].clone()).expect("limits"), Limits::default());
     assert_eq!(job(&book, &Value::Null), Ticket::default());
+}
+
+#[test]
+fn two_checks_for_a_merge_per_chat_and_one_urgent_job_per_project() {
+    let job = |id: &str, tree: &str, way: Way| Ticket { id: id.into(), project: "a".into(), tree: tree.into(), way, ..Ticket::default() };
+    let mut state = State { running: vec![job("1", "a1", Way::First)], waiting: vec![job("2", "a2", Way::First)], ..State::default() };
+    assert_eq!(state.way_for("a", "a1", Way::First), Way::First);
+    state.waiting.push(job("3", "a1", Way::First));
+    assert_eq!(state.way_for("a", "a1", Way::First), Way::Ordinary);
+    assert_eq!(state.way_for("a", "a2", Way::First), Way::First);
+    assert_eq!(state.way_for("a", "a1", Way::Urgent), Way::Urgent);
+    state.waiting.push(job("4", "a2", Way::Urgent));
+    assert_eq!(state.way_for("a", "a1", Way::Urgent), Way::Ordinary);
+    assert_eq!(state.way_for("b", "a1", Way::Urgent), Way::Urgent);
 }

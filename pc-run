@@ -16,8 +16,8 @@ Output streams, the exit code is the command's own; bash runs it with pipefail, 
   --get PATH       bring a file or folder back to the same place (repeat it for more); all of it arrives or nothing
   --env NAME=TEXT, --minutes N   set a variable for the command; stop it after N minutes (15; at most 60)
   --wait N         when the PC is off or full, try again for N minutes (off: 0, full: 10, once in the queue: 20)
-  --urgent WHY     the next to start; only to repair a fault that people have right now; all who wait read WHY
-  --first WHY      after the urgent ones, before all others: the check that a merge waits for. One of each per clone
+  --urgent WHY     the next to start; only to repair a fault that people have right now; all who wait read WHY. One per clone
+  --first WHY      after the urgent ones, before all others: the check that a merge waits for. Two per chat
   --here           run on this machine: small commands only, no pictures
   --old-deps       run although the worktree changes the files its packages are made from
   --look           what of this repository would go to the PC and what stays (--verbose names every file)
@@ -79,6 +79,7 @@ SETTINGS = {"slots": 8, "quick_slots": 1, "memory": "2300M", "idle_seconds": 240
             "max_output": 32 * 1024**2, "max_results": 128 * 1024**2, "max_files": 2000}
 PROGRAM = [sys.executable, "-IB", str(HERE / "pc-run")]
 PAUSE = CONFIG / "pause.json"
+CHATS = "PC_RUN_CHAT", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"  # the first one that is set names the chat, see chat()
 AGREED = "agreed.json"  # beside the entries: what the last yes to the packages of each was about
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 MAINS = ("refs/remotes/origin/main", "refs/remotes/origin/master", "refs/remotes/origin/HEAD")  # the first that is there
@@ -2348,7 +2349,8 @@ def run_job(options, top, snapshot, job, tries):
                     held = renewal_of(news) if news.get("renewal") else ""
                     if news.get("second") and not tries.get("second"):
                         tries["second"] = True
-                        say("this clone has such a job already, so this one queues as usual: " + news["second"])
+                        say("%s already, so this one queues as usual: %s" % (
+                            "this clone has an urgent job" if job.get("urgent") else "this chat has such jobs", news["second"]))
                     if (news["place"], held) == place:
                         continue
                     if place is None:
@@ -2469,7 +2471,7 @@ def run(options, command):
         except OSError as error:
             raise Refused("cannot write to %s: %s" % (options.pictures, error.strerror)) from error
     job = {"environment": project["environment"], "prepare": project.get("prepare", ""), "env": env,
-           "command": command, "owner": shown(top.name)[:100], "project": project_id(top),
+           "command": command, "owner": shown(top.name)[:100], "project": project_id(top), **chat(),
            "folder": inside(top, folder), "minutes": options.minutes,
            "get": outermost([to_bring(top, path) for path in options.get]), "pictures": bool(options.pictures),
            "old_dependencies": options.old_deps, "clock": time.monotonic(), "layer": None}
@@ -2612,6 +2614,13 @@ def project_id(top):
     found = subprocess.run([*GIT, "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=top, env={**os.environ, **CLOSED}, check=True,
                            stdout=subprocess.PIPE).stdout
     return hashlib.sha256(found.strip()).hexdigest()[:16]
+
+
+def chat():
+    """Who shares the PC with the others: one chat of an agent, in whatever worktrees it and its helpers work. Only a hash travels.
+    Where no chat speaks, as in a terminal or a service, the worktree counts."""
+    name = next(filter(None, map(os.environ.get, CHATS)), "")
+    return {"chat": hashlib.sha256(name.encode()).hexdigest()[:16]} if name else {}
 
 
 def layer_for(environment, snapshot, old_dependencies):

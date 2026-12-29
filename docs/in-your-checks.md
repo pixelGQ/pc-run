@@ -85,7 +85,7 @@ Run tests, type checks and builds on the PC: `pc-run -- <command>`, for example 
 - Do not change `~/.config/pc-run`. If `pc-run` refuses the project, tell the person.
 ```
 
-- Each agent can work in a git worktree of its own; the queue shows the name of its folder. `pc-run --status` lists who runs, who waits and what for. Projects take turns, so one agent with many jobs does not hold up the others: [the queue](reference.md#the-queue).
+- Each agent can work in a git worktree of its own; the queue shows the name of its folder. `pc-run --status` lists who runs, who waits and what for. Projects take turns, and within a project the agents do, so one with many jobs or many worktrees does not hold up the others: [the queue](reference.md#the-queue).
 - An agent cannot connect a project by mistake: `--connect` asks at a terminal and writes nothing without one. It is no wall, though. A program that runs under your account can change your files, these settings too.
 
 ## GitHub Actions

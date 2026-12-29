@@ -240,6 +240,7 @@ echo 'PC-RUN {"status":"ok"}'""")):
 
         def run_job(options, top, snapshot, job, tries):
             attempts.append((tries["started"], job["held"], job["waited"]))
+            self.assertEqual(job["chat"], client.chat()["chat"])
             if len(attempts) == 7:
                 return 0
             tries["started"] += 1
@@ -1467,13 +1468,13 @@ class DiskTest(Case):
 class QueueTest(Case):
     def job(self, number, owner):
         """A long one that counts for two processors."""
-        return {"number": number, "owner": owner, "title": "t%d" % number, "quick": False, "memory_mb": 200, "processors": 2, "seconds": None,
+        return {"number": number, "owner": owner, "chat": owner, "title": "t%d" % number, "quick": False, "memory_mb": 200, "processors": 2, "seconds": None,
                 "waited": 0, "queued": 0, "entered": 0, "urgent": "", "first": "", "project": "p", "environment": "web"}
 
     def test_the_queue_answers_as_the_rule_book_says(self):
         """queue-cases.json is for any program that decides who is next, so it says nothing of this one."""
         book, now = json.loads((HERE / "queue-cases.json").read_text()), 1_000_000
-        names = {"late_small_s": "LATE", "last_s": "SHARE_SECONDS", "room_is_kept_after_s": "PASS_SECONDS", "places_of_a_tree": "OWNER_PLACES", "trials": "TRIALS", "processors_of_a_new_command": "UNKNOWN_CPU", "mb_of_a_new_command": "UNKNOWN_MB"}
+        names = {"late_small_s": "LATE", "last_s": "SHARE_SECONDS", "room_is_kept_after_s": "PASS_SECONDS", "places_of_a_tree": "CHAT_PLACES", "trials": "TRIALS", "processors_of_a_new_command": "UNKNOWN_CPU", "mb_of_a_new_command": "UNKNOWN_MB"}
         self.assertEqual({name: getattr(agent, names[name]) for name in names} | {"quick_s": 60}, book["limits"])
 
         def job(number, said):
@@ -1507,6 +1508,47 @@ class QueueTest(Case):
                 for name, word in expect.get("why", {}).items():
                     self.assertEqual(name, order[0])  # agent.py says it of the next one only
                     self.assertRegex(queue.why(), {"place": "^a place: ", "processors": "^processors: ", "memory": "^memory: "}[word])
+
+    def test_a_chat_has_its_places_in_whatever_worktrees_it_works(self):
+        """29.12.2026: a chat with three worktrees held five of seven places, while the check of a release stood tenth."""
+        queue, now = agent.Queue(8, 2, None), time.time()
+        queue.processors, queue.memory_mb, queue.looked = 13, 9000, float("inf")
+        job = lambda number, chat, **more: {**self.job(number, "w%d" % number), "chat": chat, "queued": now - number, "seconds": 300, **more}
+        queue.running = [job(number, "c1", started=now - 100) for number in (1, 2)]
+        queue.waiting = [job(3, "c1", queued=now - 500), *(job(number, "c2") for number in (4, 5, 6)), job(7, "c3"), job(8, "c1", quick=True, seconds=9)]
+        with unittest.mock.patch.object(agent, "available_mb", lambda: 9000):
+            # c2 and c3 used nothing yet, a quick one of c1 comes next by what c1 used, and its third long one when all others have two.
+            self.assertEqual([one["number"] for one in queue.new_order()], [7, 6, 8, 5, 3, 4])
+            self.assertEqual(queue.next()["number"], 7)
+            queue.used = [(now, 5000, "web", "c2"), (now, 5000, "web", "c3")]
+            self.assertEqual([one["number"] for one in queue.new_order()], [8, 7, 6, 5, 3, 4])
+        queue.leave(queue.running[0])
+        self.assertEqual([item[2:] for item in queue.used], [("web", "c2"), ("web", "c3"), ("web", "c1")])
+
+    def test_one_that_its_chat_holds_back_does_not_keep_the_turn_of_the_others(self):
+        """Between two others goes the oldest that has waited long. One without a place cannot go, so nobody waits for that."""
+        queue, now = agent.Queue(8, 2, None), time.time()
+        queue.processors, queue.memory_mb, queue.looked, queue.owes = 13, 9000, float("inf"), "any"
+        job = lambda number, chat, **more: {**self.job(number, "w%d" % number), "chat": chat, "queued": now - 700 - number, "waited": 700 + number, "seconds": 300, **more}
+        queue.running = [job(number, "c1", started=now - 100) for number in (1, 2)]
+        queue.waiting = [job(9, "c1"), job(3, "c4", queued=now, first="PR 9")]
+        with unittest.mock.patch.object(agent, "available_mb", lambda: 9000):
+            queue.enter(job(8, "c2"), unittest.mock.Mock())
+            self.assertEqual((queue.owes, queue.running[-1]["number"]), ("", 8))
+            queue.waiting.append(job(7, "c3"))
+            self.assertEqual([one["number"] for one in queue.new_order()][:2], [3, 7])
+
+    def test_a_place_that_became_a_long_one_counts_at_once(self):
+        """The order may be half a second old, and in that time a quick one can pass its minute."""
+        queue, now = agent.Queue(8, 2, None), [100_000.0]
+        queue.processors, queue.memory_mb, queue.looked = 13, 9000, float("inf")
+        job = lambda number, chat, **more: {**self.job(number, "w%d" % number), "chat": chat, "queued": now[0] - number, "seconds": 300, **more}
+        queue.running = [job(1, "c1", started=now[0] - 300), job(2, "c1", started=now[0] - 59.9, quick=True, seconds=9)]
+        queue.waiting, queue.used = [job(4, "c1"), job(3, "c2")], [(now[0], 5000, "web", "c2")]
+        with unittest.mock.patch.object(agent, "available_mb", lambda: 9000), unittest.mock.patch.object(agent.time, "time", lambda: now[0]):
+            self.assertEqual(queue.next()["number"], 4)
+            now[0] += 0.2
+            self.assertEqual(queue.next()["number"], 3)
 
     def test_what_ended_jobs_used_counts_for_an_hour(self):
         queue, now = agent.Queue(8, 2), [100_000.0]
@@ -2315,7 +2357,7 @@ class QueueTest(Case):
                     queue.running, queue.waiting = [{**job(1, 2700), "started": now[0] - 100}], [late, job(9, 700, **{reason: "why"})]
                     self.assertIs(queue.next(), late)  # it is owed its turn, and has room now
 
-    def test_a_project_has_one_first_check_and_says_so(self):
+    def test_a_chat_has_two_first_checks_and_a_third_says_so(self):
         queue, opened = agent.Queue(1), []
         queue.running = [{**self.job(1, "a"), "started": time.time()}]
 
@@ -2326,11 +2368,16 @@ class QueueTest(Case):
             opened.append((thread, here, there))
             return json.loads(agent.Peer(there).receive()[1])
 
-        one, two, urgent = ({**self.job(number, "w%d" % number), **more} for number, more in ((2, {"first": "PR 9"}), (3, {"first": "PR 8"}), (4, {"urgent": "why"})))
-        self.assertEqual(wait(one)["second"], "")
-        news = wait(two)
-        self.assertEqual((news["second"], news["urgent"], two["first"]), ("w2: first (PR 9): t2", ["w2: first (PR 9): t2"], ""))
-        self.assertEqual(wait(urgent)["place"], 1)  # one of each
+        plain, one, two, three, other, urgent = ({**self.job(number, "w%d" % number), "chat": chat, **more} for number, chat, more in (
+            (5, "c2", {}), (2, "c1", {"first": "PR 9"}), (3, "c1", {"first": "PR 8"}), (4, "c1", {"first": "PR 7"}), (6, "c2", {"first": "PR 6"}), (7, "c1", {"urgent": "why"})))
+        self.assertEqual(wait(plain)["place"], 1)
+        self.assertEqual([(news["second"], news["place"]) for news in map(wait, (one, two))], [("", 1), ("", 2)])
+        news = wait(three)
+        self.assertEqual((news["second"], news["place"], three["first"]), ("w2: first (PR 9): t2, w3: first (PR 8): t3", 4, ""))
+        self.assertEqual((wait(other)["place"], other["first"]), (3, "PR 6"))  # another chat has its own two
+        self.assertEqual(wait(urgent)["place"], 1)  # and the project one urgent one beside them
+        elsewhere = {**self.job(8, "w8"), "chat": "c1", "project": "q", "first": "PR 5"}
+        self.assertEqual((wait(elsewhere)["second"], elsewhere["first"]), (news["second"], ""))  # two of a chat, whatever it works on
         for thread, here, there in opened:
             there.close()
             thread.join(5)
@@ -2463,11 +2510,11 @@ class QueueTest(Case):
         connection = unittest.mock.Mock(outdated=False)
         line = json.dumps({**news, "place": 3, "waiting": 4, "running": [], "urgent": plain["urgent"]}).encode()
         connection.receive.side_effect = [(b"N", b'{"have": []}'), (b"Q", line), client.Lost()]
-        job = {"environment": "web", "layer": None, "get": [], "clock": 0}
+        job = {"environment": "web", "layer": None, "get": [], "clock": 0, "urgent": "why 3"}
         with unittest.mock.patch.multiple(client, connect=lambda *_: connection, leave_queue_at_pause=lambda *_: None, say=said.append), \
                 self.assertRaises(client.Lost):
             client.run_job(types.SimpleNamespace(pictures=None), self.root, unittest.mock.Mock(pack=lambda *_: b""), job, tries)
-        self.assertEqual(said, ["this clone has such a job already, so this one queues as usual: w2: urgent (why 2): t2",
+        self.assertEqual(said, ["this clone has an urgent job already, so this one queues as usual: w2: urgent (why 2): t2",
                                 "no free slot, place 3 of 4; first: w2: urgent (why 2): t2; running: -"])
         self.assertTrue(tries["second"])
 
@@ -4671,6 +4718,14 @@ class LayerTest(Case):
 class JobTest(Case):
     GOOD = {"environment": "web", "command": "true", "owner": "x", "head": "a" * 40, "base": "b" * 40, "tree": "c" * 40, "project": "d" * 16}
 
+    def test_a_job_names_the_chat_that_sent_it(self):
+        """By a hash, the same in all worktrees of the chat and for its helpers. Where nobody names one, the worktree is a chat by itself."""
+        for env, known in (({}, False), ({"PC_RUN_CHAT": ""}, False), ({"CLAUDE_CODE_SESSION_ID": "s"}, True), ({"CODEX_THREAD_ID": "s"}, True),
+                           ({"PC_RUN_CHAT": "s", "CLAUDE_CODE_SESSION_ID": "other"}, True)):
+            with self.subTest(env), unittest.mock.patch.dict(os.environ, {name: env.get(name, "") for name in client.CHATS}):
+                self.assertEqual(client.chat(), {"chat": hashlib.sha256(b"s").hexdigest()[:16]} if known else {})
+                self.assertEqual(agent.parse_job(json.dumps({**self.GOOD, **client.chat()}), {"web": {}})["chat"], client.chat().get("chat", "x"))
+
     def test_only_a_well_formed_job_is_accepted(self):
         parsed = agent.parse_job(json.dumps(self.GOOD), {"web": {}})
         self.assertEqual((parsed["folder"], parsed["minutes"], parsed["get"], parsed["urgent"]), (".", 15, [], ""))
@@ -4680,7 +4735,7 @@ class JobTest(Case):
             self.assertEqual(agent.parse_job(json.dumps({**self.GOOD, way: "the password reset, key %s" % ("a1B2" * 9)}), {"web": {}})[way], "the password reset, key ...")
         for change in ({"environment": "other"}, {"tree": "HEAD"}, {"project": "../base"}, {"folder": "../x"}, {"folder": "/etc"}, {"get": ["/etc"]},
                        {"get": ["a/../../b"]}, {"minutes": 0}, {"minutes": True}, {"minutes": 61}, {"waited": -1}, {"waited": "9"}, {"env": {"A=B": "x"}},
-                       {"command": ""}, {"command": "a\0b"}, {"urgent": "x" * 81}, {"urgent": 1}):
+                       {"command": ""}, {"command": "a\0b"}, {"urgent": "x" * 81}, {"urgent": 1}, {"chat": ""}, {"chat": 1}, {"chat": "../x"}):
             with self.subTest(change), self.assertRaises(agent.Refused):
                 agent.parse_job(json.dumps({**self.GOOD, **change}), {"web": {}})
 
