@@ -249,7 +249,8 @@ echo 'PC-RUN {"status":"ok"}'""")):
             self.app.read_tray.side_effect = [self.file(stop=True), b""]
             raise self.app.Lost
 
-        code, words = self.played(run_job, urgent="x")
+        with unittest.mock.patch.dict(os.environ, {"PC_RUN_CHAT": "a chat"}):
+            code, words = self.played(run_job, urgent="x")
         self.assertEqual((code, attempts), (0, [(0, 16 * n, 32 * n) for n in range(7)]))
         self.assertEqual(sum("This job waits and keeps its place" in word for word in words), 6)
         self.assertEqual(sum(word == "the owner's pause is over" for word in words), 6)
@@ -1511,7 +1512,7 @@ class QueueTest(Case):
 
     def test_a_chat_has_its_places_in_whatever_worktrees_it_works(self):
         """29.12.2026: a chat with three worktrees held five of seven places, while the check of a release stood tenth."""
-        queue, now = agent.Queue(8, 2, None), time.time()
+        queue, now = agent.Queue(8, 2), time.time()
         queue.processors, queue.memory_mb, queue.looked = 13, 9000, float("inf")
         job = lambda number, chat, **more: {**self.job(number, "w%d" % number), "chat": chat, "queued": now - number, "seconds": 300, **more}
         queue.running = [job(number, "c1", started=now - 100) for number in (1, 2)]
@@ -1527,7 +1528,7 @@ class QueueTest(Case):
 
     def test_one_that_its_chat_holds_back_does_not_keep_the_turn_of_the_others(self):
         """Between two others goes the oldest that has waited long. One without a place cannot go, so nobody waits for that."""
-        queue, now = agent.Queue(8, 2, None), time.time()
+        queue, now = agent.Queue(8, 2), time.time()
         queue.processors, queue.memory_mb, queue.looked, queue.owes = 13, 9000, float("inf"), "any"
         job = lambda number, chat, **more: {**self.job(number, "w%d" % number), "chat": chat, "queued": now - 700 - number, "waited": 700 + number, "seconds": 300, **more}
         queue.running = [job(number, "c1", started=now - 100) for number in (1, 2)]
@@ -1540,7 +1541,7 @@ class QueueTest(Case):
 
     def test_a_place_that_became_a_long_one_counts_at_once(self):
         """The order may be half a second old, and in that time a quick one can pass its minute."""
-        queue, now = agent.Queue(8, 2, None), [100_000.0]
+        queue, now = agent.Queue(8, 2), [100_000.0]
         queue.processors, queue.memory_mb, queue.looked = 13, 9000, float("inf")
         job = lambda number, chat, **more: {**self.job(number, "w%d" % number), "chat": chat, "queued": now[0] - number, "seconds": 300, **more}
         queue.running = [job(1, "c1", started=now[0] - 300), job(2, "c1", started=now[0] - 59.9, quick=True, seconds=9)]
