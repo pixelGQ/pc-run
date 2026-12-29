@@ -1198,7 +1198,8 @@ def walk(root, path):
 
 
 def checkout_script(store, tree, head, base):
-    """Runs as the job's user: a repository of two commits (the base, then HEAD) with the snapshot as files."""
+    """Runs as the job's user: a repository of two commits (the base, then HEAD) with the snapshot as files. The second read-tree needs --reset
+    too: without it git forgets what it knows of the files and reads all of them again, 1.4 s for 13000 files before every command."""
     quoted = {"store": shlex.quote(str(store.path / "objects")), "tree": tree, "head": head, "base": base}
     return """set -e
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
@@ -1210,7 +1211,7 @@ mkdir -p .git/objects/info; echo {store} > .git/objects/info/alternates
 base=$(git commit-tree -m 'pc-run: base' {base}); head=$(git commit-tree -m 'pc-run: HEAD' -p $base {head})
 git update-ref refs/heads/main $base; git update-ref refs/remotes/origin/main $base; git update-ref HEAD $head
 git read-tree -u --reset {tree}
-git read-tree {head}
+git read-tree --reset {head}
 git update-index -q --refresh || true
 """.format(**quoted)
 
