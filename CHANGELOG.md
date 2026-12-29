@@ -8,7 +8,7 @@ Update: `git pull`, `./install.sh`, then `pc-run --refresh`. Your settings and t
 
 - **The queue is shared by chats, not by worktrees.** An agent that works in three worktrees held five of our seven places, while the check that a merge waited for stood tenth. Now a chat gets two long places and two short ones while another chat waits, however many worktrees it and its helpers have. Of 620 jobs of one morning, played again by the new rules, the chat that waited longest would have waited 91 seconds instead of 168 on average, and all jobs together 34 instead of 38. [What counts as a chat](docs/reference.md#the-queue).
 - **Two `--first` per chat** instead of one per clone, so the checks of two merges need not wait for each other. `--urgent` stays at one per clone.
-- A job that has waited long and lacks memory is no longer passed by one short job after the other when those run on for longer than promised.
+- A job that has waited long and lacks memory is no longer passed by one short job after the other when those run on for longer than promised, also when it lacks processors too.
 - A long job that its own chat holds back no longer takes the turn of the others.
 
 ## 0.3.1 - 2026-12-28

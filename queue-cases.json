@@ -1644,6 +1644,87 @@
       }
     },
     {
+      "name": "nor where that one lacks processors as well",
+      "because": "b needs all of them and the memory; q1 runs on, and a row of such ones would hold both for good",
+      "pc": {
+        "processors": 4.0,
+        "memory_mb": 2400
+      },
+      "running": [
+        {
+          "id": "q1",
+          "project": "a",
+          "tree": "a3",
+          "for_s": 70,
+          "usual_s": 40,
+          "mb": 300
+        }
+      ],
+      "waiting": [
+        {
+          "id": "b",
+          "project": "a",
+          "tree": "a2",
+          "waits_s": 700,
+          "usual_s": 300,
+          "mb": 2200,
+          "processors": 4.0
+        },
+        {
+          "id": "q2",
+          "project": "a",
+          "tree": "a4",
+          "waits_s": 5,
+          "usual_s": 40,
+          "mb": 300
+        }
+      ],
+      "expect": {
+        "start": null,
+        "why": {
+          "b": "processors"
+        }
+      }
+    },
+    {
+      "name": "one that ran on before keeps no quick one waiting",
+      "because": "r1 began 200 s before b had waited long, and what it holds is not free before its end anyway",
+      "pc": {
+        "memory_mb": 3000
+      },
+      "running": [
+        {
+          "id": "r1",
+          "project": "a",
+          "tree": "a1",
+          "for_s": 300,
+          "on_trial": true,
+          "mb": 1500
+        }
+      ],
+      "waiting": [
+        {
+          "id": "b",
+          "project": "a",
+          "tree": "a2",
+          "waits_s": 700,
+          "usual_s": 300,
+          "mb": 2300
+        },
+        {
+          "id": "q2",
+          "project": "a",
+          "tree": "a4",
+          "waits_s": 5,
+          "usual_s": 40,
+          "mb": 300
+        }
+      ],
+      "expect": {
+        "start": "q2"
+      }
+    },
+    {
       "name": "before that it may",
       "because": "b waits for a minute only",
       "running": [

@@ -408,10 +408,13 @@ class Queue:
             return first, False
         if job := self.passes(first, order):
             return job, False
-        # One that waits for memory only lets one quick one pass at a time, or it would never get it; when it has waited long, the next
-        # one only after the end of the last, also of one that took longer than promised.
-        late = time.time() - first["queued"] - first.get("held", 0) > LATE
-        if self.fits(first) and any(self.is_quick(job) or late and (job["quick"] or job.get("trial")) for job in self.running):
+        # One that waits for memory only lets one quick one pass at a time, or it would never get it. When it has waited long, the next one
+        # passes only after the end of the last, also of one that took longer than promised: a row of these would hold the memory for good.
+        # One from before that moment keeps nobody waiting, it is through some time.
+        lacks, since = first["memory_mb"] > self.left(), first["queued"] + first.get("held", 0) + LATE
+        late = time.time() > since
+        row = any((job["quick"] or job.get("trial")) and job["started"] > since for job in self.running)
+        if lacks and (self.fits(first) and any(map(self.is_quick, self.running)) or row):
             return None, False
         if job := next((job for job in order if job["quick"] and self.fits(job) and self.room(job)), None):
             return job, False
@@ -419,7 +422,7 @@ class Queue:
             return (first, True) if self.may_try(first) and self.room(first) else (None, False)
         # What one that has waited long lacks is not given away for long: memory not at all, processors after PASS_SECONDS no more. A pause
         # does not count here: after it everybody is late, and each large one would keep its room at once.
-        if late and (self.fits(first) or time.monotonic() - self.stuck[1] >= PASS_SECONDS):
+        if late and (lacks or time.monotonic() - self.stuck[1] >= PASS_SECONDS):
             return None, False
         others = [job for job in order if not (late and job["chat"] == first["chat"])]  # a second place would only keep it waiting
         if job := next((job for job in others if self.may_try(job) and self.room(job)), None):

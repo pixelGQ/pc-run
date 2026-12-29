@@ -188,8 +188,13 @@ impl Limits {
 
     /// Longer than its limit, without the time in a pause.
     pub fn has_waited_long(&self, job: &Ticket) -> bool {
+        self.beyond_limit(job) > 0
+    }
+
+    /// For how long it has waited long.
+    fn beyond_limit(&self, job: &Ticket) -> Seconds {
         let limit = if job.kind.is_small() { self.late_small_s } else { self.late_check_s };
-        job.waits_s - job.pause_s > limit
+        job.waits_s - job.pause_s - limit
     }
 
     /// Whether every second start is for it, once it is the oldest.
@@ -481,10 +486,12 @@ impl State {
             }
         }
         let long = self.limits.has_waited_long(first);
-        // One that waits for memory only lets one quick one pass at a time, or it would never get it; when it has waited long, the
-        // next one only after the end of the last, also of one that took longer than promised.
-        let promised = |run: &Ticket| self.limits.is_known_quick(run) || run.on_trial;
-        if fits && (self.quick() > 0 || long && self.small().any(promised)) {
+        // One that waits for memory only lets one quick one pass at a time, or it would never get it. When it has waited long, the
+        // next one passes only after the end of the last, also of one that took longer than promised: a row of these would hold the
+        // memory for good. One from before that moment keeps nobody waiting, it is through some time.
+        let since = self.limits.beyond_limit(first);
+        let in_a_row = |run: &Ticket| (self.limits.is_known_quick(run) || run.on_trial) && run.for_s < since;
+        if !room && (fits && self.quick() > 0 || self.small().any(in_a_row)) {
             return None;
         }
         if let Some(job) = line.iter().filter(|job| self.limits.is_known_quick(job)).find(can) {
@@ -497,7 +504,7 @@ impl State {
         }
         // What one that has waited long lacks is not given away for long: memory not at all, processors and places only for a
         // while. A pause does not count here: after it everybody is late, and each large one would keep its room at once.
-        if long && (fits || first.no_room_s >= self.limits.room_is_kept_after_s) {
+        if long && (!room || first.no_room_s >= self.limits.room_is_kept_after_s) {
             line.iter().skip(1).for_each(|job| _ = why.insert(job.id.clone(), Why::Kept));
             return None;
         }
