@@ -799,6 +799,7 @@ def parse_job(data, environments):
     minutes = job.get("minutes", 15)
     if type(minutes) is not int or not 1 <= minutes <= 60:
         raise Refused("invalid time limit")
+    guess["quick"] = guess["quick"] or minutes == 1  # it is stopped then, so nobody has to know the command
     if "chat" in job and not PROJECT.fullmatch(str(job["chat"])):
         raise Refused("invalid chat")
     owner = re.sub(r"[^A-Za-z0-9._/@-]", "_", text(job.get("owner"), 100, "owner"))

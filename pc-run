@@ -14,7 +14,7 @@ Output streams, the exit code is the command's own; bash runs it with pipefail, 
 
   --pictures DIR   save screenshots and other files the command wrote to $PC_RUN_RESULTS, in an empty folder
   --get PATH       bring a file or folder back to the same place (repeat it for more); all of it arrives or nothing
-  --env NAME=TEXT, --minutes N   set a variable for the command; stop it after N minutes (15; at most 60)
+  --env NAME=TEXT, --minutes N   set a variable for the command; stop it after N minutes (15; at most 60; 1 gets a quick place)
   --wait N         when the PC is off or full, try again for N minutes (off: 0, full: 10, once in the queue: 20)
   --urgent WHY     the next to start; only to repair a fault that people have right now; all who wait read WHY. One per clone
   --first WHY      after the urgent ones, before all others: the check that a merge waits for. Two per chat

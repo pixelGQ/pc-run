@@ -33,7 +33,7 @@ Options come before the command; `pc-run --help` prints a short manual.
 | `--pictures DIR` | save the files the command wrote to `$PC_RUN_RESULTS`, also when it failed. `DIR` is new, empty, or was filled by `pc-run` before |
 | `--get PATH` | bring a file or folder back to the same place; repeat for more. Nothing changes unless the command passed and all of it arrived. No links, `.git`, `node_modules` or files called `HEAD`. It ends with 76 and changes nothing when one of the files would replace one that the job did not get (it stayed here, is ignored, unknown to git, or of a submodule or another repository inside), has a name that stays here, or changed here since the job was sent; `pc-run` names it. Ignored files are replaced only when git ignores PATH itself, as `dist` with the line `dist/`; `dist/*` ignores only what is in it. That line has to be on main, today and where your branch left it, or in your own ignore list |
 | `--env NAME=TEXT` | set a variable for the command |
-| `--minutes N` | stop the command after N minutes (default 15, at most 60) |
+| `--minutes N` | stop the command after N minutes (default 15, at most 60). With 1 it counts as a short command from the first time on, and those hardly wait: [the queue](#the-queue) |
 | `--wait N` | try again for N minutes when the PC is off or full (default: 10 when it is full, 25 for a renewed guest, 20 once the command had a place in the queue, else 0). It does not wait for a step that is missing, such as `--refresh`. The N minutes begin anew each time the command gets a place in the queue, and when its job was cut, the latter five times at most |
 | `--urgent WHY` | start next, before all who wait. Only to repair a fault that people have right now; everybody in the queue reads WHY (at most 80 characters). One per clone, its worktrees included; a second one queues as usual. It does not wait for a free processor, only for memory and a place. Running jobs are not cut. Needs `--` before the command |
 | `--first WHY` | start after the urgent ones and before all others: the check that a merge or a release waits for. WHY and the `--` as with `--urgent`. Two per chat; a third one queues as usual |
@@ -83,7 +83,7 @@ It holds 40 jobs at most. Who is next:
 1. `--urgent`, then `--first`.
 2. Then projects take turns: next is the one that used least of the PC in the last hour, within it the chat that did, then the oldest job.
 3. A job that has waited over 10 minutes, or through a [pause](tray.md), gets every second start, so nobody waits for ever.
-4. While another chat waits, a chat has at most two long jobs running, two short ones, and four in all. Short is a command that took under a minute last time; one that runs on after its minute counts as long. When nobody else waits, a chat may have every place.
+4. While another chat waits, a chat has at most two long jobs running, two short ones, and four in all. Short is a command that took under a minute last time, or that `--minutes 1` stops after one; what runs on after its minute counts as long. When nobody else waits, a chat may have every place.
 
 A chat is one conversation with an agent, in whatever worktrees it and its helpers work: Claude Code and Codex name it in `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID`, any other program can do so in `PC_RUN_CHAT`, which goes before those two. Only a hash of it goes to the PC. Where no name is set, as in your own terminal or in a script, each worktree counts by itself.
 

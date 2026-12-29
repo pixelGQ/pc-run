@@ -4727,6 +4727,11 @@ class JobTest(Case):
                 self.assertEqual(client.chat(), {"chat": hashlib.sha256(b"s").hexdigest()[:16]} if known else {})
                 self.assertEqual(agent.parse_job(json.dumps({**self.GOOD, **client.chat()}), {"web": {}})["chat"], client.chat().get("chat", "x"))
 
+    def test_a_command_that_is_stopped_after_a_minute_is_short_from_the_first_time_on(self):
+        for minutes, last, quick in ((1, None, True), (1, [75, 300, 1.0], True), (2, None, False), (2, [30, 300, 1.0], True), (2, [75, 300, 1.0], False)):
+            with self.subTest(minutes=minutes, last=last):
+                self.assertIs(agent.parse_job(json.dumps({**self.GOOD, "minutes": minutes, "last": last}), {"web": {}})["quick"], quick)
+
     def test_only_a_well_formed_job_is_accepted(self):
         parsed = agent.parse_job(json.dumps(self.GOOD), {"web": {}})
         self.assertEqual((parsed["folder"], parsed["minutes"], parsed["get"], parsed["urgent"]), (".", 15, [], ""))
