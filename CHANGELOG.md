@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a minor version may change settings; it is then said here, with what to do.
 
+## 0.3.3 - 2026-12-29
+
+Update: `git pull`, `./install.sh`, then `pc-run --refresh`. Your settings and the packages on the PC stay.
+
+- **`--minutes 1` gets a quick place at once.** The queue knew a command as short only when it had run before. So a new one that takes half a second, such as a formatter for the files you just changed, waited like a long test, on a full PC of ours up to 15 minutes. Now you say that a minute is enough, and it starts beside the long ones. After that minute it is stopped with exit code 124.
+
 ## 0.3.2 - 2026-12-29
 
 Update: `git pull`, `./install.sh`, then `pc-run --refresh`. Your settings and the packages on the PC stay.
