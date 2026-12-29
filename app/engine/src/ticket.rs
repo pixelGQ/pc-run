@@ -51,7 +51,7 @@ pub enum Why {
     Turn,
     /// All places are taken.
     Place,
-    /// Its worktree has as many places as it gets while others wait.
+    /// Its chat has as many places as it gets while others wait.
     Tree,
     Processors,
     Memory,
@@ -76,7 +76,7 @@ pub struct Ticket {
     pub id: String,
     pub kind: Kind,
     pub project: String,
-    /// The worktree, or whatever else tells the jobs of one project apart.
+    /// Who asks: one chat of an agent, in whatever worktrees it works; where nobody says that, the worktree.
     pub tree: String,
     pub way: Way,
     /// Since it was sent, with the time in a pause.

@@ -36,7 +36,7 @@ Options come before the command; `pc-run --help` prints a short manual.
 | `--minutes N` | stop the command after N minutes (default 15, at most 60) |
 | `--wait N` | try again for N minutes when the PC is off or full (default: 10 when it is full, 25 for a renewed guest, 20 once the command had a place in the queue, else 0). It does not wait for a step that is missing, such as `--refresh`. The N minutes begin anew each time the command gets a place in the queue, and when its job was cut, the latter five times at most |
 | `--urgent WHY` | start next, before all who wait. Only to repair a fault that people have right now; everybody in the queue reads WHY (at most 80 characters). One per clone, its worktrees included; a second one queues as usual. It does not wait for a free processor, only for memory and a place. Running jobs are not cut. Needs `--` before the command |
-| `--first WHY` | start after the urgent ones and before all others: the check that a merge or a release waits for. WHY, the limit of one per clone and the `--` as with `--urgent` |
+| `--first WHY` | start after the urgent ones and before all others: the check that a merge or a release waits for. WHY and the `--` as with `--urgent`. Two per chat; a third one queues as usual |
 | `--here` | run on the Linux machine instead, with the time limit; no pictures |
 | `--old-deps` | run although the worktree changes the files the guest's packages are made from |
 | `--verbose` | name all files that stayed, not only the first eight, and print the times of each step |
@@ -81,9 +81,11 @@ The guest boots from a throwaway disk over a read-only system image and turns it
 It holds 40 jobs at most. Who is next:
 
 1. `--urgent`, then `--first`.
-2. Then projects take turns: next is the one that used least of the PC in the last hour, within it the worktree that did, then the oldest job.
+2. Then projects take turns: next is the one that used least of the PC in the last hour, within it the chat that did, then the oldest job.
 3. A job that has waited over 10 minutes, or through a [pause](tray.md), gets every second start, so nobody waits for ever.
-4. While others wait, a worktree has two jobs running at most.
+4. While another chat waits, a chat has at most two long jobs running, two short ones, and four in all. Short is a command that took under a minute last time; one that runs on after its minute counts as long. When nobody else waits, a chat may have every place.
+
+A chat is one conversation with an agent, in whatever worktrees it and its helpers work: Claude Code and Codex name it in `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID`, any other program can do so in `PC_RUN_CHAT`, which goes before those two. Only a hash of it goes to the PC. Where no name is set, as in your own terminal or in a script, each worktree counts by itself.
 
 The next job starts when there is enough for it beside those that run:
 

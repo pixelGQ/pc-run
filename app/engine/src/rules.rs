@@ -20,9 +20,9 @@ pub struct Limits {
     pub late_small_s: Seconds,
     /// The same for a job with a machine of its own; then room is kept for it.
     pub late_check_s: Seconds,
-    /// Projects and worktrees share by what they used in this time.
+    /// Projects and chats share by what they used in this time.
     pub last_s: Seconds,
-    /// So many jobs of one worktree run at a time while others wait.
+    /// So many long jobs of one chat run at a time while others wait, and so many quick ones; so many of them may be for a merge.
     pub places_of_a_tree: usize,
     /// So many new commands may hold a quick place at a time, also those that turned out to be long.
     pub trials: usize,
@@ -94,7 +94,7 @@ impl Default for Pc {
     }
 }
 
-/// What the ended jobs of a worktree took of the processors in the last hour, in seconds of one.
+/// What the ended jobs of a chat took of the processors in the last hour, in seconds of one.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Used {
     pub project: String,
@@ -188,8 +188,13 @@ impl Limits {
 
     /// Longer than its limit, without the time in a pause.
     pub fn has_waited_long(&self, job: &Ticket) -> bool {
+        self.beyond_limit(job) > 0
+    }
+
+    /// For how long it has waited long.
+    fn beyond_limit(&self, job: &Ticket) -> Seconds {
         let limit = if job.kind.is_small() { self.late_small_s } else { self.late_check_s };
-        job.waits_s - job.pause_s > limit
+        job.waits_s - job.pause_s - limit
     }
 
     /// Whether every second start is for it, once it is the oldest.
@@ -266,7 +271,7 @@ impl State {
         let job = &self.waiting[place];
         match job.kind {
             Kind::Small => {
-                self.owes = owed(self.owes, job, self.oldest_late(&small));
+                self.owes = owed(self.owes, job, self.oldest_late(&self.free(&small, &self.places())));
                 // Two in a row let the small ones that are late go first; once those have started, checks count anew.
                 if self.limits.is_late(job) && small.iter().filter(|job| self.limits.is_late(job)).count() == 1 {
                     self.checks_in_a_row = 0;
@@ -280,10 +285,11 @@ impl State {
         self.running.push(job);
     }
 
-    /// One urgent job and one for a merge for each project; the second one of a kind goes the ordinary way.
-    pub fn way_for(&self, project: &str, way: Way) -> Way {
-        let taken = self.running.iter().chain(&self.waiting).any(|job| job.project == project && job.way == way);
-        if taken { Way::Ordinary } else { way }
+    /// One urgent job for each project and two for a merge for each chat; one more of a kind goes the ordinary way.
+    pub fn way_for(&self, project: &str, tree: &str, way: Way) -> Way {
+        let own = |job: &&Ticket| job.way == way && job.project == project && (way == Way::Urgent || job.tree == tree);
+        let most = if way == Way::Urgent { 1 } else { self.limits.places_of_a_tree };
+        if self.running.iter().chain(&self.waiting).filter(own).count() < most { way } else { Way::Ordinary }
     }
 
     // --- jobs with a machine of their own ---
@@ -377,10 +383,33 @@ impl State {
         self.small().filter(|job| self.limits.runs_quick(job)).count()
     }
 
-    /// The worktree has its places already.
-    fn is_capped(&self, job: &Ticket) -> bool {
-        let runs = self.small().filter(|run| run.tree == job.tree && run.project == job.project).count();
-        job.way.is_ordinary() && runs >= self.limits.places_of_a_tree
+    /// Whose place it takes, and whether only a quick one. A new command takes a long one, also on trial: half of them turn out to
+    /// be long.
+    fn place<'a>(&self, job: &'a Ticket) -> Place<'a> {
+        (&job.project, &job.tree, self.limits.is_known_quick(job) && job.for_s < self.limits.quick_s)
+    }
+
+    fn places(&self) -> BTreeMap<Place<'_>, usize> {
+        let mut places = BTreeMap::new();
+        for job in self.small() {
+            *places.entry(self.place(job)).or_default() += 1;
+        }
+        places
+    }
+
+    /// Those of the waiting jobs that the limits of their chat let start: so many places of a kind, and twice as many in all, for
+    /// a quick one that runs on counts as a long one. Everybody when only one chat waits, or when each of them has its places.
+    fn free<'a>(&self, waiting: &[&'a Ticket], places: &BTreeMap<Place<'_>, usize>) -> Vec<&'a Ticket> {
+        let (most, of) = (self.limits.places_of_a_tree, |place: Place<'_>| places.get(&place).copied().unwrap_or(0));
+        let has_its_places = |job: &Ticket| {
+            let (project, tree, quick) = self.place(job);
+            let (same, other) = (of((project, tree, quick)), of((project, tree, !quick)));
+            same >= most || same + other >= 2 * most
+        };
+        let alone = waiting.windows(2).all(|two| two[0].tree == two[1].tree && two[0].project == two[1].project);
+        let free = |job: &&'a Ticket| alone || !job.way.is_ordinary() || !has_its_places(job);
+        let free: Vec<&Ticket> = waiting.iter().copied().filter(free).collect();
+        if free.is_empty() { waiting.to_vec() } else { free }
     }
 
     fn processors_allow(&self, wanted: f64) -> bool {
@@ -422,17 +451,19 @@ impl State {
         let first = *line.first()?;
         let start = |job: &Ticket| Some(Start { id: job.id.clone(), on_trial: false });
         let can = |job: &&&Ticket| self.fits(job) && self.has_room(job);
+        let free = self.free(line, &self.places());
+        let is_capped = |job: &Ticket| free.iter().all(|other| other.id != job.id);
         if let Some(Kept { why: word, passable }) = kept {
             line.iter().for_each(|job| _ = why.insert(job.id.clone(), word));
             // Quick ones slip through where only memory is missing, one at a time.
             let slips = word == Why::Kept && self.quick() == 0;
             let may = |job: &&&Ticket| {
-                passable && job.way == Way::Urgent || slips && self.limits.is_known_quick(job) && !self.is_capped(job)
+                passable && job.way == Way::Urgent || slips && self.limits.is_known_quick(job) && !is_capped(job)
             };
             return line.iter().filter(may).find(can).and_then(|job| start(job));
         }
         for job in line {
-            why.insert(job.id.clone(), if self.is_capped(job) { Why::Tree } else { Why::Turn });
+            why.insert(job.id.clone(), if is_capped(job) { Why::Tree } else { Why::Turn });
         }
         if self.small().next().is_none() {
             return start(first); // nobody else would make room for it
@@ -441,9 +472,8 @@ impl State {
             why.insert(first.id.clone(), Why::Place);
             return None;
         }
-        let open: Vec<&Ticket> = line.iter().copied().filter(|job| !self.is_capped(job)).collect();
-        // One that is capped stands first only when all are.
-        let line = if self.is_capped(first) { line.to_vec() } else { open };
+        let line: Vec<&Ticket> = line.iter().copied().filter(|job| !is_capped(job)).collect();
+        let first = *line.first()?;
         let (fits, room) = (self.fits(first), self.has_room(first));
         if fits && room {
             return start(first);
@@ -455,8 +485,13 @@ impl State {
                 return start(job);
             }
         }
-        // One that waits for memory only lets one quick one pass at a time, or it would never get it.
-        if fits && self.quick() > 0 {
+        let long = self.limits.has_waited_long(first);
+        // One that waits for memory only lets one quick one pass at a time, or it would never get it. When it has waited long, the
+        // next one passes only after the end of the last, also of one that took longer than promised: a row of these would hold the
+        // memory for good. One from before that moment keeps nobody waiting, it is through some time.
+        let since = self.limits.beyond_limit(first);
+        let in_a_row = |run: &Ticket| (self.limits.is_known_quick(run) || run.on_trial) && run.for_s < since;
+        if !room && (fits && self.quick() > 0 || self.small().any(in_a_row)) {
             return None;
         }
         if let Some(job) = line.iter().filter(|job| self.limits.is_known_quick(job)).find(can) {
@@ -469,12 +504,11 @@ impl State {
         }
         // What one that has waited long lacks is not given away for long: memory not at all, processors and places only for a
         // while. A pause does not count here: after it everybody is late, and each large one would keep its room at once.
-        let long = self.limits.has_waited_long(first);
-        if long && (fits || first.no_room_s >= self.limits.room_is_kept_after_s) {
+        if long && (!room || first.no_room_s >= self.limits.room_is_kept_after_s) {
             line.iter().skip(1).for_each(|job| _ = why.insert(job.id.clone(), Why::Kept));
             return None;
         }
-        // A second place for its own worktree would only keep it waiting.
+        // A second place for its own chat would only keep it waiting.
         let own = |job: &Ticket| long && job.project == first.project && job.tree == first.tree;
         if let Some(job) = line.iter().find(|job| !own(job) && self.may_try(job) && self.has_room(job)) {
             return Some(Start { id: job.id.clone(), on_trial: true });
@@ -495,18 +529,14 @@ impl State {
     }
 
     /// The small jobs as they would start, as far as that is known now. An urgent one, one for a merge, then the job whose
-    /// project used least lately, of those the one whose worktree used least, then the oldest. Every second start is for the
+    /// project used least lately, of those the one whose chat used least, then the oldest. Every second start is for the
     /// oldest late one.
     fn small_line(&self) -> Vec<&Ticket> {
-        let mut shares = Shares::new(self);
+        let (mut shares, mut places) = (Shares::new(self), self.places());
         let mut left: Vec<&Ticket> = self.waiting.iter().filter(|job| job.kind.is_small()).collect();
         let (mut line, mut owes) = (Vec::with_capacity(left.len()), self.owes);
         while !left.is_empty() {
-            let open = |job: &&Ticket| !job.way.is_ordinary() || shares.places(job) < self.limits.places_of_a_tree;
-            let mut may: Vec<&Ticket> = left.iter().copied().filter(open).collect();
-            if may.is_empty() {
-                may.clone_from(&left);
-            }
+            let may = self.free(&left, &places);
             let Some(mut job) =
                 may.iter().copied().reduce(|best, job| if shares.compare(job, best).is_lt() { job } else { best })
             else {
@@ -521,6 +551,7 @@ impl State {
             owes = owed(owes, job, oldest);
             left.retain(|other| other.id != job.id);
             shares.add(job);
+            *places.entry(self.place(job)).or_default() += 1;
             line.push(job);
         }
         line
@@ -544,25 +575,23 @@ fn taken(job: &Ticket, seconds: Seconds) -> f64 {
     job.processors.max(1.0) * seconds as f64
 }
 
-/// What projects and worktrees used lately, with the jobs of a line added one after the other.
+/// Of a project, its chat, and whether a quick one.
+type Place<'a> = (&'a str, &'a str, bool);
+
+/// What projects and chats used lately, with the jobs of a line added one after the other.
 struct Shares<'a> {
     projects: BTreeMap<&'a str, f64>,
     trees: BTreeMap<(&'a str, &'a str), f64>,
-    /// The places that each worktree has.
-    places: BTreeMap<(&'a str, &'a str), usize>,
 }
 
 impl<'a> Shares<'a> {
     fn new(state: &'a State) -> Self {
-        let mut shares = Self { projects: BTreeMap::new(), trees: BTreeMap::new(), places: BTreeMap::new() };
+        let mut shares = Self { projects: BTreeMap::new(), trees: BTreeMap::new() };
         for used in &state.used {
             shares.give(&used.project, &used.tree, used.cpu_s);
         }
         for job in &state.running {
             shares.give(&job.project, &job.tree, taken(job, job.for_s));
-            if job.kind.is_small() {
-                *shares.places.entry((&job.project, &job.tree)).or_default() += 1;
-            }
         }
         shares
     }
@@ -574,11 +603,6 @@ impl<'a> Shares<'a> {
 
     fn add(&mut self, job: &'a Ticket) {
         self.give(&job.project, &job.tree, taken(job, job.usual_s.unwrap_or(60)));
-        *self.places.entry((&job.project, &job.tree)).or_default() += 1;
-    }
-
-    fn places(&self, job: &Ticket) -> usize {
-        self.places.get(&(&*job.project, &*job.tree)).copied().unwrap_or_default()
     }
 
     fn project(&self, job: &Ticket) -> f64 {

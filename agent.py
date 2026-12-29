@@ -215,8 +215,8 @@ class Peer:
 
 # The numbers of the queue. What they do in each case stands in queue-cases.json.
 LATE = 600  # seconds after which a waiting job counts as late: every second start is for the oldest of them
-SHARE_SECONDS = 3600  # what a project and a worktree used of the PC in this time decides who is next
-OWNER_PLACES = 2  # so many jobs of one worktree run at a time while others wait
+SHARE_SECONDS = 3600  # what a project and a chat used of the PC in this time decides who is next
+CHAT_PLACES = 2  # so many long jobs of one chat run at a time while others wait, and so many quick ones; so many may be first
 TRIALS = 2  # so many new commands may hold a quick place at a time, also those that turned out to be long
 PASS_SECONDS, PASSES = 120, 2  # see Queue.passes
 # The restart for a newer version holds nobody back until it is near: when all that runs is known to end within DRAIN_SOON
@@ -237,11 +237,12 @@ def named(job):
 
 
 class Queue:
-    """Next is an urgent job, one per clone, then one sent with --first, one per clone; then the job whose project used least of
-    the PC in the last hour, of those the one whose worktree did, then the oldest. Between two of all these goes the oldest one
-    that has waited long or through a pause, but before an urgent one only when the last such start was urgent too. While others
-    wait, a worktree gets no third place. When the next one finds no room, others that do go on; for one that has waited long
-    that ends after PASS_SECONDS, and then only quick ones pass until it has its room.
+    """Next is an urgent job, one per clone, then one sent with --first, two per chat; then the job whose project used least of
+    the PC in the last hour, of those the one whose chat did, then the oldest. Between two of all these goes the oldest one that
+    has waited long or through a pause, but before an urgent one only when the last such start was urgent too. While another chat
+    waits, a chat gets no third long place, no third quick one and no fifth in all, however many worktrees it works in. When the
+    next one finds no room, others that do go on; for one that has waited long that ends after PASS_SECONDS, and then only quick
+    ones pass until it has its room.
     It starts only when there is enough for it beside the others, so that what runs ends at full speed: 1 processor for a quick
     or an urgent one, for a long one what its command used last time, and the memory its command took last time. The first urgent
     one waits for no processor: somebody stands still until it ends, and the others lose little. What runs counts for what it
@@ -258,7 +259,7 @@ class Queue:
         self.running = []
         self.waiting = []
         self.ended = deque(maxlen=20)  # (when, what the greeting says of it) of the last ones that had begun
-        self.used = []  # what ended jobs used of the PC: [(when it ended, processor seconds, project, worktree)]
+        self.used = []  # what ended jobs used of the PC: [(when it ended, processor seconds, project, chat)]
         self.connections = self.jobs = 0
         self.idle_since = time.monotonic()
         self.other_size_since = None  # a start now would bring clearly more or less memory
@@ -284,17 +285,31 @@ class Queue:
         return max(0, seconds) * max(1, self.uses(job))  # a clock can jump back
 
     def shares(self):
-        """What each project and each worktree used of the PC lately."""
-        now, projects, owners = time.time(), Counter(), Counter()
+        """What each project and each chat used of the PC lately."""
+        now, projects, chats = time.time(), Counter(), Counter()
         self.used = [item for item in self.used if item[0] > now - SHARE_SECONDS]
-        for _, taken, project, owner in [*self.used, *((now, self.takes(job, now - job["started"]), job["environment"], job["owner"]) for job in self.running)]:
+        for _, taken, project, chat in [*self.used, *((now, self.takes(job, now - job["started"]), job["environment"], job["chat"]) for job in self.running)]:
             projects[project] += taken
-            owners[owner] += taken
-        return projects, owners
+            chats[chat] += taken
+        return projects, chats
 
-    def capped(self, job):
-        """Whether its worktree has its places already."""
-        return not job["urgent"] and not job["first"] and sum(item["owner"] == job["owner"] for item in self.running) >= OWNER_PLACES
+    @staticmethod
+    def place(job):
+        """Whose place it takes, and whether only a quick one. A new command takes a long one, also on trial: half of them turn out to be long."""
+        return job["chat"], job["quick"] and time.time() - job.get("started", float("inf")) < 60
+
+    def places(self):
+        return Counter(map(self.place, self.running))
+
+    def free(self, waiting, places):
+        """Those of the waiting jobs that the limits of their chat let start: so many places of a kind, and twice as many in all, for a quick
+        one that runs on counts as a long one. Everybody when only one chat waits, or when each of them has its places."""
+        def has_its_places(job):
+            chat, quick = self.place(job)
+            return places[chat, quick] >= CHAT_PLACES or places[chat, True] + places[chat, False] >= 2 * CHAT_PLACES
+        if len({job["chat"] for job in waiting}) < 2:
+            return waiting
+        return [job for job in waiting if job["urgent"] or job["first"] or not has_its_places(job)] or waiting
 
     def may_try(self, job):
         """Whether a new command may have a quick place. It needs a processor that is free, so beside a neighbour all stay in their share."""
@@ -377,7 +392,8 @@ class Queue:
     def pick(self):
         """That job, and whether it only tries a quick place, see may_try."""
         self.look()
-        order = self.order()
+        free = set(map(id, self.free(self.waiting, self.places())))
+        order = [job for job in self.order() if id(job) in free]
         if self.draining is not None:
             # They use the time until the long one ends, but do not put it off.
             order = [job for job in order if job["quick"] or job["urgent"]] if self.holder() else []
@@ -388,14 +404,17 @@ class Queue:
         if short_of(disk_room(DISK), ROOM):
             return None, False
         first = order[0]
-        if not self.capped(first):
-            order = [job for job in order if not self.capped(job)]
         if self.fits(first) and self.room(first):
             return first, False
         if job := self.passes(first, order):
             return job, False
-        # One that waits for memory only lets one quick one pass at a time, or it would never get it.
-        if self.fits(first) and any(map(self.is_quick, self.running)):
+        # One that waits for memory only lets one quick one pass at a time, or it would never get it. When it has waited long, the next one
+        # passes only after the end of the last, also of one that took longer than promised: a row of these would hold the memory for good.
+        # One from before that moment keeps nobody waiting, it is through some time.
+        lacks, since = first["memory_mb"] > self.left(), first["queued"] + first.get("held", 0) + LATE
+        late = time.time() > since
+        row = any((job["quick"] or job.get("trial")) and job["started"] > since for job in self.running)
+        if lacks and (self.fits(first) and any(map(self.is_quick, self.running)) or row):
             return None, False
         if job := next((job for job in order if job["quick"] and self.fits(job) and self.room(job)), None):
             return job, False
@@ -403,13 +422,12 @@ class Queue:
             return (first, True) if self.may_try(first) and self.room(first) else (None, False)
         # What one that has waited long lacks is not given away for long: memory not at all, processors after PASS_SECONDS no more. A pause
         # does not count here: after it everybody is late, and each large one would keep its room at once.
-        long = time.time() - first["queued"] - first.get("held", 0) > LATE
-        if long and (self.fits(first) or time.monotonic() - self.stuck[1] >= PASS_SECONDS):
+        if late and (lacks or time.monotonic() - self.stuck[1] >= PASS_SECONDS):
             return None, False
-        others = [job for job in order if not (long and job["owner"] == first["owner"])]  # a second place would only keep it waiting
+        others = [job for job in order if not (late and job["chat"] == first["chat"])]  # a second place would only keep it waiting
         if job := next((job for job in others if self.may_try(job) and self.room(job)), None):
             return job, True
-        return (None if long else next((job for job in order if self.fits(job) and self.room(job)), None)), False
+        return (None if late else next((job for job in order if self.fits(job) and self.room(job)), None)), False
 
     def why(self):
         """What the next job waits for, in words, by the same rules as next; nothing when none waits or it is about to start."""
@@ -484,23 +502,23 @@ class Queue:
         return list(order)
 
     def new_order(self):
-        projects, owners = self.shares()
-        places = Counter(job["owner"] for job in self.running)
+        projects, chats = self.shares()
+        places = self.places()
         left, order, owes = list(self.waiting), [], self.owes
         while left:
-            may = [job for job in left if job["urgent"] or job["first"] or places[job["owner"]] < OWNER_PLACES] or left
+            may = self.free(left, places)
             job = min(may, key=lambda item: (not item["urgent"], not item["first"], *(
-                () if item["urgent"] or item["first"] else (projects[item["environment"]], owners[item["owner"]])),
+                () if item["urgent"] or item["first"] else (projects[item["environment"]], chats[item["chat"]])),
                 item["queued"], item["number"]))
             oldest = self.oldest_late(may)
             if oldest and (owes == "urgent" or owes and not job["urgent"]):
                 job = oldest
             owes = self.owed(owes, job, oldest)
             left.remove(job)
-            places[job["owner"]] += 1
+            places[self.place(job)] += 1
             taken = self.takes(job, job["seconds"] or 60)
             projects[job["environment"]] += taken
-            owners[job["owner"]] += taken
+            chats[job["chat"]] += taken
             order.append(job)
         return order
 
@@ -510,10 +528,10 @@ class Queue:
                 raise Refused("the queue is full (%d jobs)" % MAX_QUEUE, 75)
             job["queued"], job["entered"] = time.time() - job["waited"], time.monotonic()
             second = ""
-            for way in ("urgent", "first"):  # one of each a clone, or everybody would come that way
-                other = next((item for item in [*self.running, *self.waiting] if item[way] and item["project"] == job["project"]), None)
-                if job[way] and other:
-                    job[way], second = "", named(other)
+            for way, whose, most in ("urgent", "project", 1), ("first", "chat", CHAT_PLACES):  # with more, everybody would come that way
+                same = [item for item in [*self.running, *self.waiting] if item[way] and item[whose] == job[whose]]
+                if job[way] and len(same) >= most:
+                    job[way], second = "", ", ".join(map(named, same))
             self.waiting.append(job)
             self.changed.notify_all()
         told = None
@@ -525,7 +543,7 @@ class Queue:
                         head = self.order()[0]
                         if head is not job and (job["urgent"] or job["first"]) and self.draining is None:
                             head["passed"], self.stuck = head.get("passed", 0) + 1, (None, 0)
-                        self.owes = self.owed(self.owes, job, self.oldest_late(self.waiting))
+                        self.owes = self.owed(self.owes, job, self.oldest_late(self.free(self.waiting, self.places())))
                         job["trial"] = trial
                         self.waiting.remove(job)
                         job["started"] = time.time()
@@ -560,7 +578,7 @@ class Queue:
                     now = time.time()
                     self.ended.append((now, {**self.who(job), "waited_s": self.waited(job, job["started"]), "ran_s": round(max(0, now - job["started"])),
                                              "end": job["end"][0], "why": job["end"][1]}))
-                self.used.append((time.time(), self.takes(job, time.time() - job["started"]), job["environment"], job["owner"]))
+                self.used.append((time.time(), self.takes(job, time.time() - job["started"]), job["environment"], job["chat"]))
             self.changed.notify_all()
 
     def titles(self, jobs=None):
@@ -781,9 +799,12 @@ def parse_job(data, environments):
     minutes = job.get("minutes", 15)
     if type(minutes) is not int or not 1 <= minutes <= 60:
         raise Refused("invalid time limit")
+    if "chat" in job and not PROJECT.fullmatch(str(job["chat"])):
+        raise Refused("invalid chat")
+    owner = re.sub(r"[^A-Za-z0-9._/@-]", "_", text(job.get("owner"), 100, "owner"))
     return {
         "environment": name, "command": text(job.get("command"), 100_000, "command"),
-        "owner": re.sub(r"[^A-Za-z0-9._/@-]", "_", text(job.get("owner"), 100, "owner")),
+        "owner": owner, "chat": job.get("chat", owner),  # a worktree that no chat speaks for is one by itself
         "title": "".join(char if " " <= char <= "~" else " " for char in shown(text(job.get("command"), 100_000, "command"), 60)),
         "folder": relative(job.get("folder", "."), "folder"), "get": [relative(item, "get") for item in gets],
         "prepare": text(job["prepare"], 2000, "prepare") if job.get("prepare") else "",

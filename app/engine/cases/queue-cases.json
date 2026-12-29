@@ -7,7 +7,7 @@
   ],
   "fields": {
     "kind": "small, or later check, build, booking",
-    "tree": "the worktree",
+    "tree": "who asks: one chat of an agent, in whatever worktrees it works; where nobody says that, the worktree",
     "for_s": "since it started",
     "waits_s": "since it was sent, with the time in a pause",
     "pause_s": "of that, in a pause or a booking; more than 0 counts as late",
@@ -71,7 +71,7 @@
     },
     {
       "name": "the oldest first",
-      "because": "the same project, no worktree runs anything",
+      "because": "the same project, neither of the two runs anything",
       "running": [
         {"id": "r1", "project": "a", "tree": "a9", "for_s": 300}
       ],
@@ -82,7 +82,7 @@
       "expect": {"start": "b", "order": ["b", "a"]}
     },
     {
-      "name": "the worktree that used less",
+      "name": "the chat that used less",
       "because": "a1 has used the PC for 300 s, although its job waits longer",
       "running": [
         {"id": "r1", "project": "a", "tree": "a1", "for_s": 300}
@@ -94,21 +94,22 @@
       "expect": {"start": "b", "order": ["b", "a"]}
     },
     {
-      "name": "no third place while others wait",
-      "because": "a1 holds two places; that a is quick does not help it",
+      "name": "no third long place while others wait",
+      "because": "a1 holds two of them, although it used less than a2",
+      "used": [{"project": "a", "tree": "a2", "cpu_s": 2000}],
       "running": [
         {"id": "r1", "project": "a", "tree": "a1", "for_s": 300},
         {"id": "r2", "project": "a", "tree": "a1", "for_s": 300}
       ],
       "waiting": [
-        {"id": "a", "project": "a", "tree": "a1", "waits_s": 90, "usual_s": 5},
+        {"id": "a", "project": "a", "tree": "a1", "waits_s": 90},
         {"id": "b", "project": "a", "tree": "a2", "waits_s": 9}
       ],
       "expect": {"start": "b", "order": ["b", "a"]}
     },
     {
-      "name": "no third place, also not beside one that finds no room",
-      "because": "b waits for memory, and a would only make its worktree's share larger",
+      "name": "a quick place beside two long ones",
+      "because": "a is through within a minute, and b waits for memory, which a does not hold for long",
       "pc": {"memory_mb": 3000},
       "running": [
         {"id": "r1", "project": "a", "tree": "a1", "for_s": 300},
@@ -116,6 +117,76 @@
       ],
       "waiting": [
         {"id": "a", "project": "a", "tree": "a1", "waits_s": 90, "usual_s": 5},
+        {"id": "b", "project": "a", "tree": "a2", "waits_s": 9, "mb": 2300}
+      ],
+      "expect": {"start": "a", "order": ["b", "a"]}
+    },
+    {
+      "name": "no third quick place",
+      "because": "a1 holds two of them, although it used less than a2",
+      "used": [{"project": "a", "tree": "a2", "cpu_s": 2000}],
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 9, "usual_s": 40},
+        {"id": "r2", "project": "a", "tree": "a1", "for_s": 9, "usual_s": 40}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a1", "waits_s": 90, "usual_s": 5},
+        {"id": "b", "project": "a", "tree": "a2", "waits_s": 9, "usual_s": 5}
+      ],
+      "expect": {"start": "b", "order": ["b", "a"]}
+    },
+    {
+      "name": "a quick one that takes longer than a minute holds a long place",
+      "because": "so a would be the third long one of a1, and b finds no room for its memory",
+      "pc": {"memory_mb": 3000},
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300},
+        {"id": "r2", "project": "a", "tree": "a1", "for_s": 90, "usual_s": 40}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a1", "waits_s": 90, "usual_s": 300},
+        {"id": "b", "project": "a", "tree": "a2", "waits_s": 9, "mb": 2300}
+      ],
+      "expect": {"start": null, "why": {"b": "memory"}}
+    },
+    {
+      "name": "one on trial holds a long place too",
+      "because": "half of the new commands turn out to be long, and then a1 would have three",
+      "pc": {"memory_mb": 3000},
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300},
+        {"id": "r2", "project": "a", "tree": "a1", "for_s": 9, "on_trial": true}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a1", "waits_s": 90},
+        {"id": "b", "project": "a", "tree": "a2", "waits_s": 9, "mb": 2300}
+      ],
+      "expect": {"start": null, "why": {"b": "memory"}}
+    },
+    {
+      "name": "the check before a merge is no third place",
+      "because": "a1 holds two long ones, and f goes before all ordinary ones all the same",
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300, "way": "first"},
+        {"id": "r2", "project": "a", "tree": "a1", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "b", "project": "a", "tree": "a2", "waits_s": 90},
+        {"id": "a", "project": "a", "tree": "a1", "waits_s": 80},
+        {"id": "f", "project": "a", "tree": "a1", "waits_s": 5, "way": "first"}
+      ],
+      "expect": {"start": "f", "order": ["f", "b", "a"]}
+    },
+    {
+      "name": "no third place, also not beside one that finds no room",
+      "because": "b waits for memory, and a would only make its chat's share larger",
+      "pc": {"memory_mb": 3000},
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300},
+        {"id": "r2", "project": "a", "tree": "a1", "for_s": 300}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a1", "waits_s": 90},
         {"id": "b", "project": "a", "tree": "a2", "waits_s": 9, "mb": 2300}
       ],
       "expect": {"start": null, "why": {"b": "memory"}}
@@ -133,8 +204,36 @@
       "expect": {"start": "a"}
     },
     {
+      "name": "a third place also behind its own one without room",
+      "because": "q waits for memory, a finds enough, and there is no other chat to keep the place for",
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300, "mb": 1500},
+        {"id": "r2", "project": "a", "tree": "a1", "for_s": 300, "mb": 1500}
+      ],
+      "waiting": [
+        {"id": "q", "project": "a", "tree": "a1", "waits_s": 60, "usual_s": 9, "mb": 9500},
+        {"id": "a", "project": "a", "tree": "a1", "waits_s": 5, "usual_s": 300}
+      ],
+      "expect": {"start": "a", "order": ["q", "a"]}
+    },
+    {
+      "name": "four places at most, whatever they began as",
+      "because": "r3 and r4 were promised for a minute and run on, so a would soon be the fifth long one of a1; b waits for processors",
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300, "processors": 3.0},
+        {"id": "r2", "project": "a", "tree": "a1", "for_s": 300, "processors": 3.0},
+        {"id": "r3", "project": "a", "tree": "a1", "for_s": 90, "usual_s": 50, "processors": 3.0},
+        {"id": "r4", "project": "a", "tree": "a1", "for_s": 80, "usual_s": 50, "processors": 3.0}
+      ],
+      "waiting": [
+        {"id": "a", "project": "a", "tree": "a1", "waits_s": 60, "usual_s": 9},
+        {"id": "b", "project": "a", "tree": "a2", "waits_s": 5, "usual_s": 300, "processors": 6.0}
+      ],
+      "expect": {"start": null, "why": {"b": "processors"}}
+    },
+    {
       "name": "no third place for one that has waited long",
-      "because": "over ten minutes, but others wait too, and its worktree has its two",
+      "because": "over ten minutes, but others wait too, and its chat has its two",
       "running": [
         {"id": "r1", "project": "a", "tree": "a1", "for_s": 300},
         {"id": "r2", "project": "a", "tree": "a1", "for_s": 300}
@@ -399,7 +498,7 @@
       "expect": {"start": "b"}
     },
     {
-      "name": "its own worktree does not pass a late one",
+      "name": "its own chat does not pass a late one",
       "because": "b on trial would be the second place of a8, and a would have to wait for that too",
       "pc": {"processors": 5.0},
       "late_is_due": true,
@@ -450,6 +549,58 @@
         {"id": "b", "project": "a", "tree": "a8", "waits_s": 5, "usual_s": 20}
       ],
       "expect": {"start": "b"}
+    },
+    {
+      "name": "a quick one that runs on lets no other pass one that has waited long",
+      "because": "or a row of them would hold the memory that b waits for, each a little longer than promised",
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300, "mb": 10000},
+        {"id": "q1", "project": "a", "tree": "a3", "for_s": 70, "usual_s": 40, "mb": 300}
+      ],
+      "waiting": [
+        {"id": "b", "project": "a", "tree": "a2", "waits_s": 700, "usual_s": 300, "mb": 2300},
+        {"id": "q2", "project": "a", "tree": "a4", "waits_s": 5, "usual_s": 40, "mb": 300}
+      ],
+      "expect": {"start": null, "why": {"b": "memory"}}
+    },
+    {
+      "name": "nor where that one lacks processors as well",
+      "because": "b needs all of them and the memory; q1 runs on, and a row of such ones would hold both for good",
+      "pc": {"processors": 4.0, "memory_mb": 2400},
+      "running": [
+        {"id": "q1", "project": "a", "tree": "a3", "for_s": 70, "usual_s": 40, "mb": 300}
+      ],
+      "waiting": [
+        {"id": "b", "project": "a", "tree": "a2", "waits_s": 700, "usual_s": 300, "mb": 2200, "processors": 4.0},
+        {"id": "q2", "project": "a", "tree": "a4", "waits_s": 5, "usual_s": 40, "mb": 300}
+      ],
+      "expect": {"start": null, "why": {"b": "processors"}}
+    },
+    {
+      "name": "one that ran on before keeps no quick one waiting",
+      "because": "r1 began 200 s before b had waited long, and what it holds is not free before its end anyway",
+      "pc": {"memory_mb": 3000},
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300, "on_trial": true, "mb": 1500}
+      ],
+      "waiting": [
+        {"id": "b", "project": "a", "tree": "a2", "waits_s": 700, "usual_s": 300, "mb": 2300},
+        {"id": "q2", "project": "a", "tree": "a4", "waits_s": 5, "usual_s": 40, "mb": 300}
+      ],
+      "expect": {"start": "q2"}
+    },
+    {
+      "name": "before that it may",
+      "because": "b waits for a minute only",
+      "running": [
+        {"id": "r1", "project": "a", "tree": "a1", "for_s": 300, "mb": 10000},
+        {"id": "q1", "project": "a", "tree": "a3", "for_s": 70, "usual_s": 40, "mb": 300}
+      ],
+      "waiting": [
+        {"id": "b", "project": "a", "tree": "a2", "waits_s": 60, "usual_s": 300, "mb": 2300},
+        {"id": "q2", "project": "a", "tree": "a4", "waits_s": 5, "usual_s": 40, "mb": 300}
+      ],
+      "expect": {"start": "q2"}
     },
     {
       "name": "urgent before all",
