@@ -92,8 +92,18 @@ fn the_numbers_of_the_book_are_the_first_values() {
 
 #[test]
 fn two_checks_for_a_merge_per_chat_and_one_urgent_job_per_project() {
-    let job = |id: &str, tree: &str, way: Way| Ticket { id: id.into(), project: "a".into(), tree: tree.into(), way, ..Ticket::default() };
-    let mut state = State { running: vec![job("1", "a1", Way::First)], waiting: vec![job("2", "a2", Way::First)], ..State::default() };
+    let job = |id: &str, tree: &str, way: Way| Ticket {
+        id: id.into(),
+        project: "a".into(),
+        tree: tree.into(),
+        way,
+        ..Ticket::default()
+    };
+    let mut state = State {
+        running: vec![job("1", "a1", Way::First)],
+        waiting: vec![job("2", "a2", Way::First)],
+        ..State::default()
+    };
     assert_eq!(state.way_for("a", "a1", Way::First), Way::First);
     state.waiting.push(job("3", "a1", Way::First));
     assert_eq!(state.way_for("a", "a1", Way::First), Way::Ordinary);
