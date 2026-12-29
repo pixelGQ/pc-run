@@ -2,6 +2,12 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0 a minor version may change settings; it is then said here, with what to do.
 
+## 0.3.4 - 2026-12-29
+
+Update: `git pull`, `./install.sh`, then `pc-run --refresh`. Your settings and the packages on the PC stay.
+
+- **Every command starts sooner.** Before each command the guest read all files of the repository again to see which ones you changed. For 13,000 files that took 1.4 seconds and as much processor time, for a command of half a second too. Now git keeps what it knows of the files and reads only the changed ones: 0.1 seconds.
+
 ## 0.3.3 - 2026-12-29
 
 Update: `git pull`, `./install.sh`, then `pc-run --refresh`. Your settings and the packages on the PC stay.

@@ -5801,6 +5801,29 @@ class StoreTest(Case):
                 self.assertRaises(subprocess.CalledProcessError, two.git, "cat-file", "blob", item)
             self.assertNotIn(one.path, two.paths())
 
+    def test_a_checkout_reads_no_file_again_that_did_not_change(self):
+        source, work = self.root / "source", self.root / "work"
+        source.mkdir()
+        work.mkdir()
+        git(source, "init", "-q")
+        for name in ("same.txt", "edited.txt", "removed.txt"):
+            (source / name).write_text("one\n")
+        git(source, "add", "-A")
+        head = git(source, "write-tree").strip()
+        (source / "edited.txt").write_text("two\n")
+        (source / "removed.txt").unlink()
+        (source / "new.txt").write_text("new\n")
+        git(source, "add", "-A")
+        script = agent.checkout_script(types.SimpleNamespace(path=source / ".git"), git(source, "write-tree").strip(), head, head)
+        checkout = lambda: subprocess.run(["bash", "-c", script], cwd=work, check=True, capture_output=True)
+        checkout()
+        os.utime(work / "same.txt", (1e9, 1e9))  # git trusts nothing that is as young as its index
+        subprocess.run(["git", "update-index", "--refresh"], cwd=work, capture_output=True)
+        (work / "same.txt").chmod(0)  # whoever reads it fails now, but for root
+        checkout()
+        self.assertEqual([line.split() for line in git(work, "status", "--porcelain").splitlines()], [["M", "edited.txt"], ["D", "removed.txt"], ["??", "new.txt"]])
+        self.assertEqual((work / "edited.txt").read_text(), "two\n")
+
 
 class HereTest(Case):
     """What a script that queues heavy work is told."""
